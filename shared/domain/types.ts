@@ -1,0 +1,272 @@
+/**
+ * Domain model (design 2.3 "领域模型"): pure data, zero IO, no dsh imports (R1).
+ * Each status is this layer's own literal union; `tests/protocol` asserts set equality with the
+ * protocol unions (I15). Persistence records map into these on read and back on write.
+ */
+
+export const ITEM_STATUSES = ['planned', 'working', 'waiting', 'needs_you', 'done', 'canceled'] as const
+export type ItemStatus = (typeof ITEM_STATUSES)[number]
+export const ITEM_OPEN_STATUSES = ['planned', 'working', 'waiting', 'needs_you'] as const
+
+export const TURN_STATES = ['reserved', 'delivered', 'done', 'failed', 'cancelled', 'unknown'] as const
+export type TurnState = (typeof TURN_STATES)[number]
+
+export const REPLY_MODES = ['mentions', 'bot', 'all'] as const
+export type ReplyMode = (typeof REPLY_MODES)[number]
+
+export const APPROVAL_CARD_STATES = ['pending', 'allowed', 'rejected', 'cancelled', 'unavailable'] as const
+export const QUESTION_CARD_STATES = ['open', 'answered', 'expired', 'cancelled'] as const
+export const WORKER_CARD_STATES = ['running', 'done', 'failed', 'terminated', 'unknown'] as const
+
+export type ApprovalCardState = (typeof APPROVAL_CARD_STATES)[number]
+export type QuestionCardState = (typeof QUESTION_CARD_STATES)[number]
+export type WorkerCardState = (typeof WORKER_CARD_STATES)[number]
+
+export interface Bot {
+  readonly id: string
+  readonly name: string
+  readonly avatarColor: string
+  readonly homeDir: string
+  /** Authoritative working directories (decision 12). */
+  readonly workingDirs: readonly string[]
+  readonly agent: AgentRef
+  readonly paused: boolean
+}
+
+export type AgentRef = { readonly kind: 'dsh-agent' } | { readonly kind: 'cli-acp'; readonly command: string; readonly args: readonly string[] }
+
+export interface Room {
+  readonly id: string
+  readonly name: string
+  readonly memberIds: readonly string[]
+  readonly replyMode: ReplyMode
+  readonly designatedBotId: string | undefined
+  readonly defaultWorkingDir: string | undefined
+}
+
+/** Roster slice the mention functions need; `members` are the room's member bots. */
+export interface RoomRoster {
+  readonly memberIds: readonly string[]
+  readonly replyMode: ReplyMode
+  readonly designatedBotId: string | undefined
+}
+
+export interface Named {
+  readonly id: string
+  readonly name: string
+}
+
+export interface MemberInfo extends Named {
+  readonly paused: boolean
+}
+
+export type Author = { readonly kind: 'human' } | { readonly kind: 'system' } | { readonly kind: 'bot'; readonly botId: string; readonly name: string }
+
+export type Card =
+  | { readonly type: 'approval'; readonly state: ApprovalCardState; readonly toolName: string; readonly reason?: string | undefined; readonly decision?: 'allow' | 'reject' | undefined }
+  | { readonly type: 'question'; readonly state: QuestionCardState; readonly title: string; readonly questions: readonly Question[]; readonly answer?: readonly string[] | undefined }
+  | { readonly type: 'worker'; readonly state: WorkerCardState; readonly task: string; readonly branch?: string | undefined; readonly steps?: readonly Step[] | undefined }
+
+export interface Question {
+  readonly prompt: string
+  readonly options: readonly string[]
+  readonly multi?: boolean | undefined
+  readonly recommended?: number | undefined
+}
+
+export interface Step {
+  readonly at: number
+  readonly text: string
+  readonly state?: 'running' | 'done' | 'failed' | undefined
+}
+
+/** Room message as the catch-up and turn-body functions see it (posts plus their completed turns). */
+export interface RoomMessage {
+  readonly id: string
+  readonly roomId: string
+  readonly seq: number
+  readonly author: Author
+  readonly text: string
+  readonly createdAt: number
+  /** Turn operationIds this message owns (for a human post: the turns it triggered; for a bot post: its own). */
+  readonly turnOpIds: readonly string[]
+  /** Only for bot posts: a turn that failed (its text must not enter catch-up). */
+  readonly error?: boolean | undefined
+}
+
+export type PostKind = 'message' | 'system' | 'card'
+
+/** A room-stream entry. After it is written only `card` may change, and only via `posts.mutateCard` (I14). */
+export interface Post {
+  readonly id: string
+  readonly roomId: string
+  readonly seq: number
+  readonly author: Author
+  readonly kind: PostKind
+  readonly text: string
+  readonly createdAt: number
+  readonly commandId: string | undefined
+  readonly card: Card | undefined
+  readonly itemId: string | undefined
+  readonly dispatchId: string | undefined
+  readonly turnOpId: string | undefined
+}
+
+export type TurnTrigger =
+  | { readonly kind: 'post'; readonly roomId: string; readonly postId: string }
+  | { readonly kind: 'handoff'; readonly roomId: string; readonly mailId: string; readonly fromPostId: string }
+  | { readonly kind: 'handoff_result'; readonly roomId: string; readonly mailId: string }
+  | { readonly kind: 'wake'; readonly roomId: string; readonly eventId: string }
+
+export interface Turn {
+  readonly operationId: string
+  readonly roomId: string
+  readonly botId: string
+  readonly trigger: TurnTrigger
+  readonly state: TurnState
+  readonly attempts: number
+  /** Frozen catch-up snapshot keyed by `contextVersion`; empty for `handoff_result` (I4). */
+  readonly context: string | undefined
+  readonly contextVersion: number
+  readonly runningMs: number
+  readonly handoffEvaluated: boolean
+  readonly handedTo: readonly string[]
+  readonly depth: number
+}
+
+export type CatchUpLine = { readonly author: string; readonly text: string }
+
+export type Audience =
+  | { readonly kind: 'ok'; readonly botIds: readonly string[]; readonly addressed: boolean; readonly pausedRemoved: readonly string[] }
+  /** `unavailable`: a leading `@` matched nothing; `ambiguous`: it matched several (decision 8). */
+  | { readonly kind: 'invalid'; readonly reason: 'unavailable' | 'ambiguous'; readonly at: number }
+
+export interface Mention {
+  readonly start: number
+  readonly end: number
+  readonly leading: boolean
+  readonly match: 'member' | 'ambiguous' | 'none'
+  readonly ids: readonly string[]
+}
+
+export interface ReplyMention {
+  readonly id: string
+  readonly start: number
+}
+
+export interface HandoffInput {
+  readonly reply: string
+  readonly speakerBotId: string
+  readonly members: readonly MemberInfo[]
+  readonly handedTo: readonly string[]
+  readonly depth: number
+}
+
+export interface HandoffTarget {
+  readonly botId: string
+  readonly start: number
+}
+
+export interface CatchUpInput {
+  readonly messages: readonly RoomMessage[]
+  /** operationId → completed reply text for this bot. */
+  readonly completed: ReadonlyMap<string, string>
+  readonly botId: string
+}
+
+export interface TurnBodyInput {
+  readonly roomName: string
+  readonly botName: string
+  readonly original: RoomMessage
+  readonly catchUp: string
+  /** Present for handoff turns: names the requester and asks for a turn (Orca handoff prefix). */
+  readonly handoff?: { readonly requesterName: string } | undefined
+  /** Present for wake turns: the item summary replaces the post instruction. */
+  readonly wake?: { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string } | undefined
+}
+
+export type ItemEventKind = 'made' | 'edited' | 'status' | 'commented' | 'linked' | 'reassigned' | 'wait_ended'
+
+export interface ItemMail {
+  readonly state: 'owed' | 'sent' | 'failed'
+  readonly attempts: number
+  readonly nextAt: number | undefined
+}
+
+export interface ItemEvent {
+  readonly id: string
+  readonly kind: ItemEventKind
+  readonly actor: ItemActor
+  readonly data: Readonly<Record<string, unknown>>
+  readonly at: number
+  /** `null` for events that never wake the owner. */
+  readonly mail: ItemMail | null
+}
+
+export interface ItemQuestion {
+  readonly prompt: string
+  readonly options: readonly string[]
+  readonly multi: boolean | undefined
+  readonly recommended: number | undefined
+}
+
+export type DispatchState = 'running' | 'succeeded' | 'failed' | 'unknown'
+
+export interface Dispatch {
+  readonly id: string
+  readonly roomId: string
+  readonly botId: string
+  readonly itemId: string | undefined
+  readonly repo: string
+  readonly task: string
+  readonly branch: string
+  readonly worktreePath: string
+  readonly baseCommit: string
+  readonly state: DispatchState
+  readonly worker: { readonly pid: number | undefined; readonly sessionId: string | undefined }
+  readonly progressPostId: string | undefined
+  readonly startedAt: number
+  readonly settledAt: number | undefined
+  readonly reason: string | undefined
+}
+
+export type ItemActor = { readonly kind: 'bot'; readonly botId: string } | { readonly kind: 'human' } | { readonly kind: 'system' }
+
+export type ItemLink =
+  | { readonly type: 'dispatch'; readonly ref: string; readonly state: 'working' | 'completed' | 'failed' | 'stopped' | 'unknown' | 'missing' }
+  | { readonly type: 'pr'; readonly ref: string }
+  | { readonly type: 'url'; readonly ref: string }
+  | { readonly type: 'file'; readonly ref: string }
+
+export interface BotItem {
+  readonly id: string
+  readonly roomId: string
+  readonly ownerId: string
+  readonly title: string
+  readonly status: ItemStatus
+  readonly links: readonly ItemLink[]
+  readonly ask: { readonly state: 'opening' | 'open' | 'failed' } | undefined
+  readonly version: number
+}
+
+export type ItemTransitionErrorCode = 'ItemClosed' | 'NotOwner' | 'InvalidTransition'
+
+export type ItemTransitionResult = { readonly ok: true } | { readonly ok: false; readonly code: ItemTransitionErrorCode }
+
+/** Open work blocking a close (design I6, Orca botItemOpenWork; PR refresh is out of v1 scope). */
+export interface OpenWork {
+  readonly workers: readonly { readonly dispatchId: string; readonly state: 'working' | 'unknown' }[]
+}
+
+export type CloseGuardResult = { readonly ok: true } | { readonly ok: false; readonly code: 'ItemHasOpenWork'; readonly blockers: readonly string[] }
+
+export interface WorkerDoneInput {
+  readonly dispatchId: string
+  readonly outcome?: string | undefined
+  readonly subject: string
+  readonly body: string
+}
+
+export type WorkerDoneValidation = { readonly ok: true; readonly outcome: 'succeeded' | 'failed' } | { readonly ok: false; readonly code: 'InvalidOutcome' }
+
+export type CardTransitionResult = { readonly ok: true } | { readonly ok: false; readonly code: 'InvalidCardTransition' }

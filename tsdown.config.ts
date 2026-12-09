@@ -1,0 +1,96 @@
+/**
+ * Dual-face build: host ESM entry (lib/index.js) + browser lazy-CJS entry (lib/client.js).
+ *
+ * The client face reproduces the `clientBundle` preset of
+ * deepseek-harness/packages/client/tsdown.client.ts, which is not a published package:
+ * baseline externals stay `require()` calls answered by the shell module table, every other
+ * bare specifier is inlined, and the output is wrapped in the `window.__ModuleLoader__.load`
+ * registration (banner :1512-1527, footer :1532, intro :1533).
+ */
+import { readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
+import { defineConfig, type UserConfig } from 'tsdown'
+
+interface PackageManifest {
+  name: string
+  dsh?: { client?: { external?: string[] } }
+}
+
+const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as PackageManifest
+const id = manifest.name
+
+/** deepseek-harness/packages/client/web/src/platform.ts:13-20 — implicit for every dynamic bundle. */
+const PLATFORM_MODULES = [
+  'react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis',
+  'zod', '@tanstack/react-virtual',
+  '@deepseek-ai/dsh-client-store',
+  '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-dockkit',
+] as const
+
+/** A request for `<spec>` also covers `<spec>/client` (tsdown.client.ts:650-658). */
+const requested = new Set<string>([...PLATFORM_MODULES, ...(manifest.dsh?.client?.external ?? [])])
+const isRequested = (specifier: string): boolean =>
+  requested.has(specifier) || requested.has(specifier.endsWith('/client') ? specifier.slice(0, -'/client'.length) : specifier)
+
+const host: UserConfig = {
+  name: `${id}/host`,
+  entry: { index: 'host/index.ts' },
+  outDir: 'lib',
+  format: 'esm',
+  platform: 'node',
+  target: 'node24',
+  sourcemap: true,
+  dts: false,
+  // The Node entry is written beside the browser entry; cleaning here would wipe it.
+  clean: false,
+  // `"type": "module"` makes tsdown default to `.mjs`; exports["."] must stay `./lib/index.js`.
+  outExtensions: () => ({ js: '.js' }),
+  deps: {
+    // Shared-identity packages (cordis, zod) resolve from the running dsh installation at load time.
+    neverBundle: (specifier: string): boolean => !specifier.startsWith('.') && !isAbsolute(specifier),
+  },
+}
+
+const client: UserConfig = {
+  name: `${id}/client`,
+  entry: { client: 'client/index.tsx' },
+  outDir: 'lib',
+  format: 'cjs',
+  platform: 'browser',
+  target: 'es2024',
+  sourcemap: true,
+  dts: false,
+  clean: false,
+  deps: {
+    neverBundle: isRequested,
+    alwaysBundle: (specifier) => !isRequested(specifier),
+  },
+  define: {
+    'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+    'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+    'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
+  },
+  inputOptions: {
+    resolve: {
+      conditionNames: [
+        (process.env.NODE_ENV ?? 'production') === 'development' ? 'development' : 'production',
+        'browser', 'import', 'module', 'default',
+      ],
+    },
+  },
+  // Banner / intro / footer must be rolldown-level output options: tsdown's own `banner`/`footer`
+  // are applied as postBanner/postFooter, i.e. after rolldown's CJS shim, which would land outside
+  // the factory. This mirrors dsh's preset (tsdown.client.ts:1505-1533).
+  outputOptions: {
+    entryFileNames: 'client.js',
+    chunkFileNames: 'client.[name]',
+    sourcemapExcludeSources: false,
+    banner: () => `window.__ModuleLoader__.load({ id: ${JSON.stringify(id)}, factory: (require) => {`,
+    intro: 'var module = { exports: {} }; var exports = module.exports;',
+    footer: 'return module.exports; } });',
+  },
+}
+
+export default defineConfig([host, client])

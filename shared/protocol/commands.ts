@@ -1,0 +1,145 @@
+/**
+ * Command payloads (design 2.2 "命令编排", 3.4 Facade rows).
+ *
+ * Two kinds live here:
+ * 1. Browser → host HTTP commands (`CommandDto`): zod-validated on arrival at `host/api`, each
+ *    carries a client-minted `commandId` for the `commands` dedup table (F22).
+ * 2. Host-internal executor commands (`RoomCommand`): enqueued on a room's user/system queue and
+ *    run by the single room executor. Plain types only — they never cross a wire.
+ */
+import { z } from 'zod'
+import { APPROVAL_DECISIONS, APPROVAL_OUTCOMES, REPLY_MODES } from './enums.ts'
+import { LIMITS } from './limits.ts'
+import { AgentRefDtoSchema, CardDtoSchema, ItemActorDtoSchema, ItemLinkDtoSchema } from './dto.ts'
+
+const id = z.string().min(1)
+const commandId = z.string().min(8).max(128)
+
+const envelope = <T extends z.ZodRawShape>(type: string, shape: T) =>
+  z.object({ commandId, type: z.literal(type), ...shape })
+
+export const CreateBotCommandSchema = envelope('bot.create', {
+  name: z.string().trim().min(1).max(64),
+  avatarColor: z.string().optional(),
+  workingDirs: z.array(z.string()).default([]),
+  agent: AgentRefDtoSchema.default({ kind: 'dsh-agent' }),
+})
+export const UpdateBotCommandSchema = envelope('bot.update', {
+  botId: id,
+  patch: z.object({
+    name: z.string().trim().min(1).max(64).optional(),
+    avatarColor: z.string().optional(),
+    workingDirs: z.array(z.string()).optional(),
+    paused: z.boolean().optional(),
+  }),
+})
+export const ImportBotCommandSchema = envelope('bot.import', {
+  botId: id,
+  soul: z.string().max(LIMITS.soulMax).optional(),
+  memory: z.string().max(LIMITS.memoryDeltaMax).optional(),
+  skills: z.array(z.object({ name: z.string(), content: z.string() })).optional(),
+})
+
+export const CreateRoomCommandSchema = envelope('room.create', {
+  name: z.string().trim().min(1).max(64),
+  memberIds: z.array(id).max(LIMITS.membersPerRoomMax).default([]),
+  /** Chosen by hand at creation (product rule); no implicit default beyond `mentions`. */
+  replyMode: z.enum(REPLY_MODES).default('mentions'),
+  designatedBotId: id.optional(),
+  defaultWorkingDir: z.string().optional(),
+})
+export const PostCommandSchema = envelope('room.post', {
+  roomId: id,
+  text: z.string().max(LIMITS.postTextMax),
+})
+export const MarkReadCommandSchema = envelope('room.markRead', { roomId: id })
+export const AddMemberCommandSchema = envelope('room.addMember', { roomId: id, botId: id })
+export const RemoveMemberCommandSchema = envelope('room.removeMember', { roomId: id, botId: id })
+export const SetReplyModeCommandSchema = envelope('room.setReplyMode', {
+  roomId: id,
+  mode: z.enum(REPLY_MODES),
+  designatedBotId: id.optional(),
+})
+export const SetDefaultWorkingDirCommandSchema = envelope('room.setDefaultWorkingDir', {
+  roomId: id,
+  path: z.string().optional(),
+})
+
+export const RetryTurnCommandSchema = envelope('turn.retry', { operationId: id })
+export const RetryHandoffCommandSchema = envelope('handoff.retry', { turnOpId: id })
+
+export const AnswerQuestionCommandSchema = envelope('item.answer', {
+  itemId: id,
+  answers: z.array(z.string()).min(1).max(LIMITS.askQuestionsMax),
+})
+export const TransitionItemCommandSchema = envelope('item.transition', {
+  itemId: id,
+  to: z.enum(['planned', 'working', 'waiting', 'needs_you', 'done', 'canceled']),
+  note: z.string().max(LIMITS.itemTextMax).optional(),
+  force: z.boolean().optional(),
+})
+export const DecideApprovalCommandSchema = envelope('approval.decide', {
+  callId: id,
+  decision: z.enum(APPROVAL_DECISIONS),
+  alwaysAllow: z.boolean().optional(),
+})
+
+export const CommandDtoSchema = z.discriminatedUnion('type', [
+  CreateBotCommandSchema, UpdateBotCommandSchema, ImportBotCommandSchema,
+  CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
+  RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema,
+  RetryTurnCommandSchema, RetryHandoffCommandSchema,
+  AnswerQuestionCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
+])
+export type CommandDto = z.infer<typeof CommandDtoSchema>
+export type CommandType = CommandDto['type']
+
+/** Result kinds a command may return; `post` returns the full post result, most others return void. */
+export const CommandResultSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('void') }),
+  z.object({ type: z.literal('bot'), id }),
+  z.object({ type: z.literal('room'), id, degraded: z.boolean().optional() }),
+  z.object({ type: z.literal('post'), postId: id, audience: z.array(id), paused: z.array(id), turns: z.array(z.object({ operationId: id, botId: id })) }),
+])
+export type CommandResult = z.infer<typeof CommandResultSchema>
+
+/** `POST /cmd` body and response (design 3.4 `host/api` HTTP row). */
+export const CommandRequestSchema = z.object({ command: CommandDtoSchema })
+export type CommandRequest = z.infer<typeof CommandRequestSchema>
+export const CommandResponseSchema = z.object({ ok: z.literal(true), commandId, result: CommandResultSchema })
+export type CommandResponse = z.infer<typeof CommandResponseSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * Host-internal executor commands (never on the wire)
+ * ------------------------------------------------------------------------------------------- */
+
+/** Approval request as the backend sink raises it; the resolver lives in `host/turns` (I19). */
+export interface ApprovalRequestInfo {
+  readonly toolName: string
+  readonly reason?: string | undefined
+}
+
+export type RoomCommand =
+  | { readonly type: 'post'; readonly commandId: string; readonly roomId: string; readonly authorId: string; readonly text: string }
+  /** Scheduler side: a delivered turn reached a terminal state. `output` is set only on success. */
+  | { readonly type: 'turn-finished'; readonly roomId: string; readonly turnOpId: string; readonly output?: string | undefined; readonly error?: string | undefined }
+  /** Inline continuation, startup scan (system) or browser retry (user) — one handler (I5, F34). */
+  | { readonly type: 'handoff-eval'; readonly roomId: string; readonly turnOpId: string }
+  | { readonly type: 'handoff-result'; readonly roomId: string; readonly mailId: string }
+  /** Items pump → wake the owner bot of an item event (F26 / F32). */
+  | { readonly type: 'wake'; readonly roomId: string; readonly itemId: string; readonly eventId: string; readonly botId: string }
+  /** The only write path for card state: executor applies `posts.mutateCard` (ADR-5). */
+  | { readonly type: 'card-patch'; readonly roomId: string; readonly postId: string; readonly patch: CardPatchInfo }
+  | { readonly type: 'approval-requested'; readonly roomId: string; readonly callId: string; readonly turnOpId: string; readonly botId: string; readonly request: ApprovalRequestInfo }
+  | { readonly type: 'approval-resolved'; readonly roomId: string; readonly callId: string; readonly outcome: ApprovalOutcomeInfo }
+
+export type RoomCommandType = RoomCommand['type']
+
+export type ApprovalOutcomeInfo = (typeof APPROVAL_OUTCOMES)[number]
+
+/** Mutable card fields per design 2.4 / 4.5; validated by `domain.cardTransition`. */
+export type CardPatchInfo = Partial<z.infer<typeof CardDtoSchema>>
+
+/** Actor attached to item writes routed through the executor. */
+export type ItemActorInfo = z.infer<typeof ItemActorDtoSchema>
+export type ItemLinkInfo = z.infer<typeof ItemLinkDtoSchema>

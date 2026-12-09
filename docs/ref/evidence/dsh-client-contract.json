@@ -1,0 +1,367 @@
+{
+ "subsystem": "dsh 客户端插件契约（packages/client：modules 声明与 lazy-CJS 工厂、tsdown 构建、ui-layout 主面板、ui-slots 注册、connection 鉴权、ui-primitives、SSE 先例）",
+ "summary": "仓库外 client 插件 = package.json 声明 dsh.client{platform:'web', inject, external} + exports './client'（lib/client.js）。工厂格式逐字为 window.__ModuleLoader__.load({id, factory:(require)=>{...return module.exports}})，可带 chunk/deps/meta(provides/stylesheets)。inject（cordis 服务）与 dsh.client.inject（信息性包名）是两回事；external 只加 PLATFORM_MODULES 基线之外的非基线精确请求，重复基线被 verify 拒绝。tsdown clientBundle 需自行复刻（cjs/browser/neverBundle=isRequested/纯度门禁仅拦 @deepseek-ai 值导入）。主面板经 ctx.slots.inject('main', generator) 注册 keyed 槽位 'main'，selectPanel(panelId|null) 切换且缺 key 抛错。宿主路由 webServer.register 默认 auth:'required'（需 cookie peer），auth:'anonymous' 仅受 Host fence；WebRoute handler 明确可挂起响应（SSE）。客户端无 EventSource 先例，流式走 WebSocket。",
+ "facts": [
+  {
+   "fact": "client 插件声明 dsh.client{platform:'web'} 并导出 ./client bundle",
+   "evidence": "packages/client/modules/README.md:34",
+   "kind": "证实"
+  },
+  {
+   "fact": "cookbook 给出 package.json 的 dsh.client 与 exports 示例",
+   "evidence": "docs/cookbook/adding-a-settings-card.md:62-70",
+   "kind": "证实"
+  },
+  {
+   "fact": "外包包须自行复刻 tsdown.client.ts 的 clientBundle preset",
+   "evidence": "docs/cookbook/adding-a-settings-card.md:60",
+   "kind": "证实"
+  },
+  {
+   "fact": "parseDshClient 校验 platform/inject/external/immediately 字段",
+   "evidence": "packages/client/modules/src/client/manifest.ts:238-258",
+   "kind": "证实"
+  },
+  {
+   "fact": "lazy-CJS：执行 bundle 只注册 factory，不调用；首次 import 才物化",
+   "evidence": "packages/client/modules/src/client/manifest.ts:9-15",
+   "kind": "证实"
+  },
+  {
+   "fact": "运行时 export const inject 是 cordis 服务名（ui-layout 例）",
+   "evidence": "packages/client/ui-layout/src/client/index.ts:159",
+   "kind": "证实"
+  },
+  {
+   "fact": "dsh.client.inject 仅信息性（预检/HMR diff），不排激活序",
+   "evidence": "packages/client/AGENTS.md:171",
+   "kind": "证实"
+  },
+  {
+   "fact": "baseline externals 隐含，勿在 dsh.client.external 重复",
+   "evidence": "packages/client/AGENTS.md:83",
+   "kind": "证实"
+  },
+  {
+   "fact": "verify 脚本把重复基线的 external 判为 violation",
+   "evidence": "scripts/verify-client-packages.ts:451-459",
+   "kind": "证实"
+  },
+  {
+   "fact": "PLATFORM_MODULES 含 react/jsx-runtime/cordis/zod/ui-slots/ui-primitives/ui-dockkit",
+   "evidence": "packages/client/web/src/platform.ts:13-20",
+   "kind": "证实"
+  },
+  {
+   "fact": "external 与 cordis inject 语义对照表（时序/失败/循环）",
+   "evidence": "packages/client/AGENTS.md:100-110",
+   "kind": "证实"
+  },
+  {
+   "fact": "client bundle 为 cjs/browser 格式，输出 lib/client.js，sourcemap 开",
+   "evidence": "packages/client/tsdown.client.ts:1343-1361",
+   "kind": "证实"
+  },
+  {
+   "fact": "neverBundle=requested、alwaysBundle=其余全部内联",
+   "evidence": "packages/client/tsdown.client.ts:1363-1371",
+   "kind": "证实"
+  },
+  {
+   "fact": "纯度门禁 resolveId 只拦 @deepseek-ai/ 前缀的未声明值导入",
+   "evidence": "packages/client/tsdown.client.ts:1407-1418",
+   "kind": "证实"
+  },
+  {
+   "fact": "isRequested = 非 provided id 且命中 clientExternals(manifest)",
+   "evidence": "packages/client/tsdown.client.ts:1306-1307",
+   "kind": "证实"
+  },
+  {
+   "fact": "provides 字段格式 , provides: {\"<id>\": (require) => require(\"./client.<f>.js\")}",
+   "evidence": "packages/client/tsdown.client.ts:1300-1301,1436",
+   "kind": "证实"
+  },
+  {
+   "fact": "主面板槽位为 'main'，kind keyed、scope root",
+   "evidence": "packages/client/ui-layout/src/client/index.ts:75",
+   "kind": "证实"
+  },
+  {
+   "fact": "经 ctx.slots.inject('main', generator) 注册 {name:'main', key}",
+   "evidence": "packages/client/ui-plugin-manager/src/client/index.ts:134-159",
+   "kind": "证实"
+  },
+  {
+   "fact": "selectPanel 校验 live registry，缺失 key 抛错并保持现面板",
+   "evidence": "packages/client/ui-layout/src/client/service.ts:34-36,72-77",
+   "kind": "证实"
+  },
+  {
+   "fact": "slots.register 到未声明槽位抛错；keyed 槽重复 key 抛错",
+   "evidence": "packages/client/ui-slots/src/client/index.ts:1268-1272,1290",
+   "kind": "证实"
+  },
+  {
+   "fact": "slots.inject(key, callback) 返回幂等 disposer，声明坍塌即撤",
+   "evidence": "packages/client/ui-renderer/src/client/registry.ts:213-228",
+   "kind": "证实"
+  },
+  {
+   "fact": "isTrustedApiRequest：Host 须 loopback/trusted/bind；cross-site 拒",
+   "evidence": "packages/client/connection/src/api-request-trust.ts:121-151",
+   "kind": "证实"
+  },
+  {
+   "fact": "webserver/authorize：先 Host fence(403)，anonymous 直放，required 走凭据",
+   "evidence": "packages/client/connection/src/rpc-host.ts:87-95",
+   "kind": "证实"
+  },
+  {
+   "fact": "/api 路由 auth:'required'，经 webServer.register 注册",
+   "evidence": "packages/client/connection/src/index.ts:125-134",
+   "kind": "证实"
+  },
+  {
+   "fact": "webServer.register 路由 auth 缺省为 'required'，无 peer 则 503",
+   "evidence": "packages/host/webserver/src/index.ts:124,781,788-790",
+   "kind": "证实"
+  },
+  {
+   "fact": "WebRoute.handler 可持有响应（文档明示 e.g. SSE）",
+   "evidence": "packages/host/webserver/src/index.ts:121-122",
+   "kind": "证实"
+  },
+  {
+   "fact": "gzip 中间件对 text/event-stream 响应跳过压缩",
+   "evidence": "packages/host/webserver/src/index.ts:319-323",
+   "kind": "证实"
+  },
+  {
+   "fact": "launch token 经 /?token= 换 HttpOnly; SameSite=Strict cookie",
+   "evidence": "packages/host/authentication-token/src/browser-auth.ts:18-19,321-349,186-193",
+   "kind": "证实"
+  },
+  {
+   "fact": "cookie 默认 30 天（cookieMaxAgeDays 默认 30）",
+   "evidence": "packages/host/authentication-token/src/index.ts:16-24",
+   "kind": "证实"
+  },
+  {
+   "fact": "宿主认证插件以 { kind:'exact', auth:'anonymous' } 注册 /connect",
+   "evidence": "packages/host/authentication-token/src/index.ts:61-62",
+   "kind": "证实"
+  },
+  {
+   "fact": "远程登录 cookie 名 dsh-remote-<sha256(authority) base64url>",
+   "evidence": "packages/client/remote-connection/src/remote-auth.ts:105-107",
+   "kind": "证实"
+  },
+  {
+   "fact": "跨端 fetch 用 credentials:'include' 带 cookie（file-upload 先例）",
+   "evidence": "packages/client/file-upload/src/client/runtime.ts:134-140",
+   "kind": "证实"
+  },
+  {
+   "fact": "packages 全树无 new EventSource(，浏览器 SSE 无先例",
+   "evidence": "grep 'new EventSource\\(' packages → 无匹配",
+   "kind": "证实"
+  },
+  {
+   "fact": "客户端流式传输走 WebSocket（浏览器 API 或 carrier 工厂）",
+   "evidence": "packages/client/connection/src/client/socket.ts:56-66",
+   "kind": "证实"
+  },
+  {
+   "fact": "peerDependencies 只锁 @deepseek-ai/cordis: workspace:~",
+   "evidence": "packages/client/ui-plugin-manager/package.json:56-58",
+   "kind": "证实"
+  },
+  {
+   "fact": "react/react-dom ^19.3.1 在 devDependencies",
+   "evidence": "packages/client/ui-plugin-manager/package.json:78-79",
+   "kind": "证实"
+  },
+  {
+   "fact": "immediately:true 仅限 stage-one 基础设施行，业务插件不用",
+   "evidence": "packages/client/AGENTS.md:171; modules/README.md:92",
+   "kind": "证实"
+  },
+  {
+   "fact": "volatile Config 经 apply(ctx, config) 的 SyncedConfigRef 到浏览器",
+   "evidence": "packages/client/modules/README.md:54",
+   "kind": "证实"
+  },
+  {
+   "fact": "ui-primitives 是唯一可共享组件处（插件不得互 import 组件）",
+   "evidence": "packages/client/ui-primitives/README.md:43; packages/client/AGENTS.md:178",
+   "kind": "证实"
+  },
+  {
+   "fact": "宿主路由注册 API register(route)，重复 (kind,path) 抛错",
+   "evidence": "packages/host/webserver/src/index.ts:514-527",
+   "kind": "证实"
+  },
+  {
+   "fact": "运行时 composition 只拒自请求与同步循环，不校验第三方 supplier",
+   "evidence": "packages/client/modules/src/index.ts:570-602",
+   "kind": "推断"
+  },
+  {
+   "fact": "无法应答的模块请求在物化时 throw（纯度门禁运行时镜像）",
+   "evidence": "packages/client/modules/src/client/manifest.ts:17-22",
+   "kind": "证实"
+  }
+ ],
+ "api_signatures": [
+  {
+   "name": "bundle 工厂注册（逐字模板）",
+   "signature": "window.__ModuleLoader__.load({ id: \"<pkgName>\", [chunk: \"client.<name>.js\", ] [deps: [\"./client.<x>.js\", ...],] factory: (require) => { var module = { exports: {} }; var exports = module.exports; <bundle body> return module.exports; }[, meta: () => ({ stylesheets: { \"<path>\": { text: (context) => <css expr> } } })][, provides: { \"<id>\": (require) => require(\"./client.<file>.js\") }] });",
+   "notes": "banner tsdown.client.ts:1512-1527（chunk/deps 仅非 entry 或有本地 chunk 依赖时出现）；footer :1532；intro :1533；meta/provides 注入点 :1431-1437（无 CSS 时 meta 整段省略；provides 仅 entry 文件）；providesField 格式 :1300-1301。类型 DshClientModuleManifest = ClientBundleRegistration：{ id, chunk?, deps?, factory, meta?, provides? }（packages/util/package-manifest/src/client-module.ts:46-70）",
+   "evidence": "packages/client/tsdown.client.ts:1294-1301,1431-1437,1512-1533; packages/util/package-manifest/src/client-module.ts:46-70"
+  },
+  {
+   "name": "ClientModuleLoaderTarget.load / create",
+   "signature": "export interface ClientModuleLoaderTarget { mode: 'queue' | 'live'; pendingQueue: ClientBundleRegistration[]; load(registration: ClientBundleRegistration): void; create(options: ClientModuleCreateOptions): ClientModuleSystem }",
+   "notes": "registration 即 DshClientModuleManifest；boot 前 queue 模式排队，create 后 live",
+   "evidence": "packages/client/modules/src/client/manifest.ts:451-460"
+  },
+  {
+   "name": "parseDshClient",
+   "signature": "export function parseDshClient(pkgName: string, value: unknown): DshClientManifest | undefined",
+   "notes": "platform 必为 string（'web' 要求在 AGENTS.md:171）；inject/external 必为 string 数组；immediately 必为 boolean；畸形即 throw",
+   "evidence": "packages/client/modules/src/client/manifest.ts:238-258"
+  },
+  {
+   "name": "clientBundle（tsdown preset，需自行复刻）",
+   "signature": "export function clientBundle(packageDir: string, libEntry: readonly string[], options: ClientBundleOptions = {}): BuildFaceConfig",
+   "notes": "ClientBundleOptions（未 export）: { hostPhase?, dualClient?, companions?, lib?, clientBanner?: (fileName: string) => string | undefined, provides?: Readonly<Record<string, string>> }；返回值是 ({ env }) => 配置数组 的工厂，按 DSH_BUILD_FACE 选面；provides 仅 immediately 包可用，否则求值即 throw",
+   "evidence": "packages/client/tsdown.client.ts:168-189,261-282"
+  },
+  {
+   "name": "ctx.slots.register（keyed 主面板形态，用法示例）",
+   "signature": "ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, store, inject: () => ({ ...face, hooks: {...} }), children: {...} }, Component): () => void",
+   "notes": "真实声明为两组泛型重载 register<K, EntryKey, D, H, M, N, C>(options: BaseOptions<...> & { inject?: undefined | (...args: InjectParams<K,H>) => I }, component: C & SlotComponent<ComposedProps<...>> & RendersCheck<C,D>): () => void；返回 disposer；未声明槽位 throw（:1271）；keyed 槽重复 key throw（:1290）；组件 props 由五 shares 派生，'main' 用 PropsRuntime<'main'>（PluginManagerPage.tsx:53）",
+   "evidence": "packages/client/ui-slots/src/client/index.ts:1222-1272,1290; packages/client/ui-plugin-manager/src/client/index.ts:137-159; packages/client/AGENTS.md:11-13"
+  },
+  {
+   "name": "ctx.slots.inject",
+   "signature": "inject(key: keyof SlotMap & string, callback: () => SlotInjectionEffect): () => void",
+   "notes": "SlotInjectionEffect = 同步 disposer 或可迭代的 disposer 序列（generator 原子装/卸）；声明已存在则同步运行，否则在声明 register() 提交后运行；坍塌即 dispose、再声明重跑；控制器归调用者 fiber；返回幂等 disposer；已声明时 callback 失败同步抛出",
+   "evidence": "packages/client/ui-renderer/src/client/registry.ts:213-228; packages/client/AGENTS.md:172"
+  },
+  {
+   "name": "ctx.layout.selectPanel / 几何方法",
+   "signature": "selectPanel(panelId: MainPanelId | null): void; toggleSidebar(): void; openRightbar(track: boolean, fullscreen: boolean): void; closeRightbar(): void",
+   "notes": "MainPanelId = Branded<'MainPanelId'>；null 回 Conversation；panelId 不在 live 'main' registry 时 throw `layout.selectPanel: main panel \"<id>\" is not registered` 且保持现面板",
+   "evidence": "packages/client/ui-layout/src/client/service.ts:16,34-53,72-77; packages/client/ui-layout/README.md:36,65"
+  },
+  {
+   "name": "webServer.register（宿主半区路由，供 client fetch）",
+   "signature": "register(route: WebRoute | WebResourceRoute): () => void",
+   "notes": "WebRoute { kind: 'exact'|'prefix'; path: string; handler: (req: IncomingMessage, res: ServerResponse, peer?: PeerScope) => void | Promise<void>; auth?: 'anonymous'|'required'|'deny' | ((request: WebAuthRequest) => WebAuthPolicy) }；auth 缺省 'required'（需 authenticated peer，否则 503）；重复 (kind,path) throw；handler 可持有响应（e.g. SSE）",
+   "evidence": "packages/host/webserver/src/index.ts:95-125,520-527,781-793"
+  },
+  {
+   "name": "isTrustedApiRequest（Host fence 判定）",
+   "signature": "export function isTrustedApiRequest(request: ConnectionTrustRequest, trustedHosts: readonly string[], bindHost?: string, protocol: 'http:' | 'https:' = 'http:'): boolean",
+   "notes": "Host 缺失/不可解析→false；Host 须 loopback、trustedHosts 或 bind 地址；sec-fetch-site: cross-site→false；Origin 缺省→true，存在则须同 authority（opaque 'null' 拒）",
+   "evidence": "packages/client/connection/src/api-request-trust.ts:113-151"
+  },
+  {
+   "name": "openConnectionWebSocket（流式载体）",
+   "signature": "export function openConnectionWebSocket(path: string, factory: ConnectionWebSocketFactory = url => new WebSocket(url), baseUrl?: string): ConnectionWebSocket",
+   "notes": "baseUrl 缺省 document.baseURI；非文档环境无 baseUrl 则 throw；http(s)→ws(s)",
+   "evidence": "packages/client/connection/src/client/socket.ts:47-66"
+  }
+ ],
+ "algorithms": [
+  {
+   "name": "Host 侧 webServer 路由准入顺序",
+   "steps": [
+    "authPolicy = typeof auth === 'function' ? auth(request) : auth ?? 'required'",
+    "policy==='deny' → 403",
+    "ctx.bail('webserver/authorize', request, policy)（connection 插件提供）：",
+    "  isTrustedApiRequest 失败 → deny 403",
+    "  policy==='anonymous' → allow（无 peer）",
+    "  否则 connection.authentication.authenticate(request)：任一 provider 返回存活 peer → allow+peer；provider 抛错 → 503；无 provider 接受 → 401",
+    "required 且 allow 但 peer===undefined → 503；peer.signal.aborted → 401"
+   ],
+   "constants": "WebAuthPolicy = 'anonymous' | 'required' | 'deny'；WebAdmission deny status ∈ {401,403,503}",
+   "evidence": [
+    "packages/host/webserver/src/index.ts:95-111,781-793",
+    "packages/client/connection/src/rpc-host.ts:87-95",
+    "packages/client/connection/src/authentication.ts:41-56"
+   ]
+  },
+  {
+   "name": "clientBundle 外部化判定（isRequested）",
+   "steps": [
+    "requested = clientExternals(manifest)（PLATFORM_MODULES 基线 ∪ dsh.client.external 精确请求，<spec> 同时覆盖 <spec>/client）",
+    "isRequested(spec) = !providedIds.has(spec) && coversRequest(requested, spec)",
+    "deps.neverBundle = isRequested；deps.alwaysBundle = spec => !isRequested(spec)（其余全部内联）",
+    "纯度门禁 resolveId：source 不以 '@deepseek-ai/' 开头 → null（放行）；isRequested → null；VENDORED_LIBRARY → null；INLINE_SAFE || GENERATED_REMOTE → null；否则 throw"
+   ],
+   "constants": "PLATFORM_MODULES 见 web/src/platform.ts:13-20；define: process.env.NODE_ENV / import.meta.env.MODE / import.meta.env",
+   "evidence": [
+    "packages/client/tsdown.client.ts:1303-1307,1363-1371,1394-1399,1407-1418",
+    "packages/client/web/src/platform.ts:13-20"
+   ]
+  },
+  {
+   "name": "运行时模块图排序（orderByModuleGraph）",
+   "steps": [
+    "对每个 entry 的 external：dependency = rowsById.get(name) ?? rowsById.get(stripClientSuffix(name))",
+    "dependency === entry → throw（自请求）",
+    "DFS 中遇到 open 栈里已有 的 id → throw（同步循环）",
+    "dependency 存在则先 visit(dependency)，再 placed.add(entry.id) 并 push；扫描序打破平局",
+    "不存在的 supplier（非 row、非静态表名）在此函数内不报错；物化时 require 无法应答才 throw"
+   ],
+   "evidence": [
+    "packages/client/modules/src/index.ts:560-602",
+    "packages/client/modules/src/client/manifest.ts:17-22"
+   ]
+  },
+  {
+   "name": "launch token → cookie 交换",
+   "steps": [
+    "中间件：url.pathname==='/' && searchParams.has('token') → auth.authorizeIndex",
+    "authorizeIndex：tokens.length>0 且 GET / 且恰 1 个 token 且 authority 可解析且 tokenMatches → 写 303 Set-Cookie（Max-Age=cookieMaxAgeDays*86400; Path=/; HttpOnly; SameSite=Strict）Location './' Cache-Control no-store",
+    "其余请求不带 token 时走 cookie 鉴权（provider: auth.isAuthenticated → owner peer；authenticateApi → API peer）"
+   ],
+   "constants": "TOKEN_QUERY='token'；COOKIE_PREFIX='dsh-auth-'；cookieMaxAgeDays 默认 30；cookie 名 = 'dsh-auth-' + base64url(SHA-256(authority))",
+   "evidence": [
+    "packages/host/authentication-token/src/index.ts:16-24,35-42,51-60",
+    "packages/host/authentication-token/src/browser-auth.ts:15-21,128,186-193,321-349"
+   ]
+  }
+ ],
+ "gaps": [
+  {
+   "need": "ctx.betterSidebar.registerTab 的精确签名与 tab props",
+   "why_missing": "属 dsh-better-sidebar 0.33.0（vendor-ref 目录），不在 deepseek-harness 仓库内，本次未 Read",
+   "suggestion": "在 vendor-ref/dsh-better-sidebar-0.33.0 内单独核查 registerTab 声明与 SlotMap 增补"
+  },
+  {
+   "need": "仓库外包的 pnpm workspace 版本锁定替代方案（workspace:*/workspace:~）",
+   "why_missing": "全部示例用 workspace 协议；外部仓库如何声明 cordis/react peer 版本未见文档",
+   "suggestion": "按 ui-plugin-manager 语义改写为精确 semver（cordis ~0.x 对齐宿主、react ^19.3.1），并在宿主 0.2.3-alpha.4 上实测"
+  },
+  {
+   "need": "外部仓库资源（图片/字体）被 /plugins 资产路由服务所需的构建产出形式",
+   "why_missing": "modules/README.md:39 要求与仓内 preset 相同的 rev 命名与 require.asset 编译，但外部复刻步骤未给完整清单",
+   "suggestion": "首版不发布 assets，仅 JS+CSS，规避该管线"
+  },
+  {
+   "need": "仓库外 third-party 包的 roster 安装/启用路径（用户侧如何让 Loader 枚举到该包）",
+   "why_missing": "AGENTS.md:170 只给仓内三处注册面（tsconfig.client.json、cordis.patch.yml、web-app package.json），外部包映射未见文档",
+   "suggestion": "在宿主 0.2.3-alpha.4 上用 --profile / 本地 patch 实测仓库外包的 Loader 条目"
+  }
+ ],
+ "open_questions": [
+  "dsh.client.external 请求非 @deepseek-ai 的第三方包名是否被 composition 接受：纯度门禁只拦 @deepseek-ai/ 前缀（tsdown.client.ts:1409），orderByModuleGraph 只拒自请求/循环（modules/src/index.ts:570-602）；README:63 所述 'missing suppliers' 拒绝的代码位置未定位，可能在浏览器图应用侧",
+  "外包包是否需要复刻 tscSourceMapPlugin/asyncChunkRequirePlugin 才能通过 HMR 与 chunk 加载，还是仅 entry 纯 CJS 工厂即可（无 lazy chunk 场景）",
+  "客户端 SSE：宿主侧 WebRoute.handler 文档明示可挂起响应（webserver/src/index.ts:121-122）且 gzip 对 text/event-stream 跳过（:322），但浏览器侧仍无 EventSource/fetch 流读取先例；cookie 为 HttpOnly SameSite=Strict，同源 EventSource 可自动携带，需实测",
+  "宿主 0.2.3-alpha.4 实际加载仓库外插件包的 roster 配置方式（web-app cordis.patch.yml 仅仓内示例）如何映射到用户侧安装路径"
+ ]
+}

@@ -1,0 +1,406 @@
+{
+ "subsystem": "dsh host 侧 API 精确签名",
+ "summary": "已逐条实读核对：ctx.agents.create/resume（需 agent-loop 工厂，resume 另需 sessionPersistence）、Agent 的 model.select/followup/inject/whenIdle/send/steer/cancel、storage-domain 原子写链（后端落盘→改内存→发 domain/changed）、JSON 后端 temp+fsync+rename、webserver.register（handler 持 ServerResponse 可 SSE）与 webserver/authorize bail 鉴权链、connection.authentication provider 链、subprocess.spawn 全显式 spec 与凭证环境清洗、defineTool/registerProvider/systemPrompt.section/userQuestions.ask/answer/approval.request/worktree.create 签名全部与源码一致。仅发现若干字段/错误码遗漏与一处 README 语义混用，已修正。",
+ "facts": [
+  {
+   "fact": "ctx.agents.create 无工厂时抛 NO_FACTORY_MESSAGE",
+   "evidence": "packages/core/agent/src/index.ts:254,441-444,455-465",
+   "kind": "证实"
+  },
+  {
+   "fact": "resume 需在 ctx.sessionPersistence 存在后调用（工厂契约）",
+   "evidence": "packages/core/agent/src/index.ts:229-239,474-480",
+   "kind": "证实"
+  },
+  {
+   "fact": "AgentHandle={agent,dispose()}，dispose 停循环/注销/删 session/展开 scope",
+   "evidence": "packages/core/agent/src/index.ts:180-197",
+   "kind": "证实"
+  },
+  {
+   "fact": "domain 写入先落盘后改内存再发事件",
+   "evidence": "packages/storage/storage-domain/src/domain.ts:1-10,344-350",
+   "kind": "证实"
+  },
+  {
+   "fact": "unknown-state 后整域隔离，读写均拒绝",
+   "evidence": "packages/storage/storage-domain/src/domain.ts:287-305,307-313",
+   "kind": "证实"
+  },
+  {
+   "fact": "domain/changed 监听器抛错被吞并记 warn",
+   "evidence": "packages/storage/storage-domain/src/domain.ts:271-285",
+   "kind": "证实"
+  },
+  {
+   "fact": "JSON 后端写入是同目录临时文件+fsync+rename+目录 fsync 原子替换",
+   "evidence": "packages/storage/storage-json/src/atomic.ts:24-40,48-56",
+   "kind": "证实"
+  },
+  {
+   "fact": "single layout 每次 publish 重写整个 unit 文件",
+   "evidence": "packages/storage/storage-json/src/single-unit.ts:153-160",
+   "kind": "证实"
+  },
+  {
+   "fact": "per-record layout 每记录单独 writeAtomic",
+   "evidence": "packages/storage/storage-json/src/per-record-unit.ts:155",
+   "kind": "证实"
+  },
+  {
+   "fact": "大记录/稀疏/可丢弃记录应选 per-record layout",
+   "evidence": "packages/storage/storage-domain/src/spec.ts:40-47",
+   "kind": "证实"
+  },
+  {
+   "fact": "domain/changed 持久化确认后逐写通知，同域按写链顺序，@mode emit",
+   "evidence": "packages/storage/storage-domain/src/events.ts:34-47",
+   "kind": "证实"
+  },
+  {
+   "fact": "defineDomain 校验名/版本/layout/invalidRecords/global 不接受 null",
+   "evidence": "packages/storage/storage-domain/src/spec.ts:107-147",
+   "kind": "证实"
+  },
+  {
+   "fact": "DomainFacility.open 失败码：already-open/backend-not-found/facet-unsupported/invalid-record",
+   "evidence": "packages/storage/storage-domain/src/index.ts:103-174",
+   "kind": "证实"
+  },
+  {
+   "fact": "WebRoute.handler 拥有完整响应生命周期，可持有响应做 SSE",
+   "evidence": "packages/host/webserver/src/index.ts:117-125",
+   "kind": "证实"
+  },
+  {
+   "fact": "gzip 过滤跳过 text/event-stream 与 content-range",
+   "evidence": "packages/host/webserver/src/index.ts:319-325",
+   "kind": "证实"
+  },
+  {
+   "fact": "客户端断开时 res close 触发路由内置 AbortController",
+   "evidence": "packages/host/webserver/src/index.ts:619-629",
+   "kind": "证实"
+  },
+  {
+   "fact": "路由鉴权默认 required；bail 无监听者且非 anonymous 返回 503",
+   "evidence": "packages/host/webserver/src/index.ts:60,780-794",
+   "kind": "证实"
+  },
+  {
+   "fact": "required 策略 allow 但无 peer→503；peer.signal 已中止→401",
+   "evidence": "packages/host/webserver/src/index.ts:789-793",
+   "kind": "证实"
+  },
+  {
+   "fact": "connection 监听 webserver/authorize：不可信 Host/Origin→403，anonymous→allow",
+   "evidence": "packages/client/connection/src/rpc-host.ts:87-95",
+   "kind": "证实"
+  },
+  {
+   "fact": "ConnectionAuthentication.authenticate：首个接受 Provider 胜，无接受→401，有抛错→503",
+   "evidence": "packages/client/connection/src/authentication.ts:41-56",
+   "kind": "证实"
+  },
+  {
+   "fact": "子进程默认环境剔除 KEY/PASSWORD/SECRET/TOKEN 与 DSH_*（大小写不敏感）",
+   "evidence": "packages/subprocess/subprocess/src/index.ts:54,73-77",
+   "kind": "证实"
+  },
+  {
+   "fact": "scrubbedParentEnv 额外叠加 proxyEnvironmentForChild 代理变量",
+   "evidence": "packages/subprocess/subprocess/src/index.ts:82-86",
+   "kind": "证实"
+  },
+  {
+   "fact": "subprocess.spawn 抽象同步返回句柄，spec 全显式无默认",
+   "evidence": "packages/subprocess/subprocess/src/index.ts:153-160; packages/subprocess/subprocess/src/types.ts:77-107",
+   "kind": "证实"
+  },
+  {
+   "fact": "SubprocessHandle.done 可拒绝于 spawn/provider 失败；terminate 幂等",
+   "evidence": "packages/subprocess/subprocess/src/types.ts:169-196",
+   "kind": "证实"
+  },
+  {
+   "fact": "userQuestions.ask 无应答端时 waterfall 回退抛 NO_PROVIDER",
+   "evidence": "packages/interaction/user-questions/src/index.ts:364-376",
+   "kind": "证实"
+  },
+  {
+   "fact": "ask 还会抛 ASK_ABORTED/EMPTY_QUESTIONS/CALLER_NOT_LIVE/DELEGATED_CALLER/BAD_INTENT",
+   "evidence": "packages/interaction/user-questions/src/index.ts:137-150,315-363",
+   "kind": "证实"
+  },
+  {
+   "fact": "带 agent 的 ask 以 scopeTarget(agent,agent) 做 scope 过滤派发",
+   "evidence": "packages/interaction/user-questions/src/index.ts:369-376",
+   "kind": "证实"
+  },
+  {
+   "fact": "approval.request 需 open turn；无应答端/非法返回→unavailable（fail-closed）",
+   "evidence": "docs/subsystems/approval.md:86,119-132",
+   "kind": "证实"
+  },
+  {
+   "fact": "政策 never 在 service 内先于 waterfall 生效",
+   "evidence": "docs/subsystems/approval.md:86",
+   "kind": "证实"
+  },
+  {
+   "fact": "worktree.create 需 live Agent，cwd 经 workingDirectory.ensure 并 rev-parse 定位仓库根",
+   "evidence": "packages/experimental/worktree/src/index.ts:103,181-196,341-347",
+   "kind": "证实"
+  },
+  {
+   "fact": "worktree 池默认 .agents/worktrees，namePrefix 默认 dsh-，名=namePrefix+sessionId",
+   "evidence": "packages/experimental/worktree/src/index.ts:107-108,323",
+   "kind": "证实"
+  },
+  {
+   "fact": "分支或路径已存在抛 WORKTREE_ALREADY_EXISTS；成功后切换 agent 工作目录",
+   "evidence": "packages/experimental/worktree/src/index.ts:355,360,367",
+   "kind": "证实"
+  },
+  {
+   "fact": "CreateWorktreeRequest={name?;from?;fetch?:boolean}（权威类型已实读）",
+   "evidence": "packages/experimental/worktree/src/types.ts:7-17",
+   "kind": "证实"
+  },
+  {
+   "fact": "defineTool execute 前校验参数，违规抛 ToolArgsError code INVALID_ARGS",
+   "evidence": "packages/core/tools/src/schema.ts:462-468,604-608",
+   "kind": "证实"
+  },
+  {
+   "fact": "tools.register 返回精确 disposer；保留名 run_code 与 inclusion 冲突抛 ToolCompositionError",
+   "evidence": "packages/core/tools/src/index.ts:156-178",
+   "kind": "证实"
+  },
+  {
+   "fact": "skills.registerProvider 同步注册，重名/保留名抛错，disposer 中止 control.signal",
+   "evidence": "packages/skill/skill/src/index.ts:399-437",
+   "kind": "证实"
+  },
+  {
+   "fact": "control.invalidate() 清缓存并发 skills/change",
+   "evidence": "packages/skill/skill/src/index.ts:405-409,634-638,661-672",
+   "kind": "证实"
+  },
+  {
+   "fact": "systemPrompt.section：order 非有限数或 retirement 空白抛 TypeError",
+   "evidence": "packages/core/system-prompt/src/index.ts:547-553",
+   "kind": "证实"
+  },
+  {
+   "fact": "engines.dsh/DSH peers 版本检查在 pnpm 运行前（registry/local spec）；git/tarball 在安装后判定并回滚",
+   "evidence": "packages/boot/plugin-manager/README.md:79",
+   "kind": "证实"
+  },
+  {
+   "fact": "Host 平台声明检查在保存启用选择前，不支持返回 unsupported-platform",
+   "evidence": "packages/boot/plugin-manager/README.md:42",
+   "kind": "证实"
+  }
+ ],
+ "api_signatures": [
+  {
+   "name": "AgentRegistry.create",
+   "signature": "async create(options: CreateAgentOptions): Promise<AgentHandle>",
+   "evidence": "packages/core/agent/src/index.ts:455",
+   "notes": "CreateAgentOptions={sessionId:SessionId; meta?:{cwd?;parentSession?;isSeeded?;origin?;delegationDepth?;agentPreset?}; inheritedEventCount?:SessionLogOffset; seed?:readonly SessionEvent[]; parentSource?:{sessionId;endSeq}; agentOptions?:AgentOptions; signal?; setup?:AgentSetup}（index.ts:67-133）。AgentSetup=(agentCtx,agent)=>AgentSetupCommit|Promise<AgentSetupCommit|void>|void（index.ts:55-58）。失败：未注册工厂抛 'no agent factory registered (load an agent-loop plugin)'（254,441-444）；setup 抛错回滚不发布（118-133）。create 内部 ownerCtx=this.ctx（456）。"
+  },
+  {
+   "name": "AgentRegistry.resume",
+   "signature": "async resume(options: ResumeAgentOptions): Promise<AgentHandle>",
+   "evidence": "packages/core/agent/src/index.ts:474; 139-156",
+   "notes": "ResumeAgentOptions={resumeSessionId:SessionId; agentOptions?; signal?; setup?}。前置（AgentFactory.resume 契约）：'must be called after ctx.sessionPersistence exists (consumers inject sessionPersistence)'（index.ts:229-233）。无工厂同样抛 NO_FACTORY_MESSAGE。"
+  },
+  {
+   "name": "AgentHandle",
+   "signature": "interface AgentHandle { agent: Agent; dispose(): Promise<void> }",
+   "evidence": "packages/core/agent/src/index.ts:194-197",
+   "notes": "dispose 停循环、等退出、注销、删 session、展开 scope；handle 仅创建者持有，ctx.agents.get(id) 返回裸 Agent（186-191）。"
+  },
+  {
+   "name": "Agent.model.select",
+   "signature": "select(selection: Readonly<ModelSelection>): void",
+   "evidence": "packages/core/agent/src/runtime-types.ts:71",
+   "notes": "替换下一步完整选择（provider+model+可选 effort）；等值已记录选择 no-op；不做可用性校验；追加经 Session 现有持久化与失败保证。"
+  },
+  {
+   "name": "Agent.whenIdle",
+   "signature": "whenIdle(): Promise<void>",
+   "evidence": "packages/core/agent/src/runtime-types.ts:221",
+   "notes": "整个 agent 活动静默后 resolve；跟随先前启动的替换工作；不标识单条消息结算。"
+  },
+  {
+   "name": "Agent.followup / inject / send / steer / cancel",
+   "signature": "followup(message: UserMessage): void; inject(message: UserMessage): void; send(message: UserMessage, target: InboxTarget, wakeup: boolean): void; steer(message: UserMessage): void; cancel(cause: AgentCancelCause, options?: CancelOptions): void",
+   "evidence": "packages/core/agent/src/runtime-types.ts:252,271,245,261,213",
+   "notes": "followup 排入下一 turn 并唤醒，是该 turn 唯一普通消息；inject 仅入队不唤醒，running 驱动在最近 step 边界认领，idle 挂起直到 followup/steer；steer 提交到最近 step，idle 时开 turn；cancel 清 inbox（除 keepInbox）并中止活动，首个 cause 胜。CancelOptions={keepInbox?}（44-51）。"
+  },
+  {
+   "name": "defineDomain",
+   "signature": "export function defineDomain<S extends DomainSpec>(spec: S): S",
+   "evidence": "packages/storage/storage-domain/src/spec.ts:107",
+   "notes": "DomainSpec={name(须匹配 UNIT_NAME_RE); version(非负整数); layout?:'single'|'per-record'; compatibleVersions?(须 < version 的非负整数); invalidRecords?:'backup-and-skip'; global?:{schema:ZodType<G>;initial:G}; tables:Record<string,{valueSchema:ZodType<V>;__key?:K}>}（spec.ts:35-72）。模块加载时抛错：名非法、版本非法、layout/invalidRecords 非法、global schema 接受 null（108-145）。"
+  },
+  {
+   "name": "domainTable",
+   "signature": "export function domainTable<K extends string, V>(schema: ZodType<V>): DomainTableSpec<K, V>",
+   "evidence": "packages/storage/storage-domain/src/spec.ts:91",
+   "notes": "声明一张表并携带 key 幻影类型。"
+  },
+  {
+   "name": "DomainFacility.open",
+   "signature": "async open<S extends DomainSpec>(spec: S): Promise<Domain<S>>",
+   "evidence": "packages/storage/storage-domain/src/index.ts:103",
+   "notes": "ctx.storageDomain。失败码：already-open/backend-not-found/facet-unsupported/version-mismatch/malformed-medium/invalid-record（104-117,198-209）。调用方持有 handle 并负责 Domain.close()；路由由插件 Config.backend/routes 决定（52-62）。"
+  },
+  {
+   "name": "Domain / KvTable",
+   "signature": "interface Domain<S> { name; global: DomainGlobalHandleOf<S>; table<N>(name: N): KvTable<TableKeyOf<S,N>, TableValueOf<S,N>>; close(): Promise<void> }  // KvTable<K,V> { get(key: K): V|undefined; entries(): IterableIterator<[K,V]>; keys(): IterableIterator<K>; readonly size: number; put(key: K, value: V): Promise<void>; delete(key: K): Promise<boolean>; deleteMany(keys: readonly K[]): Promise<number>; update(key: K, fn: (current: V) => V): Promise<V> }",
+   "evidence": "packages/storage/storage-domain/src/domain.ts:43-108,115-137",
+   "notes": "读同步走内存；写排入单域写链：先后端落盘→改内存→发 domain/changed；update 缺键抛 DomainError('missing-key')；delete 缺键返回 false 且无事件；unknown-state 后整域隔离（287-313）。返回值即存储对象，不可原地改（38-42）。"
+  },
+  {
+   "name": "domain/changed 事件",
+   "signature": "'domain/changed'(change: DomainChanged): void  // DomainChanged = {domain;table;key;operation:'put';value:unknown} | {domain;table;key;operation:'deleted';value?:never}",
+   "evidence": "packages/storage/storage-domain/src/events.ts:11-47",
+   "notes": "@mode emit；严格在后端确认持久化后发；同域按写链顺序；global 写 table=''/key=''。监听器抛错被吞并记 warn（domain.ts:271-285）。"
+  },
+  {
+   "name": "SubprocessRuntime.spawn",
+   "signature": "abstract spawn(spec: SubprocessSpawnSpec): SubprocessHandle",
+   "evidence": "packages/subprocess/subprocess/src/index.ts:160",
+   "notes": "SubprocessSpawnSpec={argv:readonly string[]; cwd:string; stdio:{stdin:'ignore'|'pipe'|{readonly data:string}; stdout|stderr:'pipe'|'inherit'|{maxBytes:number; spill?:{maxBytes:number}}; control?:'pipe'}; graceMs:number; signal?:AbortSignal; env?:NodeJS.ProcessEnv}（types.ts:36-107）。同步返回句柄；pre-aborted 或 argv/cwd/env/grace 非法在句柄创建前同步抛（index.ts:158）。env 合并在 scrubbedParentEnv 之上，undefined 为墓碑删除。"
+  },
+  {
+   "name": "SubprocessHandle",
+   "signature": "interface SubprocessHandle { readonly stdin: Writable|undefined; readonly stdout: Readable|undefined; readonly stderr: Readable|undefined; readonly control: Duplex|undefined; readonly collected: {stdout?:SubprocessOutputReader; stderr?:SubprocessOutputReader}; readonly done: Promise<SubprocessOutcome>; terminate(): void; waitForExit(signal?: AbortSignal): Promise<boolean> }  // SubprocessOutcome={exitCode:number|null;signal:NodeJS.Signals|null}",
+   "evidence": "packages/subprocess/subprocess/src/types.ts:116-196",
+   "notes": "done 拒绝于 spawn/provider 失败；terminate 幂等，也可由 spec.signal 触发；SubprocessOutputReader.readFrom(fromByte) 返回 {text;nextOffset;lossy;spillPath?}（124-151）。"
+  },
+  {
+   "name": "scrubbedParentEnv / SENSITIVE_ENV_PATTERN",
+   "signature": "export const SENSITIVE_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i;  export function scrubbedParentEnv(): Record<string, string>",
+   "evidence": "packages/subprocess/subprocess/src/index.ts:54,73",
+   "notes": "剔除匹配模式与 DSH_* 前缀（大小写不敏感）；随后叠加 proxyEnvironmentForChild()：undefined 删除该名、否则覆盖（82-86）。显式 spec.env 在清洗后合并可故意放行。"
+  },
+  {
+   "name": "WebServer.register",
+   "signature": "register(route: WebRoute | WebResourceRoute): () => void",
+   "evidence": "packages/host/webserver/src/index.ts:520",
+   "notes": "WebRoute={kind:'exact'|'prefix'; path:string(绝对路径无尾斜杠); handler:(req:IncomingMessage,res:ServerResponse,peer?:PeerScope)=>void|Promise<void>; auth?:WebAuthenticationRule}（117-125）。WebResourceRoute={kind;path;resource:(request:Request,peer?:PeerScope)=>Promise<Response>;auth?}（132-143）。WebAuthenticationRule=WebAuthPolicy|((request:WebAuthRequest)=>WebAuthPolicy)（108）。重复 (kind,path) 抛错；返回 disposer。prefix 匹配 p 与 p/<anything>，最长前缀胜（797-806）。"
+  },
+  {
+   "name": "webserver handler body/SSE",
+   "signature": "handler(req: IncomingMessage, res: ServerResponse, peer?: PeerScope): void | Promise<void>",
+   "evidence": "packages/host/webserver/src/index.ts:121-122,322",
+   "notes": "body 从 req（Node 可读流）自行读取；handler 拥有完整响应生命周期，注释明示可持有响应做 SSE；gzip 过滤跳过 text/event-stream（322）。客户端断开时 res close 触发内置 AbortController（619-629）。"
+  },
+  {
+   "name": "webserver 鉴权",
+   "signature": "'webserver/authorize'(request: WebAuthRequest, policy: WebAuthPolicy): WebAdmission | undefined  // @mode bail; WebAuthPolicy='anonymous'|'required'|'deny'; WebAdmission={kind:'allow';peer?:PeerScope}|{kind:'deny';status:401|403|503}",
+   "evidence": "packages/host/webserver/src/index.ts:60,95,111,784-794",
+   "notes": "auth 缺省='required'（781）；policy deny→403；bail 无监听者且非 anonymous→503（787-788）；required 策略 allow 但无 peer→503；admission.peer.signal 已中止→401（789-791）。宿主校验链在 packages/client/connection：ctx.on('webserver/authorize') → 不可信 Host/Origin 返回 403，anonymous→allow，否则 ConnectionAuthentication.authenticate（rpc-host.ts:87-95）；authenticate 遍历 provider 链取首个 live Peer，无接受→401，有 provider 抛错→503（authentication.ts:41-56）。注册方式 ctx['connection.authentication'].register(provider): () => Promise<void>（authentication.ts:27-34）。"
+  },
+  {
+   "name": "defineTool",
+   "signature": "export function defineTool<const S extends ParameterSchemaSpec, const O extends ValueSchemaSpec>(options: DefineToolOptions<S, O>): ToolDefinition",
+   "evidence": "packages/core/tools/src/schema.ts:559-561; 484-550",
+   "notes": "DefineToolOptions={name;description;parameters:S;output:{schema:O;render(args,value):ContentBlock[];presentationMeta?(args,value):JsonValue}; deferLoading?:true; timeoutMs?; environment?:ToolEnvironmentMode; guidance?:ToolGuidance; isConcurrencySafe?(args):boolean; execute(args,exec:ToolRunContext):Promise<InferValue<NoInfer<O>>>; projectContent?(exec,result):ContentBlock[]|undefined; finalizeContent?(exec,result):ContentBlock[]|undefined; presentCall?(args):ToolCallView|undefined; presentResult?(args,result):ToolResultView|undefined}。execute 前自动校验参数，违规抛 ToolArgsError（HarnessError，code 'INVALID_ARGS'，462-468,604-607）。"
+  },
+  {
+   "name": "ToolsService.register",
+   "signature": "register(tool: ToolDefinition): () => void",
+   "evidence": "packages/core/tools/src/index.ts:168-177; packages/core/tools/src/registry.ts:23",
+   "notes": "ctx.tools；工具到达调用 scope 选择的根及其后代 scope 选择的根，近 scope 遮蔽远 scope；同 scope 重复名、scope inclusion 已提供的同名、保留名 run_code 均失败（抛 ToolCompositionError）；guidance 在同一 effect 注册系统提示 section；返回精确 disposer。"
+  },
+  {
+   "name": "userQuestions.ask",
+   "signature": "async ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer>",
+   "evidence": "packages/interaction/user-questions/src/index.ts:315",
+   "notes": "AskUserQuestionRequestEvent={questions:AskUserQuestionItem[];agent?:Agent;signal?:AbortSignal;wait?:{callId:ToolCallId;timed?:boolean}}（types.ts:146-163）。抛 UserQuestionError：signal 已中止 'ASK_ABORTED'；空 questions 'EMPTY_QUESTIONS'；intent 校验失败 'BAD_INTENT'（324-363）；提供 agent 时须为 registry 中 exact live 实例否则 'CALLER_NOT_LIVE'，subagent origin 拒 'DELEGATED_CALLER'（137-150）；无应答端 'NO_PROVIDER'（364-376）；应答端抛非 HarnessError 的值→'PROVIDER_ERROR'。带 agent 时 waterfall 以 scopeTarget(agent,agent) 做 scope 过滤派发（369-376）。"
+  },
+  {
+   "name": "userQuestions.answer",
+   "signature": "answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean",
+   "evidence": "packages/interaction/user-questions/src/index.ts:187-188",
+   "notes": "@Remote；先 assertLiveRoot(agent)；仅可回答 projection 列为 continued 的问题，否则返回 false；重复排队抛 'REPLY_QUEUED'；批量须恰好覆盖每个问题否则抛 'BAD_ANSWER'；成功则把答案作为 user-question-reply 消息 steer 进 agent。"
+  },
+  {
+   "name": "userQuestions.askTimed",
+   "signature": "async askTimed(request: AskUserQuestionRequest & { agent: Agent }, callId: ToolCallId, timeoutMs: number): Promise<TimedUserQuestionResult>",
+   "evidence": "packages/interaction/user-questions/src/index.ts:260-264",
+   "notes": "timeoutMs 须为 1..2_147_483_647 的整数否则 'BAD_TIMEOUT'；同 callId 重复 'DUPLICATE_WAIT'；超时返回 {pending:true,callId}。"
+  },
+  {
+   "name": "approval.request",
+   "signature": "async request(req: ApprovalRequest): Promise<ApprovalOutcome>",
+   "evidence": "docs/subsystems/approval.md:132",
+   "notes": "ApprovalOutcome='allowed-once'|'rejected'|'cancelled'|'unavailable'。req={agent;toolName;callId?;reason?;signal?}。要求请求 session 处于 open turn 否则拒绝；追加 approval/asked 与 approval/decided 审计对；signal 中止→'cancelled'；无/抛错应答端或非法返回值→'unavailable'（fail-closed）；审计追加提交前失败仍 reject。"
+  },
+  {
+   "name": "approval/request 应答（waterfall）",
+   "signature": "'approval/request'(this: Scoped<Agent>, req: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome>",
+   "evidence": "docs/subsystems/approval.md:164",
+   "notes": "@mode waterfall，scope 过滤；程序化应答方式：注册该监听器，返回 outcome 占据唯一决策槽，或 await next() 委托。政策 'never' 在 service 内先于 waterfall 生效，一律 'rejected'（approval.md:86）。"
+  },
+  {
+   "name": "approval.setPolicy",
+   "signature": "setPolicy(agent: Agent, policy: ApprovalPolicy): void",
+   "evidence": "docs/subsystems/approval.md:112",
+   "notes": "切换 live agent 政策并为下一模型 step 排队变更通知。"
+  },
+  {
+   "name": "skills.registerProvider",
+   "signature": "registerProvider(create: (control: SkillProviderControl) => SkillProvider): () => void",
+   "evidence": "packages/skill/skill/src/index.ts:399",
+   "notes": "SkillProvider={name;list:(options:SkillLookupOptions)=>Promise<readonly SkillCandidate[]|SkillProviderObservation>;get:(candidate,options)=>Promise<SkillDefinition|undefined>}（256-276）。须在 apply() 内同步注册；重名及保留名 RUNTIME_PROVIDER 抛错（415-417）；scoped ctx 注册仅该 scope，unscoped 全局（389-394）；返回精确 Cordis effect disposer，dispose 时 abort control.signal；control.invalidate() 使缓存失效并发 skills/change（405-409,634-638）。"
+  },
+  {
+   "name": "systemPrompt.section",
+   "signature": "section(section: PromptSection): () => void",
+   "evidence": "packages/core/system-prompt/src/index.ts:547",
+   "notes": "PromptSection={name;order:number;text:string|((context:AssembleContext)=>string);interpolate?;complete?;replacement?;retirement?}（65-100）。order 非有限数抛 TypeError；retirement trim 后为空抛 TypeError（548-553）。最近 scope 胜，再按最新注册；返回 disposer。"
+  },
+  {
+   "name": "WorktreeService.create",
+   "signature": "async create(agent: Agent, request: CreateWorktreeRequest = {}, signal?: AbortSignal, onPhase?: (phase: CreateWorktreePhase) => void): Promise<CreatedWorktree>",
+   "evidence": "packages/experimental/worktree/src/index.ts:181-186",
+   "notes": "CreateWorktreeRequest={name?:string; from?:string; fetch?:boolean}（types.ts:7-17，已实读）。resolve()：branch=request.name ?? namePrefix(默认'dsh-')+sessionId；revision=request.from ?? 'HEAD'；fetch=true 时 from 须以 refs/remotes/ 开头否则 WORKTREE_INVALID_ARGUMENT（322-332）。前置：static inject workingDirectory/fs/subprocess/sandbox/sandboxPolicy/sessionProjections（103）；cwd=workingDirectory.ensure(agent)，再 git rev-parse --show-toplevel 定位仓库根（341-347）；分支已存在或路径已存在抛 WORKTREE_ALREADY_EXISTS（355,360）；CreatedWorktree={path;branch;baseCommit;repositoryRoot}（types.ts:20-29）；成功后 workingDirectory.set(agent,path) 切换目录（367）。CreateWorktreePhase='fetch'|'prepare'|'checkout'（types.ts:54）。Config 默认 directory='.agents/worktrees'（107）。"
+  },
+  {
+   "name": "writeAtomic",
+   "signature": "export async function writeAtomic(path: string, data: string): Promise<void>",
+   "evidence": "packages/storage/storage-json/src/atomic.ts:24",
+   "notes": "同目录临时文件(.uuid.tmp, 'wx', 0o600)→writeFile(utf8)→sync→rename→POSIX 下 fsyncDirectory；失败 rm tmp 并重抛。这是 storage-domain 落盘的最终路径（single-unit.ts:154、per-record-unit.ts:155/355）。"
+  }
+ ],
+ "gaps": [
+  {
+   "need": "本地 token 的发放与校验细节（launch-token 交换路由）",
+   "why_missing": "packages/client/connection/src/connect-protocol.ts 未实读其协议内容；具体 AuthenticationProvider 实现未读",
+   "suggestion": "后续实读 connect-protocol.ts 与注册 ctx['connection.authentication'] 的 provider 实现"
+  },
+  {
+   "need": "bundle 插件的 package.json 声明格式（dsh.profile.bundles、engines.dsh 的精确 JSON 形状）",
+   "why_missing": "plugin-manager README 用散文描述，未读到 schema 源码",
+   "suggestion": "找 plugin-manager 源码中解析 engines.dsh / platform declaration 的 zod/schema 定义"
+  },
+  {
+   "need": "tools.register 在 host scope 注册的工具是否对 ACP 本地 CLI agent 可见",
+   "why_missing": "源码只说明到达 scope 及其后代 scope 的根，未读 ACP agent scope 的挂载位置",
+   "suggestion": "读 agent-loop / ACP bridge 中 agent scope 的建立方式与 restrict() 实现"
+  }
+ ],
+ "open_questions": [
+  "webserver 本地鉴权的具体 token 形态：launch-token 一次性交换后如何持久会话，插件自定义 HTTP 路由是否自动继承 browserPeer 鉴权，还是需自行注册 AuthenticationProvider？",
+  "在 bundle 插件（host 层，无 agent scope）内调用 ctx.agents.create 时 ownerCtx 语义是否满足（create 内部用 this.ctx 作为 ownerCtx，agent/src/index.ts:455-464），长期持有的 AgentHandle 在插件 unload 时是否自动 dispose？",
+  "storage-domain single layout 对超大 domain（如消息流全文）的重写成本上限：单文件无显式大小上限代码，是否仅受 JSON serialize 性能约束？",
+  "ctx.tools.register 在 bundle host scope 注册的工具是否对所有 agent 可见（含 ACP 本地 CLI agent），restrict() 如何按 agent 收敛？",
+  "工单系统自建 UI 应答端应注册在哪个 scope：带 agent 的 ask 以 scopeTarget(agent,agent) 做 scope 过滤派发（user-questions/src/index.ts:371-376），unscoped 监听器是否能收到？"
+ ]
+}

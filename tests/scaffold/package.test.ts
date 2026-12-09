@@ -1,0 +1,52 @@
+/**
+ * Locks the package manifest and bundle layer to the dsh bundle/client contract
+ * (docs/user/develop/basic/publish.md; packages/client/modules/README.md "Declaring a client plugin").
+ */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+interface Manifest {
+  name: string
+  type: string
+  main: string
+  exports: Record<string, string>
+  engines: { dsh?: string; node?: string }
+  dsh: { manifestVersion?: number; bundle?: { patch?: string }; client?: { platform?: string; inject?: string[]; external?: string[] } }
+  peerDependencies: Record<string, string>
+}
+
+const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as Manifest
+const patch = readFileSync(new URL('../../cordis.patch.yml', import.meta.url), 'utf8')
+
+test('manifest declares a bundle whose patch is exported', () => {
+  assert.equal(pkg.name, 'dsh-bot-rooms')
+  assert.equal(pkg.type, 'module')
+  assert.equal(pkg.dsh.bundle?.patch, './cordis.patch.yml')
+  assert.equal(pkg.dsh.manifestVersion, 1)
+  assert.equal(pkg.exports['./cordis.patch.yml'], './cordis.patch.yml')
+})
+
+test('manifest declares the web client half with a ./client export', () => {
+  assert.equal(pkg.dsh.client?.platform, 'web')
+  assert.equal(pkg.exports['./client'], './lib/client.js')
+  assert.equal(pkg.exports['.'], './lib/index.js')
+  assert.equal(pkg.main, 'lib/index.js')
+  assert.equal(pkg.dsh.client?.external, undefined, 'baseline externals are implicit; never repeat them')
+  for (const name of pkg.dsh.client?.inject ?? []) assert.ok(name !== 'dsh-bot-rooms', 'a package never lists itself')
+})
+
+test('engines pin the dsh range and the Node floor', () => {
+  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.3 <0.3.0')
+  assert.equal(pkg.engines.node, '>=24.22.3')
+})
+
+test('better-sidebar is declared as the hard-dependency peer', () => {
+  assert.match(pkg.peerDependencies['dsh-better-sidebar'] ?? '', /^>=0\.33\.0/u)
+  assert.ok('@deepseek-ai/cordis' in pkg.peerDependencies, 'cordis is both a peer and a dev dependency')
+})
+
+test('the bundle layer inserts one root row under the bare package name', () => {
+  assert.match(patch, /- insert:\n\s+- id: bot-rooms\n\s+name: dsh-bot-rooms\n/u)
+  assert.equal(patch.match(/name:/gu)?.length, 1, 'only the root row; a subpath row would not carry the client half')
+})

@@ -1,0 +1,300 @@
+/**
+ * Facade — the only public surface of L3 (design 3.2 / 3.4). Each row of the 3.4 contract table
+ * lands here as a TypeScript signature with its precondition and failure semantics. Only `rooms`
+ * (the executor) calls the leaves synchronously; leaves reach the executor through
+ * `rooms.enqueue` (async). Every method throws `BotRoomsError` with the listed code — nothing is
+ * swallowed (errors bubble to host/api → HTTP `{code}`).
+ */
+import type { ApprovalDecision, ApprovalOutcome, ReplyMode } from '../shared/protocol/enums.ts'
+import type { RoomCommand } from '../shared/protocol/commands.ts'
+import type { ProgressStep } from './ports.ts'
+import type {
+  AgentRef, Bot, BotItem, Card, Dispatch, ItemActor, ItemEvent, ItemQuestion, Post, Room, Turn, TurnState, TurnTrigger,
+  WorkerDoneInput,
+} from '../shared/domain/types.ts'
+
+/* ---------------------------------------------------------------------------------------------
+ * bots — table `bots` + home directory files (design 2.2 host/bots; I9, I13)
+ * ------------------------------------------------------------------------------------------- */
+
+export interface BotPatch {
+  readonly name?: string | undefined
+  readonly avatarColor?: string | undefined
+  readonly workingDirs?: readonly string[] | undefined
+  readonly paused?: boolean | undefined
+  readonly agent?: AgentRef | undefined
+}
+
+export interface BotImportPack {
+  readonly soul?: string | undefined
+  readonly memory?: string | undefined
+  readonly skills?: readonly { readonly name: string; readonly content: string }[] | undefined
+}
+
+export interface BotsFacade {
+  get(botId: string): Bot | undefined
+  list(): readonly Bot[]
+  /** Throws NameTaken (case-insensitive, I9) / TooManyBots. Creates `$DSH_HOME/data/dsh-bot-rooms/bots/<id>/`. */
+  create(input: { readonly name: string; readonly avatarColor?: string | undefined; readonly workingDirs?: readonly string[] | undefined; readonly agent?: AgentRef | undefined }): Promise<Bot>
+  /** Throws BotNotFound / NameTaken. */
+  update(botId: string, patch: BotPatch): Promise<Bot>
+  /** Throws BotNotFound / BotInRoom (a member of any room cannot be removed). */
+  remove(botId: string): Promise<void>
+  readSoul(botId: string): Promise<string>
+  /** Throws SoulTooLong (> LIMITS.soulMax code units); the only SOUL.md writer. */
+  writeSoul(botId: string, soul: string): Promise<void>
+  readMemory(botId: string): Promise<string>
+  /** The single MEMORY.md write entry (I13): per-bot serial queue of LIMITS.memoryQueueMax; `(botId, opKey)` idempotent. Throws MemoryWriteFailed when the queue is full or after 3 retries. */
+  appendMemory(botId: string, delta: string, opKey: string): Promise<void>
+  /** Reserved import surface (no templates in v1): writes SOUL / MEMORY / skills through the same serial queue. */
+  importPack(botId: string, pack: BotImportPack): Promise<void>
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * rooms — table `rooms`, `commands`; the room executor (design 3.4, I10, I18, I21)
+ * ------------------------------------------------------------------------------------------- */
+
+/** RoomIndex entry (host memory, design 4.3); rebuilt from tail chunks at startup. */
+export interface RoomSummary {
+  readonly id: string
+  readonly name: string
+  readonly memberCount: number
+  readonly replyMode: ReplyMode
+  readonly designatedBotId: string | undefined
+  readonly defaultWorkingDir: string | undefined
+  readonly unread: number
+  readonly postCount: number
+  readonly lastSeq: number
+  readonly lastAt: number | undefined
+}
+
+export interface RoomScheduler {
+  /**
+   * user queue < 64, system queue < 16. The system kind must never be awaited from inside this
+   * room's executor (I18) — continue inline instead. `user` full → throws RoomQueueFull (429);
+   * `system` full → blocks the caller until a slot frees; executor errors propagate unchanged.
+   */
+  enqueue(cmd: RoomCommand, kind: 'user' | 'system'): Promise<unknown>
+}
+
+export interface RoomsFacade extends RoomScheduler {
+  get(roomId: string): Room | undefined
+  list(): readonly Room[]
+  /** Throws RoomNameTaken / TooManyRooms / BotNotFound / NotMember (member or designated bot) / RoomFull (> 10 members). */
+  create(input: {
+    readonly name: string
+    readonly memberIds: readonly string[]
+    readonly replyMode: ReplyMode
+    readonly designatedBotId?: string | undefined
+    readonly defaultWorkingDir?: string | undefined
+  }): Promise<Room>
+  /**
+   * Steps 1 → 1.5 → 2 → 3 → 4 of design 4.1, all inside the executor. Throws RoomNotFound /
+   * MentionInvalid / MentionAmbiguous / TextTooLong / HistoryUnreadable / GlobalTurnQueueFull (1.5,
+   * nothing written) / RoomQueueFull. Step 3 failure: turn records removed, post kept, 1.5
+   * reservation released, system post "未唤醒任何成员，请重新 @", throws InternalError (HTTP 500).
+   * A thrown command never writes the `commands` table; a repeated `commandId` returns the first result (F22).
+   */
+  post(cmd: { readonly roomId: string; readonly authorId: string; readonly text: string; readonly commandId: string }): Promise<PostResult>
+  /** Throws RoomNotFound. Clears the unread counter of the current room only. */
+  markRead(roomId: string): void
+  /** Throws RoomNotFound / BotNotFound / NotMember (already a member) / RoomFull. */
+  addMember(roomId: string, botId: string): Promise<void>
+  /**
+   * Throws RoomNotFound / NotMember. When `replyMode='bot'` and `designatedBotId=botId`, the same
+   * command sets `replyMode='mentions'`, clears `designatedBotId`, writes one system post and
+   * returns `degraded:true` (decision 11, I10). Never re-selects another member.
+   */
+  removeMember(roomId: string, botId: string): Promise<{ readonly degraded: boolean }>
+  /** Throws RoomNotFound / NotMember (`mode='bot'` requires a member); no implicit fallback. */
+  setReplyMode(roomId: string, mode: ReplyMode, designatedBotId?: string | undefined): Promise<void>
+  /** Writes the `rooms` table only — never a member's `workingDirs` (I21). Path must be absolute or undefined. */
+  setDefaultWorkingDir(roomId: string, path: string | undefined): Promise<void>
+  summaries(): readonly RoomSummary[]
+  /** `RoomIndex.subscribe` (C18): api pushes each summary into the SSE ring as `kind='room'`. */
+  subscribe(listener: (summary: RoomSummary) => void): () => void
+}
+
+export interface PostResult {
+  readonly post: Post
+  readonly audience: readonly string[]
+  readonly paused: readonly string[]
+  readonly turns: readonly { readonly operationId: string; readonly botId: string }[]
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * posts — table `posts`; the single writer (I14, I16)
+ * ------------------------------------------------------------------------------------------- */
+
+export interface PostsFacade {
+  /** Caller must be the room executor. Throws PostTooLarge; storage failures per F15. Chunk policy: existing chunk → `KvTable.update`; full (200) or first post → new key `put`. */
+  append(roomId: string, post: Omit<Post, 'seq'>): Promise<Post>
+  /** Caller must be the room executor (card-patch / approval-* commands). Throws PostNotFound / InvalidCardTransition (unchanged). */
+  mutateCard(postId: string, patch: Partial<Card>): Promise<void>
+  /** Newest-last page ending before `beforeSeq`; in-memory read. */
+  page(roomId: string, opts?: { readonly beforeSeq?: number | undefined; readonly limit?: number | undefined }): Promise<readonly Post[]>
+  get(postId: string): Post | undefined
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * turns — table `turns` + slot map + pending counter + FIFOs + approval resolvers (I2, I17, I19, I20)
+ * ------------------------------------------------------------------------------------------- */
+
+export interface ReserveOptions {
+  /** true (post path): the executor already added the global count; reserve only asserts. */
+  readonly preReserved?: boolean | undefined
+}
+
+export type TurnSettlement =
+  | { readonly kind: 'done'; readonly text: string }
+  | { readonly kind: 'failed'; readonly reason: string }
+  | { readonly kind: 'cancelled'; readonly reason: string }
+  | { readonly kind: 'unknown'; readonly reason: string }
+
+export interface TurnsFacade {
+  /**
+   * Throws NotMember (room missing or bot not a member, I20); returns existing turns for a
+   * repeated trigger (idempotent, I3). Global reservation (I17): without `preReserved` the entry
+   * atomically adds `botIds.length` and throws GlobalTurnQueueFull (> 100, nothing written) on
+   * overflow, rolling its own add back on write failure; with `preReserved:true` it only asserts
+   * the count and throws InternalError otherwise, never subtracting — the executor releases.
+   * `snapshots` omitted → computed from the room's last 40 posts (wake / handoff); empty for
+   * `handoff_result`; required when `preReserved`.
+   */
+  reserve(trigger: TurnTrigger, botIds: readonly string[], snapshots?: ReadonlyMap<string, string> | undefined, opts?: ReserveOptions): Promise<readonly Turn[]>
+  /** Every turn already `reserved`; a failed count assertion is an implementation error → InternalError + release. */
+  pushFifo(turns: readonly Turn[]): Promise<void>
+  /** Step 1.5 atomic add on behalf of the post path; false → caller throws GlobalTurnQueueFull, nothing written. */
+  addPending(count: number): boolean
+  /** Releases a reservation the caller made through `addPending` (step 2 / 3 failure or after delivery). */
+  releasePending(count: number): void
+  /** Terminal transition (F1 / F2 / F5 / F18): writes state, settles pending approval resolvers with `cancelled` (F9), frees the slot. */
+  settle(operationId: string, settlement: TurnSettlement): Promise<void>
+  /** Single-record atomic write of `handedTo` (append-only) and `handoffEvaluated=true`; idempotent; throws TurnNotFound. */
+  markHanded(operationId: string, handedTo: readonly string[]): Promise<void>
+  /** Throws UnknownApproval / AlreadyResolved; calls the resolver exactly once. */
+  resolveApproval(callId: string, outcome: ApprovalOutcome): Promise<void>
+  /** Listener errors are warned and counted, never rethrown at storage (F30). */
+  subscribe(listener: (turnOpId: string, state: TurnState) => void): () => void
+  /** false while the bot already runs a `delivered` turn (I2). */
+  acquireSlot(botId: string): boolean
+  /** Human retry (F1): allowed while `attempts < 3`; rebuilds the snapshot with `contextVersion+1`. Throws TurnNotFound / InternalError. */
+  retry(operationId: string): Promise<void>
+  /** Human cancel: aborts the delivered turn through the backend; throws TurnNotFound. */
+  cancel(operationId: string): Promise<void>
+  get(operationId: string): Turn | undefined
+  list(roomId?: string | undefined): readonly Turn[]
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * handoff — table `mails` (I5, C1, C7)
+ * ------------------------------------------------------------------------------------------- */
+
+export interface HandoffPlan {
+  readonly targets: readonly { readonly botId: string; readonly start: number }[]
+  readonly mails: readonly { readonly mailId: string; readonly toBotId: string }[]
+}
+
+export interface HandoffFacade {
+  /** Precondition: turn `done`, `handoffEvaluated=false`, depth < 3, targets are members of `post.roomId`. Empty targets → `{targets: []}` (caller still commits). */
+  plan(post: Post, turn: Turn): Promise<HandoffPlan>
+  /** Precondition: every target reserved and `mails(sent)` written. Orchestration only: calls `turns.markHanded`, then writes `mails`; idempotent. */
+  commit(turnOpId: string, handedTo: readonly string[]): Promise<void>
+  /**
+   * `botId` is the caller bound by the tool's scope (not forgeable). Precondition: caller is the
+   * mail's target and the target turn exists and is unanswered. `accept=true` only marks the mail
+   * answered. `accept=false` marks it, writes a `handoff_result` mail (`owed`, source room) and
+   * enqueues `handoff-result` (user); enqueue failure leaves the mail `owed` and throws. Throws
+   * NotAddressee / AlreadyAnswered (the same `accept` again is idempotent).
+   */
+  reply(botId: string, handoffId: string, accept: boolean, reason?: string | undefined): Promise<void>
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * items — table `items` (I6, I7, ADR-8, C10)
+ * ------------------------------------------------------------------------------------------- */
+
+export interface ItemEventInput {
+  readonly kind: ItemEvent['kind']
+  readonly data: Readonly<Record<string, unknown>>
+  /** Whether the event owes the owner a wake (ADR-8). */
+  readonly mail: boolean
+}
+
+export interface ItemsFacade {
+  get(itemId: string): BotItem | undefined
+  list(roomId?: string | undefined): readonly BotItem[]
+  events(itemId: string): readonly ItemEvent[]
+  /** Throws BotNotFound / RoomNotFound. */
+  create(input: {
+    readonly roomId: string
+    readonly ownerBotId: string
+    readonly title: string
+    readonly description?: string | undefined
+    readonly doneMeans?: string | undefined
+    readonly actor: ItemActor
+  }): Promise<BotItem>
+  /** Throws ItemNotFound / ItemClosed / NotOwner (bot ≠ owner, I7) / ItemHasOpenWork. The first event of an action group carries `mail='owed'`. */
+  append(itemId: string, event: ItemEventInput, actor: ItemActor): Promise<BotItem>
+  /** Status change through `domain.itemTransition` + `domain.closeGuard`; same throws as `append`. */
+  transition(itemId: string, to: BotItem['status'], actor: ItemActor, note?: string | undefined, force?: boolean | undefined): Promise<BotItem>
+  /** Precondition: open item, 1–5 questions, ≤ 8 options each. Returns the question-card post id. Opening times out after 30 s; card write retries 3× (5 / 15 / 45 s) via the items pump; exhausted → `ask.state='failed'` + system post. */
+  ask(itemId: string, questions: readonly ItemQuestion[], actor: ItemActor): Promise<string>
+  /** Precondition: `ask.state='open'`; throws AskClosed. The executor then reserves the wake turn and patches the card. */
+  answer(itemId: string, answers: readonly string[], actor: ItemActor): Promise<void>
+  /** Single-record atomic; `attempts ≥ 5` → `{state:'failed'}` + system post (F32). Called by the wake executor when `reserve` fails. */
+  markOwed(itemId: string, eventId: string, mail: { readonly attempts: number; readonly nextAt: number } | 'failed'): Promise<void>
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * dispatch — table `dispatches` (I8, C18)
+ * ------------------------------------------------------------------------------------------- */
+
+export interface DispatchFacade {
+  get(dispatchId: string): Dispatch | undefined
+  list(botId?: string | undefined): readonly Dispatch[]
+  /**
+   * `roomId` selects the room whose `defaultWorkingDir` applies when `repo` is omitted (decision 12).
+   * Explicit `repo` must be in the bot's `workingDirs`. Throws TooManyWorkers (3 / bot, 8 global) /
+   * WorktreeFailed / NotYourRepo / NoDefaultWorkingDir / BotNotFound / RoomNotFound.
+   */
+  start(botId: string, input: { readonly roomId: string; readonly repo?: string | undefined; readonly task: string; readonly itemId?: string | undefined }): Promise<Dispatch>
+  /** Precondition: dispatch `running`; `worker_done` takes effect once per dispatchId (I8). Throws AlreadyReported / UnknownDispatch / InvalidOutcome. */
+  report(dispatchId: string, workerDone: WorkerDoneInput): Promise<void>
+  /** Precondition: dispatch `running`. Throws UnknownDispatch / AlreadyReported. Written via `rooms.enqueue(system: card-patch)`, coalesced ≥ 1 s per card; a full system queue blocks the caller. */
+  progress(dispatchId: string, step: ProgressStep): Promise<void>
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * approval — table `allowlist` + in-memory pending table (I19, C12, ADR-12)
+ * ------------------------------------------------------------------------------------------- */
+
+export interface ApprovalMeta {
+  readonly callId: string
+  readonly turnOpId: string
+  readonly postId: string
+  readonly botId: string
+}
+
+export interface ApprovalFacade {
+  /** Called by the executor inside `approval-requested`. Throws DuplicateApproval. */
+  record(callId: string, meta: ApprovalMeta): void
+  /** Called by the executor inside `approval-resolved`; taking removes. Throws UnknownApproval (never swallowed). */
+  take(callId: string): ApprovalMeta
+  pending(): readonly ApprovalMeta[]
+  /** Precondition: card `pending`. Throws AlreadyDecided. Enqueues `approval-resolved`; `alwaysAllow` writes the `allowlist` table (per bot + tool name). */
+  decide(callId: string, decision: ApprovalDecision, alwaysAllow?: boolean | undefined): Promise<void>
+  isAllowed(botId: string, toolName: string): boolean
+}
+
+/** The L3 public surface. `api`, `tools` and `cli` depend on this type only. */
+export interface Facade {
+  readonly bots: BotsFacade
+  readonly rooms: RoomsFacade
+  readonly posts: PostsFacade
+  readonly turns: TurnsFacade
+  readonly handoff: HandoffFacade
+  readonly items: ItemsFacade
+  readonly dispatch: DispatchFacade
+  readonly approval: ApprovalFacade
+}

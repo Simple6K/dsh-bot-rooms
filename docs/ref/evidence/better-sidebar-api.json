@@ -1,0 +1,377 @@
+{
+ "subsystem": "better-sidebar 扩展 API（硬依赖，dsh-better-sidebar 0.33.0）",
+ "summary": "dsh-better-sidebar 在【客户端】cordis 上下文以 ctx.provide('betterSidebar') 发布注册表服务，外部插件在 client 半区声明 inject=['betterSidebar']，在 ctx.effect 内调用 registerTab（重复 id 抛错；disposer 由 ctx.effect 绑定到 fiber，HMR 安全）。TabDescriptor 无全局 tab：sessionId 来自宿主 ctx.sidebarRight.mounted（源码注明全局面板时为 undefined），无会话时插件自有面板只渲染空 host div。非 bottomOnly 类型经 service.subscribe(sync) 同步注册为宿主右栏原生 kind；openTab 默认落原生右栏（仅 target:'bottom' 或 bottomOnly 落底部工作台）。reveal 到文件管理器走 ctx.remote.session.openWorkspacePath({action:'reveal'})（createOpenInApp，返回 boolean），api.openExternal 仅用于文件树「打开方式」菜单且类型未导出。类型经 declare module '@deepseek-ai/cordis' 合并。",
+ "facts": [
+  {
+   "fact": "服务发布为 ctx.betterSidebar；registerTab 返回 disposer",
+   "evidence": "src/client/service.ts:2-7,786,1147-1159",
+   "kind": "证实"
+  },
+  {
+   "fact": "registerTab 重复 id 抛 Error；disposer 仅在 ctx.effect 内才随 fiber 释放",
+   "evidence": "src/client/service.ts:1148-1150; README_ZH.md:136-138",
+   "kind": "证实"
+  },
+  {
+   "fact": "服务只在客户端上下文 provide('betterSidebar')，先于面板挂载",
+   "evidence": "src/client/index.tsx:172-177",
+   "kind": "证实"
+  },
+  {
+   "fact": "inject 名为 'betterSidebar'，README 示例用 ctx.effect 包裹 registerTab",
+   "evidence": "README_ZH.md:132-140",
+   "kind": "证实"
+  },
+  {
+   "fact": "declare module '@deepseek-ai/cordis' 增补 betterSidebar 成员",
+   "evidence": "src/context-types.ts:960-964",
+   "kind": "证实"
+  },
+  {
+   "fact": "TabComponentProps 收 ctx/store/scope/tab/visible 及回调",
+   "evidence": "src/client/service.ts:166-182",
+   "kind": "证实"
+  },
+  {
+   "fact": "sessionId 跟随宿主 ctx.sidebarRight.mounted（mountedSessions）",
+   "evidence": "src/client/Sidebar.tsx:201-218; src/client/native/surface.ts:107-124",
+   "kind": "证实"
+  },
+  {
+   "fact": "源码注明：全局面板/栏未挂载时 mounted 为 undefined",
+   "evidence": "src/client/native/surface.ts:127-130",
+   "kind": "证实"
+  },
+  {
+   "fact": "无会话时插件自有面板只渲染空 host div",
+   "evidence": "src/client/Sidebar.tsx:573-578",
+   "kind": "证实"
+  },
+  {
+   "fact": "非 bottomOnly 类型经原生面 sync 注册为宿主右栏 kind",
+   "evidence": "src/client/service.ts:205-220; src/client/native/index.ts:589-598,654-655",
+   "kind": "证实"
+  },
+  {
+   "fact": "原生 tab id 按会话重启，多会话 tab 同时存活",
+   "evidence": "src/client/service.ts:710-712",
+   "kind": "证实"
+  },
+  {
+   "fact": "openTab 无 scope 落活跃会话；带 scope 落指定会话不切 UI",
+   "evidence": "src/client/service.ts:882-895,1372-1376",
+   "kind": "证实"
+  },
+  {
+   "fact": "openTab 四种静默 no-op：类型禁用/未注册/无 sessionId/createTab 返回 null",
+   "evidence": "src/client/service.ts:1366-1375,1430-1433",
+   "kind": "证实"
+  },
+  {
+   "fact": "原生面已安装时 openTab 默认落宿主右栏，仅 target 'bottom'/bottomOnly 例外",
+   "evidence": "src/client/service.ts:1419; src/client/index.tsx:190-193",
+   "kind": "证实"
+  },
+  {
+   "fact": "openTab 接口注释「每次打开都落底部工作台」已过时，与实现不符",
+   "evidence": "src/client/service.ts:887-890 vs 1419",
+   "kind": "怀疑"
+  },
+  {
+   "fact": "SessionScope = { sessionId, cwd?, repoRoot? }",
+   "evidence": "src/client/api.ts:364-370",
+   "kind": "证实"
+  },
+  {
+   "fact": "scope 对象按内容 memo（useSessionScope）",
+   "evidence": "src/client/session-scope.ts:27-34",
+   "kind": "证实"
+  },
+  {
+   "fact": "tab 级 reveal 走 ctx.remote.session.openWorkspacePath({action:'reveal'})",
+   "evidence": "src/client/Sidebar.tsx:555-571; src/client/open-in-app.ts:196-204",
+   "kind": "证实"
+  },
+  {
+   "fact": "api.openExternal 供文件树「打开方式」菜单，reveal 走宿主路由 open.external",
+   "evidence": "src/client/api.ts:388-431,685-688",
+   "kind": "证实"
+  },
+  {
+   "fact": "OpenExternalPayload/OpenExternalResult 为模块局部类型，未导出",
+   "evidence": "src/client/api.ts:389-394,421",
+   "kind": "证实"
+  },
+  {
+   "fact": "engines dsh >=0.2.2-rc.3 <0.3.0，node>=20；dsh.client.platform web，manifestVersion 1",
+   "evidence": "package.json:37-56",
+   "kind": "证实"
+  },
+  {
+   "fact": "dsh.client.inject 列的是宿主客户端包（dsh-client-*），非 cordis 服务名",
+   "evidence": "package.json:45-53",
+   "kind": "证实"
+  },
+  {
+   "fact": "client bundle 为 __ModuleLoader__ 模块，id 'dsh-better-sidebar'；registry 变体 id 'dsh-external/dsh-better-sidebar'",
+   "evidence": "lib/client.js:1-2; lib/client-registry.js:1-2",
+   "kind": "证实"
+  },
+  {
+   "fact": "官方 /plugins/<id>/client.js 路由不能提供任意文件名，插件自 serve 分包",
+   "evidence": "src/bundle-route.ts:3-6",
+   "kind": "证实"
+  },
+  {
+   "fact": "「官方路由提供外部插件 client」为推断，源码只提及该路由存在",
+   "evidence": "src/bundle-route.ts:3-6",
+   "kind": "推断"
+  },
+  {
+   "fact": "client 入口 inject 七项，apply(ctx)",
+   "evidence": "src/client/index.tsx:55,68",
+   "kind": "证实"
+  },
+  {
+   "fact": "index.tsx:91-93 注释讲的是 ctx.get('betterLocale') 非响应式读，非 betterSidebar 顺序",
+   "evidence": "src/client/index.tsx:91-97",
+   "kind": "证实"
+  },
+  {
+   "fact": "宿主安装经 cordis.patch.yml insert 行，含防双挂载 disabled 表达式",
+   "evidence": "cordis.patch.yml:39-42",
+   "kind": "证实"
+  },
+  {
+   "fact": "SIDEBAR_SERVICE_VERSION='0.33.0'；SIDEBAR_FEATURES 16 项",
+   "evidence": "src/client/service.ts:1035,1071-1088",
+   "kind": "证实"
+  },
+  {
+   "fact": "features 曾移除 'floatWindows'（v0.19.0），「永不移除」有例外",
+   "evidence": "src/client/service.ts:1067-1069",
+   "kind": "证实"
+  },
+  {
+   "fact": "getSnapshot 直通 store.getSnapshot()，无会话时 state/sessionId 为 undefined",
+   "evidence": "src/client/service.ts:921-926,1667",
+   "kind": "证实"
+  },
+  {
+   "fact": "createTab 可自铸 tab，sidechat 每线程一 tab",
+   "evidence": "src/client/service.ts:16-17,248-254",
+   "kind": "证实"
+  },
+  {
+   "fact": "原生右栏用 ctx.inject(['sidebarRightTabs','sidebarRight']) 后 register + slots",
+   "evidence": "src/client/native/index.ts:118-131,318-319,437-446",
+   "kind": "证实"
+  },
+  {
+   "fact": "原生 tab body 的 sessionId 由宿主 slot inject 逐会话传入",
+   "evidence": "src/client/native/index.ts:444-445",
+   "kind": "证实"
+  },
+  {
+   "fact": "hostRouteUrl = 相对路径按页面 base 解析（去前导斜杠），非路由专属",
+   "evidence": "src/client/service.ts:971,1790; src/client/host-route-url.ts:40-42",
+   "kind": "证实"
+  },
+  {
+   "fact": "openFile 是 openTab({type:'editor', id:`editor:${path}`}, scope) 的糖",
+   "evidence": "src/client/service.ts:960,1744-1753",
+   "kind": "证实"
+  },
+  {
+   "fact": "每会话状态互不干扰，切换会话切回各自工作台",
+   "evidence": "detail/DETAIL.zh.md:15",
+   "kind": "证实"
+  },
+  {
+   "fact": "注册表为同步快照（Map+listener），React 经 useSyncExternalStore 读取",
+   "evidence": "src/client/service.ts:10-11",
+   "kind": "证实"
+  },
+  {
+   "fact": "README 引用的 docs/external-plugin-guide.md 在 vendor 内不存在",
+   "evidence": "README_ZH.md:130",
+   "kind": "证实"
+  }
+ ],
+ "api_signatures": [
+  {
+   "name": "BetterSidebarService.registerTab",
+   "signature": "registerTab(descriptor: TabDescriptor): () => void",
+   "evidence": "src/client/service.ts:786,1147-1159",
+   "notes": "重复 id 抛 Error('[dsh-better-sidebar] tab type \"<id>\" already registered')。返回的 disposer 不会自动绑定 fiber，必须写成 ctx.effect(() => ctx.betterSidebar.registerTab({...}))（README_ZH.md:136-138）。用户禁用该类型后 openTab 为 no-op（console.warn，service.ts:1366-1369）；hidden:true 的类型始终视为启用（service.ts:858-864）"
+  },
+  {
+   "name": "TabDescriptor",
+   "signature": "interface TabDescriptor { id: string; title: string | (() => string); description?: string | (() => string); icon?: ReactNode | ((size: number) => ReactNode); order?: number; hidden?: boolean; bottomOnly?: boolean; available?: (ctx: Context, scope: SessionScope, state: SidebarState) => boolean; single?: boolean; multiple?: boolean | (() => boolean); dedupeKey?: (tab: SidebarTab) => string | undefined; createTab?: (state: SidebarState) => { tab: SidebarTab; patch?: Partial<SidebarState> } | null; urlTarget?: (url: URL) => boolean; settings?: SidebarSettingsDeclaration; badge?: (ctx: Context, scope: SessionScope, state: SidebarState) => string | number | null | undefined; rightActions?: (ctx: Context, scope: SessionScope, state: SidebarState, tab: SidebarTab, paneId: string) => ReactNode; onOpen?: (tab: SidebarTab, scope: SessionScope) => void; onActivate?: (tab: SidebarTab, scope: SessionScope) => void; onClose?: (tab: SidebarTab, scope: SessionScope) => void; component: (props: TabComponentProps) => ReactNode }",
+   "evidence": "src/client/service.ts:185-316",
+   "notes": "逐字段核对一致。id 即 SidebarTab.type；bottomOnly:true 不进宿主右栏（native/index.ts:594-598）；available 只控制 + 菜单禁用态，不拒绝 openTab（service.ts:892-893）；order 默认 100"
+  },
+  {
+   "name": "TabComponentProps",
+   "signature": "interface TabComponentProps { ctx: Context; store: SidebarStore; scope: SessionScope; tab: SidebarTab; visible: boolean; expanded?: string[]; revealed?: string[]; onToggleDir?: (path: string) => void; onReferenceFile?: (path: string, isDir: boolean) => void; onOpenFile?: (path: string) => void; onOpenDiff?: (tab: SidebarTab) => void; onSubagentJump?: (childSessionId: string) => void }",
+   "evidence": "src/client/service.ts:166-182",
+   "notes": "一致。visible = 该 tab 激活且面板打开；scope.sessionId 为 tab 所属会话"
+  },
+  {
+   "name": "SessionScope",
+   "signature": "export interface SessionScope { sessionId: string; cwd?: string; repoRoot?: string }",
+   "evidence": "src/client/api.ts:364-370",
+   "notes": "一致。scope 对象按内容 memo（src/client/session-scope.ts:27-34）"
+  },
+  {
+   "name": "OpenTabSeed",
+   "signature": "export interface OpenTabSeed { type: string; title?: string; path?: string; diff?: SidebarTab['diff']; line?: SidebarTab['line']; id?: string; url?: string; meta?: unknown; target?: 'right' | 'bottom' | 'side'; reveal?: boolean }",
+   "evidence": "src/client/service.ts:630-685",
+   "notes": "meta 为 JSON 可序列化自定义状态，跨刷新持久（service.ts:659-660）；有 createTab 时 title/path/id 被忽略（service.ts:876-877）；非 editor 类型的 path 视为组件状态而非要打开的文件（service.ts:634-641,1415-1418）"
+  },
+  {
+   "name": "BetterSidebarService.openTab",
+   "signature": "openTab(seed: OpenTabSeed, scope?: SessionScope): void",
+   "evidence": "src/client/service.ts:895,1362-1458",
+   "notes": "静默 no-op 条件：类型被禁用（console.warn）/类型未注册/目标 sessionId 为 undefined/createTab 返回 null。scope 缺省落活跃会话；给 scope 落指定会话且不切 UI。原生面已安装（index.tsx:193 总是安装）时，除 target:'bottom' 或 bottomOnly 外都落宿主原生右栏（service.ts:1419），接口注释 887-890「每次打开落底部工作台」已过时。有 createTab 的类型每次 open 铸新 tab，否则聚焦既有（service.ts:1438）；reveal 缺省 true，target:'side' 永不聚焦（1443）"
+  },
+  {
+   "name": "BetterSidebarService.openFile",
+   "signature": "openFile(scope: SessionScope, path: string, title?: string, options?: { line?: number; lineEnd?: number }): void",
+   "evidence": "src/client/service.ts:960,1744-1753",
+   "notes": "实现为 openTab({ type: 'editor', title: title ?? basename(path), path, id: `editor:${path}`, line? }, scope)；line 1-based；editor 类型被禁用时同样 no-op"
+  },
+  {
+   "name": "BetterSidebarService.updateTab",
+   "signature": "updateTab(tabId: string, patch: { title?: string; path?: string; meta?: unknown }, sessionId?: string): void",
+   "evidence": "src/client/service.ts:947",
+   "notes": "一致。未知 id no-op；path 变更视为新 open，丢弃临时 landing line"
+  },
+  {
+   "name": "BetterSidebarService.closeTab / activateTab / hasTab",
+   "signature": "closeTab(tabId: string, scope?: SessionScope): void; activateTab(tabId: string, scope?: SessionScope): void; hasTab?(tabId: string, sessionId: string): boolean",
+   "evidence": "src/client/service.ts:907-909,953",
+   "notes": "未知 id 严格 no-op；hasTab 为可选成员"
+  },
+  {
+   "name": "TabDescriptor.createTab",
+   "signature": "createTab?: (state: SidebarState) => { tab: SidebarTab; patch?: Partial<SidebarState> } | null",
+   "evidence": "src/client/service.ts:254",
+   "notes": "返回 null 拒绝创建；原生面路径里 createTab 以活跃会话 state 调用，state 为 undefined 时不调用（service.ts:1430-1432）"
+  },
+  {
+   "name": "createOpenInApp(ctx).reveal（tab 级 reveal 到文件管理器）",
+   "signature": "export function createOpenInApp(ctx: CtxLike): OpenInApp; reveal(path: string): Promise<boolean>  // 内部调用 ctx.remote.session.openWorkspacePath({ path, action: 'reveal' }) 并返回 result.ok",
+   "evidence": "src/client/open-in-app.ts:43-56,107,196-204",
+   "notes": "remote 不可用（无 Host Remote 组装/无桌面）返回 false；抛错被 catch 返回 false；调用方对 false 仅 console.error（Sidebar.tsx:566-570）。读取 ctx.get('remote') 需客户端 inject 含 'remote' 与 'remote.session'（open-in-app.ts:89-100）。Sidebar.tsx:555-557 注明这是插件唯一的 reveal 路径"
+  },
+  {
+   "name": "api.openExternal（文件树「打开方式」菜单用）",
+   "signature": "export const api = { ..., openExternal }  // function openExternal(payload: OpenExternalPayload): Promise<OpenExternalResult>; type OpenExternalPayload = { action: 'reveal'; path: string } | { action: 'url'; url: string }; type OpenExternalResult = { started: boolean }",
+   "evidence": "src/client/api.ts:389-394,421-431,434,688",
+   "notes": "两个类型为模块局部 type，未 export；reveal 一律走宿主路由 call('open.external', payload)，仅 vscode-remote SSH url 在客户端 window.location.assign。属于 better-sidebar 内部客户端模块，不在 ctx.betterSidebar 消费面上；外部插件可达性未确证（package.json:28-31 的 './client/api' 类型指向 service.d.ts）"
+  },
+  {
+   "name": "BetterSidebarService.hostRouteUrl",
+   "signature": "hostRouteUrl(path: string): string  // 实现 resolveHostRoute(path).href",
+   "evidence": "src/client/service.ts:971,1790; src/client/host-route-url.ts:40-42",
+   "notes": "实现为 new URL(path.replace(/^\\/+/, ''), directoryBase(hostHttpBase()))，与路由名无关；接口注释只承诺解析「插件自己的宿主路由」，用于第三方路由（如 'bot-rooms/api/…'）是推断。features 含 'hostRouteUrl'"
+  },
+  {
+   "name": "BetterSidebarService.features / version / getSnapshot / subscribeState / subscribe",
+   "signature": "readonly version: string; readonly features: readonly string[]; getSnapshot(): SidebarSnapshot; subscribeState(listener: () => void): () => void; subscribe(listener: () => void): () => void  // SIDEBAR_SERVICE_VERSION = '0.33.0'; SIDEBAR_FEATURES = ['badge','tabLifecycle','updateTab','openFile','targetedOpen','stateSubscription','tabMeta','pluginSettings','urlTarget','settingSelect','fileIcons','rightActions','settingPatterns','hostRouteUrl','fileActions','tabActions']",
+   "evidence": "src/client/service.ts:910-928,1035,1071-1088",
+   "notes": "v0.19.0 曾移除 'floatWindows'（service.ts:1067-1069），不要 gate 它"
+  },
+  {
+   "name": "BetterSidebarService 其余成员",
+   "signature": "registerSidechatSurfaceAdapter(adapter: SidechatSurfaceAdapter): () => void; registerFileViewer(descriptor: FileViewerDescriptor): () => void; registerFileIcon(descriptor: FileIconDescriptor): () => void; registerFileAction(descriptor: FileActionDescriptor): () => void; registerTabAction(descriptor: TabActionDescriptor): () => void; getTabs(): readonly TabDescriptor[]; getTab(id: string): TabDescriptor | undefined; isTabEnabled(id: string): boolean; clearUnread(type: TabType, sessionId: string): void",
+   "evidence": "src/client/service.ts:785-809,851,865,983",
+   "notes": "isTabEnabled：tabsEnabled[id] 缺省为启用，显式 false 禁用；hidden:true 类型恒启用"
+  },
+  {
+   "name": "外部插件 client 入口形态（README 原样）",
+   "signature": "import type {} from 'dsh-better-sidebar'  // 触发 ctx.betterSidebar 类型合并\nexport const inject = ['betterSidebar']\nexport function apply(ctx: Context) {\n  ctx.effect(() => ctx.betterSidebar.registerTab({\n    id: 'my-plugin:db', title: 'Database', component: ({ scope }) => <DbView sessionId={scope.sessionId} />,\n  }))\n}",
+   "evidence": "README_ZH.md:132-140",
+   "notes": "必须放在插件自己的 client 半区入口；registerTab 要包在 ctx.effect 内才有 HMR 自动注销"
+  },
+  {
+   "name": "宿主原生右栏注册面（ctx.sidebarRightTabs，better-sidebar 内部用）",
+   "signature": "interface NativeTabRegistry { register(definition: { id: string; kind: string; multiple?: boolean; keepMounted?: boolean; patterns?: readonly string[]; priority?: 'extension' | 'builtin' | 'fallback'; canOpen?: (address: string) => boolean; title: (address: string) => string; guide?: readonly { id: string; order: number; title: () => string; description?: () => string; icon?: unknown }[] }): () => void }",
+   "evidence": "src/client/native/index.ts:118-131",
+   "notes": "guide.id 为 string（非 number），且宿主要求唯一、重复抛 'sidebarRight: duplicate guide entry id'（native/index.ts:511-515）。该接口是 better-sidebar 对宿主的局部结构类型，外部插件走 registerTab 即可，无需直接调用"
+  }
+ ],
+ "algorithms": [
+  {
+   "name": "openTab 落点与 no-op 规则",
+   "steps": [
+    "若 isTabEnabled(seed.type) 为 false：console.warn 并 return",
+    "若 tabs.get(seed.type) 为 undefined：return",
+    "targetSessionId = scope?.sessionId ?? store.getSnapshot().sessionId；为 undefined 则 return",
+    "若 descriptor.multiple 且有 dedupeKey 且 seed.meta 存在：按 dedupeKey 查底部工作台与原生面，命中则聚焦并 return",
+    "若原生面已安装且 seed.target !== 'bottom' 且 descriptor.bottomOnly !== true：调 descriptor.createTab(state)（state 为 undefined 则跳过），返回 null 则 return；否则走 surface.openTab/openResource 落宿主右栏（target 'side' 请求新 pane 且不聚焦；reveal = seed.reveal !== false && !side）",
+    "否则落插件自有底部工作台并展开"
+   ],
+   "evidence": [
+    "src/client/service.ts:1362-1458",
+    "src/client/index.tsx:190-193"
+   ]
+  },
+  {
+   "name": "原生右栏 kind 同步规则",
+   "steps": [
+    "ctx.inject(['sidebarRightTabs','sidebarRight']) 等服务出现",
+    "sync()：遍历 service.getTabs()，跳过 isTabEnabled 为 false 的与 bottomOnly 为 true 的",
+    "每个 descriptor 以 tabs.register({ id: nativeId(descriptor.id), kind: descriptor.id, keepMounted: true, priority: 'extension', guide: [{ id: descriptor.id, order: descriptor.order ?? 100, ... }] }) 注册",
+    "hidden:true 的 descriptor 不带 guide 条目",
+    "service.subscribe(sync) 与 store.subscribe(sync) 保持同步"
+   ],
+   "evidence": [
+    "src/client/native/index.ts:318-319,473-522,589-598,654-655"
+   ]
+  },
+  {
+   "name": "tab 级 reveal 规则",
+   "steps": [
+    "createOpenInApp(ctx).reveal(path)",
+    "remote 为 undefined（ctx.get('remote').session.openWorkspacePath 不是函数，或读取抛错）→ false",
+    "否则 result = await remote.openWorkspacePath({ path, action: 'reveal' })；返回 result.ok；抛错 → false"
+   ],
+   "evidence": [
+    "src/client/open-in-app.ts:96-104,196-204",
+    "src/client/Sidebar.tsx:564-571"
+   ]
+  }
+ ],
+ "gaps": [
+  {
+   "need": "全局 tab / 无会话页面承载群聊主面板 + 右栏",
+   "why_missing": "TabDescriptor 无 global 字段，tab 严格按会话隔离；源码注明全局面板时 ctx.sidebarRight.mounted 为 undefined（surface.ts:127-130），插件自有面板渲染为空（Sidebar.tsx:573-578）；原生 tab body 的 sessionId 由宿主 slot 逐会话注入（native/index.ts:444-445）",
+   "suggestion": "群聊主面板作为我们 bundle 自己的全局页面（自带三栏与右栏），不依赖 better-sidebar 承载主面板；右栏的「Bot 工单/成员」tab 若必须出现在宿主右栏，只能绑定某个会话 scope，或在无会话页面自绘右栏（复用 ui-primitives）"
+  },
+  {
+   "need": "完整外部插件接入文档",
+   "why_missing": "README_ZH.md:130 引用 docs/external-plugin-guide.md，vendor-ref 中无 docs 目录",
+   "suggestion": "以 README_ZH 插件生态节示例 + package.json dsh.client 字段为构建依据；或到 GitHub 仓库取该文档"
+  },
+  {
+   "need": "外部插件调用 reveal 的正式入口",
+   "why_missing": "createOpenInApp 位于 src/client/open-in-app.ts，未列入 BetterSidebarService；api.openExternal 类型未导出；package.json exports 只有 './src/*' 这条源码路径可引用",
+   "suggestion": "在自己 client 半区声明 inject ['remote','remote.session'] 直接调 ctx.remote.session.openWorkspacePath({ path, action: 'reveal' })，并按 { ok: boolean } 处理失败；或经 'dsh-better-sidebar/src/client/open-in-app.ts' 引用（需验证打包可行）"
+  },
+  {
+   "need": "per-room 多实例 tab 官方范式",
+   "why_missing": "需 multiple + dedupeKey + createTab 组合，vendor 内只有 sidechat 一个先例（service.ts:16-17,248-254）",
+   "suggestion": "照抄 sidechat 模式：createTab 按房间 id 铸 'bot-rooms:room:<id>' tab，meta 存房间状态，openTab 时带 meta 以触发 dedupeKey 匹配（service.ts:1395-1406）"
+  }
+ ],
+ "open_questions": [
+  "群聊主面板所在的（非会话）页面里宿主 ctx.sidebarRight.mounted 是否有值？better-sidebar 源码只注明全局面板时为 undefined（surface.ts:127-130），dsh 路由层行为需真机实测；若无会话，我们注册的右栏 tab 不会渲染。",
+  "外部插件 client 半区 inject 'betterSidebar' 与 better-sidebar 的激活顺序：cordis 只对声明 inject 的依赖重解析（index.tsx:91-93 注释讲的是 betterLocale 的 ctx.get 非响应式读），声明式 inject 下 better-sidebar 晚激活是否挂起等待未在 vendor 内确证（README 示例暗示可行）。",
+  "api.openExternal / createOpenInApp 对外部插件的可达性：package.json exports 的 './client/api' 类型指向 service.d.ts，'./src/*' 指向源码；外部 bundle 能否稳定引用未确证。",
+  "lib/client.js 模块 id 'dsh-better-sidebar' 与 client-registry.js 的 'dsh-external/dsh-better-sidebar' 两种 id 的加载路径差异未在源码中确证。",
+  "hostRouteUrl 用于第三方插件自有路由（'bot-rooms/api/…'）是否受支持：实现与路由名无关，但接口注释只承诺 better-sidebar 自己的路由。",
+  "TabDescriptor.settings 的 SidebarSettingsDeclaration/SidebarSettingsRenderProps 字段（service.ts:57-163）已读签名：toggles 的 key 必须是宿主 PrefsSchema 字段、pluginToggles 持久化在 pluginSettings[<descriptor id>]、render 为自定义面板；宿主 PrefsSchema 可用字段清单未读。"
+ ]
+}

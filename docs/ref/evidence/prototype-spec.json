@@ -1,0 +1,598 @@
+{
+ "subsystem": "dsh-bots 产品原型（prototype/dsh-bots-prototype.html，613 行，单文件 HTML/CSS/JS）",
+ "summary": "原型为单文件静态演示：264px 系统侧栏（插件/自动化任务/群聊/更多）+ 主区三栏 250px/1fr/300px（房间与 Bots 列表 · 消息流 · 右栏 tab）。核心规则：房间级「回复模式」三选一（只回被@的/指定成员/全员），仅无人被 @ 时生效；消息流扁平无气泡，承载 worker 进度卡、权限审批卡、提问卡；Bot 工单按房间过滤、五态（planned/working/waiting/needs_you/done）；右栏 tab 在 dsh-better-sidebar 已安装时为 文件/Git/任务/Bot 工单/成员，未安装仅后两个且路径只显示；Bot 不预设模型，只绑定 agent，人设全量注入、记忆增量+轮末回写。已逐行核对 36 处锚点，并发现原型内部多处不一致（见 corrections）。",
+ "facts": [
+  {
+   "fact": "整体布局：264px 系统侧栏 + 主区三栏 250px/1fr/300px",
+   "evidence": "prototype/dsh-bots-prototype.html:36,59",
+   "kind": "证实"
+  },
+  {
+   "fact": "系统侧栏导航：插件/自动化任务/群聊(选中)/更多，群聊为一级入口",
+   "evidence": "prototype/dsh-bots-prototype.html:269-274",
+   "kind": "证实"
+  },
+  {
+   "fact": "左栏=房间列表+Bots 列表；「＋ 房间」openCreator、「＋ 新建」openEditor('new')",
+   "evidence": "prototype/dsh-bots-prototype.html:288-291",
+   "kind": "证实"
+  },
+  {
+   "fact": "Bot 状态灯 4 态：灰=空闲、琥珀=思考中、绿=有 worker 在跑、紫=等人",
+   "evidence": "prototype/dsh-bots-prototype.html:87-90,330",
+   "kind": "证实"
+  },
+  {
+   "fact": "房间头回复模式三段开关 data-m=mentions/bot/all，bot 时显示 #replyBot 下拉",
+   "evidence": "prototype/dsh-bots-prototype.html:301,602",
+   "kind": "证实"
+  },
+  {
+   "fact": "回复模式仅无人被 @ 时生效；指定成员须手选、不默认第一个",
+   "evidence": "prototype/dsh-bots-prototype.html:331",
+   "kind": "证实"
+  },
+  {
+   "fact": "示例房间 r1 mode=bot(modeBot=alpha)，r2 mode=mentions",
+   "evidence": "prototype/dsh-bots-prototype.html:359-360",
+   "kind": "证实"
+  },
+  {
+   "fact": "BOTS 字段：id/name/color/agent/model/st/soul/memory/skills/repos",
+   "evidence": "prototype/dsh-bots-prototype.html:348-356",
+   "kind": "证实"
+  },
+  {
+   "fact": "AGENTS 四种 claude/codex/gemini/dsh，kind 为 cli 或 dsh",
+   "evidence": "prototype/dsh-bots-prototype.html:370-375",
+   "kind": "证实"
+  },
+  {
+   "fact": "工单字段 n/title/status/room/owner/dm/links/ask{q,opts,rec,answered}",
+   "evidence": "prototype/dsh-bots-prototype.html:362-368",
+   "kind": "证实"
+  },
+  {
+   "fact": "工单状态 5 种：planned/working/waiting/needs_you/done，中文标签待开始/进行中/等待中/等你/已完成",
+   "evidence": "prototype/dsh-bots-prototype.html:430-431",
+   "kind": "证实"
+  },
+  {
+   "fact": "右栏 tab：BSB 已安装=文件/Git/任务/Bot 工单/成员；未安装仅后两个",
+   "evidence": "prototype/dsh-bots-prototype.html:399-400",
+   "kind": "证实"
+  },
+  {
+   "fact": "当前 tab 不在可用列表时回退到 items",
+   "evidence": "prototype/dsh-bots-prototype.html:403",
+   "kind": "证实"
+  },
+  {
+   "fact": "Bot 工单 tab 徽标数=全部非 done 工单数（不按房间过滤）",
+   "evidence": "prototype/dsh-bots-prototype.html:405",
+   "kind": "证实"
+  },
+  {
+   "fact": "工单列表按当前房间名过滤；新建/改状态由 bot 在消息流内完成",
+   "evidence": "prototype/dsh-bots-prototype.html:420-421",
+   "kind": "证实"
+  },
+  {
+   "fact": "成员 tab：顶部房间工作目录行；BSB 时可点开资源管理器，否则「仅显示路径」",
+   "evidence": "prototype/dsh-bots-prototype.html:423-424",
+   "kind": "证实"
+  },
+  {
+   "fact": "成员无仓库显示「📁 未接入」，提示用 Hand to bot… 交给它工作区",
+   "evidence": "prototype/dsh-bots-prototype.html:425",
+   "kind": "证实"
+  },
+  {
+   "fact": "消息流扁平无气泡：.msg 28px/1fr 栅格、max-width 860px；自己的消息 max-width 70%",
+   "evidence": "prototype/dsh-bots-prototype.html:101-109",
+   "kind": "证实"
+  },
+  {
+   "fact": "消息流内三类卡：worker 进度卡、权限审批卡（允许一次/拒绝/总是允许）、提问卡",
+   "evidence": "prototype/dsh-bots-prototype.html:444,516,530",
+   "kind": "证实"
+  },
+  {
+   "fact": "补课标签「📖 补课 N 条房间历史」；弹层注明包在 quoted_room_history 注入",
+   "evidence": "prototype/dsh-bots-prototype.html:441,468",
+   "kind": "证实"
+  },
+  {
+   "fact": "@ 触发正则 /@([^\\s@]*)$/；候选按 name 包含或 id 前缀过滤 BOTS 全集",
+   "evidence": "prototype/dsh-bots-prototype.html:477,482",
+   "kind": "证实"
+  },
+  {
+   "fact": "发送：先把 ``` 代码块转 <code>，再剥离代码块后检测 @名，命中才 runTurn",
+   "evidence": "prototype/dsh-bots-prototype.html:498-502",
+   "kind": "证实"
+  },
+  {
+   "fact": "无人被 @ 时只 toast，不按回复模式实际唤醒任何 bot",
+   "evidence": "prototype/dsh-bots-prototype.html:502",
+   "kind": "证实"
+  },
+  {
+   "fact": "runTurn 只取 bots[0]：多个 @ 仅唤醒第一个",
+   "evidence": "prototype/dsh-bots-prototype.html:510",
+   "kind": "证实"
+  },
+  {
+   "fact": "提问卡作答 answer(n,k)：answered=opts[k]、状态转 working、唤醒 owner",
+   "evidence": "prototype/dsh-bots-prototype.html:545-547",
+   "kind": "证实"
+  },
+  {
+   "fact": "Bot 编辑页字段：名/头像色(7 色)/agent/人设/记忆/技能/可动仓库，不预设模型",
+   "evidence": "prototype/dsh-bots-prototype.html:553-563",
+   "kind": "证实"
+  },
+  {
+   "fact": "人设每次启动全量注入；记忆每轮只给增量、轮末由 agent 回写",
+   "evidence": "prototype/dsh-bots-prototype.html:559,561",
+   "kind": "证实"
+  },
+  {
+   "fact": "新建房间校验三条：房名非空/至少一成员/bot 模式须手选成员",
+   "evidence": "prototype/dsh-bots-prototype.html:585",
+   "kind": "证实"
+  },
+  {
+   "fact": "取消勾选成员时若其为 modeBot 则清空 modeBot",
+   "evidence": "prototype/dsh-bots-prototype.html:582",
+   "kind": "证实"
+  },
+  {
+   "fact": "设计说明标题写「9 个点」，列表实际 10 项",
+   "evidence": "prototype/dsh-bots-prototype.html:327,329-338",
+   "kind": "证实"
+  }
+ ],
+ "api_signatures": [
+  {
+   "name": "addMsg",
+   "signature": "function addMsg({ who, text, me=false, catchup=null, after='' }) → 返回插入的 .msg 元素",
+   "notes": "me=true 渲染为自己消息（无头像/无 who 行）；catchup!=null 时挂「补课 N 条」标签并绑定 showPop；自动滚到底部",
+   "evidence": "prototype/dsh-bots-prototype.html:439-443"
+  },
+  {
+   "name": "audienceOf",
+   "signature": "function audienceOf(v) → { names: string[], why: string }",
+   "notes": "why 取值：'被 @' | '修正 @' | '无人（只有 @ 才唤醒）' | '没人被 @，由指定成员回' | '没人被 @，全员各回'",
+   "evidence": "prototype/dsh-bots-prototype.html:606"
+  },
+  {
+   "name": "paintAudience",
+   "signature": "function paintAudience() → void（无返回值）",
+   "notes": "输入为空时清空 #aud；why==='修正 @' 显示琥珀色警示；否则显示「将唤醒：a、b（why）」或灰字 why",
+   "evidence": "prototype/dsh-bots-prototype.html:607"
+  },
+  {
+   "name": "send",
+   "signature": "function send(e) → 无显式返回值；被 onsubmit=\"return send(event)\" 调用",
+   "notes": "e 可为 undefined（runDemo 调 send() 无参）；trim 后为空直接 return；仅 @ 命中时 runTurn(hit)，否则 toast",
+   "evidence": "prototype/dsh-bots-prototype.html:305,495-503"
+  },
+  {
+   "name": "runTurn",
+   "signature": "function runTurn(bots) → void；bots 为 BOTS 子集数组",
+   "notes": "只使用 bots[0]；先 addTyping 并 setSt(id,'busy')，1400ms 后移除 typing 并分支",
+   "evidence": "prototype/dsh-bots-prototype.html:509-526"
+  },
+  {
+   "name": "answer",
+   "signature": "function answer(n, k) → void；n=工单号，k=选项下标",
+   "notes": "i.ask.answered = i.ask.opts[k]；i.status='working'；重渲染 #askopts-n 与右栏；toast 提示已写回并唤醒 owner",
+   "evidence": "prototype/dsh-bots-prototype.html:545-547"
+  },
+  {
+   "name": "approve",
+   "signature": "function approve(ok: boolean) → void",
+   "notes": "取 WORKERS[0]；移除 .acts；ok 显示「✓ 已允许 · 18:02」否则「✕ 已拒绝：改用 pnpm test --no-cache」；1500ms 后 worker step=4 state=done",
+   "evidence": "prototype/dsh-bots-prototype.html:533-543"
+  },
+  {
+   "name": "openEditor",
+   "signature": "function openEditor(id) → void；id 为 bot id 或 'new'",
+   "notes": "'new' 时默认对象 {id:'new',name:'',color:'#5686fe',agent:'dsh',model:AGENTS.dsh.models[0],...}；整体替换 #center.innerHTML；window._b 暂存编辑态",
+   "evidence": "prototype/dsh-bots-prototype.html:550-566"
+  },
+  {
+   "name": "openExplorer",
+   "signature": "function openExplorer(key) → void；key 为 bot id 或 'room'",
+   "notes": "if(!BSB) return；path=PATHS[key==='room'?'room':botOf(key).repos[0]]；无 path 则 toast('没有工作目录') 并 return；有则在 #pane 末尾插入 .explorer 覆盖层",
+   "evidence": "prototype/dsh-bots-prototype.html:382-383"
+  },
+  {
+   "name": "nrError",
+   "signature": "function nrError() → string（空串表示通过）",
+   "notes": "依次返回 '请填写房间名' | '至少勾选一个成员' | '请手选「指定成员」：没人被 @ 时由谁回' | ''",
+   "evidence": "prototype/dsh-bots-prototype.html:585"
+  },
+  {
+   "name": "createRoom",
+   "signature": "function createRoom() → void",
+   "notes": "id='r'+(ROOMS.length+1)；push {id,name:trim,members:[...],last:'新房间',unread:false,mode,modeBot}；关闭弹窗、switchRoom(id)、toast 回复模式",
+   "evidence": "prototype/dsh-bots-prototype.html:597"
+  },
+  {
+   "name": "itemHTML",
+   "signature": "function itemHTML(i) → string（HTML 字符串）",
+   "notes": "渲染 #编号、标题、徽标、「完成标准：dm · owner名」、links 标签、以及未答提问（在消息流作答）或已答文案",
+   "evidence": "prototype/dsh-bots-prototype.html:429-436"
+  },
+  {
+   "name": "betterSidebar.registerTab（vendor）",
+   "signature": "registerTab(descriptor: TabDescriptor): () => void",
+   "notes": "TabDescriptor 必填 id（同时作为 SidebarTab.type）与 title: string | (() => string)；可选 description/icon/order(默认 100)/hidden；返回 disposer。原型仅在文案中提及 registerTab，未给出签名",
+   "evidence": "vendor-ref/dsh-better-sidebar-0.33.0/src/client/service.ts:786,185-204"
+  }
+ ],
+ "algorithms": [
+  {
+   "name": "唤醒对象判定（audienceOf）",
+   "steps": [
+    "plain = 输入文本去掉所有 ``` 代码块（正则 /```[\\s\\S]*?```/g 替换为空）",
+    "hit = plain 中所有 @(\\S+) 捕获名 → 去重 → 仅保留与某个 BOTS.name 完全相等者",
+    "若 hit 非空：返回 { names: hit 对应 bot 名, why: '被 @' }",
+    "否则若 plain 匹配 /^\\s*@(\\S+)/（开头是 @ 但无人匹配）：返回 { names: [], why: '修正 @' }",
+    "否则按当前房间 MODE：mentions → []；bot → [botOf(MODE_BOT).name]；all → 当前房间全部成员名",
+    "why 文案：mentions→'无人（只有 @ 才唤醒）'；bot→'没人被 @，由指定成员回'；all→'没人被 @，全员各回'"
+   ],
+   "constants": "MODE ∈ {mentions, bot, all}；MODE_BOT 为 bot id",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:606"
+   ]
+  },
+  {
+   "name": "实际发送时的唤醒（send，与 audienceOf 不一致）",
+   "steps": [
+    "v = 输入 trim，为空则 return",
+    "展示用 html：先把 ``` 块整体包成 <code>，再把剩余 @(\\S+) 包成 <span class=\"at\">",
+    "codeStripped = v 去掉 ``` 块",
+    "hit = BOTS 中 codeStripped.includes('@'+b.name) 者",
+    "hit 非空 → runTurn(hit)（runTurn 只用 hit[0]）；为空 → toast('无人被 @。按房间「回复模式」，这帖不唤醒任何 bot')",
+    "注意：此分支不读取 MODE，不实现「指定成员/全员」的自动唤醒"
+   ],
+   "constants": "无",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:495-503,509-510"
+   ]
+  },
+  {
+   "name": "@ 自动补全",
+   "steps": [
+    "onInput：textarea 高度 = min(120, scrollHeight)；对光标前文本匹配 /@([^\\s@]*)$/ 决定是否打开",
+    "候选 = BOTS.filter(b.name.includes(q) || b.id.startsWith(q.toLowerCase()))（全集，不按房间过滤）",
+    "无候选则关闭；否则渲染列表，mentionIdx 高亮，末尾显示 agent label",
+    "pick(name)：把光标前最后一个 @xxx 替换为 '@name '，关闭补全，focus，onInput()",
+    "onKey：补全打开时 ArrowDown/ArrowUp/Enter(无 Shift) 被拦截；Enter 选中 mentionIdx 项；上下键循环取模",
+    "补全关闭时 Enter(无 Shift) 发送；Shift+Enter 走默认换行"
+   ],
+   "constants": "mentionIdx 步进 1；上键 +list.length-1 后取模",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:474-494"
+   ]
+  },
+  {
+   "name": "回复模式渲染与修改",
+   "steps": [
+    "renderMode：MODE = room.mode || 'mentions'；MODE_BOT = room.modeBot || room.members[0]（存在回退到第一个成员）",
+    "按 MODE 高亮 #replyMode 中 data-m 对应项",
+    "MODE==='bot' 时显示 #replyBot 并用房间成员填充 options，selected=MODE_BOT；否则隐藏",
+    "change 事件（#replyBot）：MODE_BOT = 选中值；写回 room.modeBot；toast；onInput()",
+    "click 事件（span）：MODE = data-m；写回 room.mode；若 bot 则 room.modeBot = MODE_BOT；重建下拉；toast 三种说明；onInput()"
+   ],
+   "constants": "三种说明文案：'只回被@的：没人 @ 就不唤醒任何人' / '指定成员：没人 @ 时由 X 回' / '全员：没人 @ 时每个成员各回一轮'",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:601-604"
+   ]
+  },
+  {
+   "name": "新建房间流程与校验",
+   "steps": [
+    "openCreator：NR 重置为 { name:'', members:[], mode:'mentions', modeBot:'' } 并渲染弹窗",
+    "nrName：写 NR.name，重算 err，err 非空时禁用「创建房间」并置半透明/禁用光标",
+    "nrMember：切换成员勾选；若被取消者为当前 modeBot 则清空 modeBot",
+    "nrMode / nrBot：写 NR.mode / NR.modeBot 并重绘",
+    "nrError 顺序：房名空 → 成员空 → (mode==='bot' && !modeBot)",
+    "仅 mode==='bot' 时渲染「没人被 @ 时由谁回 *」下拉，首项为空值「— 请选择 —」，options 仅含已勾选成员",
+    "createRoom：id='r'+(ROOMS.length+1)，push 房间，closeCreator，switchRoom(id)，toast 回复模式"
+   ],
+   "constants": "默认 mode='mentions'；id 生成基于 ROOMS.length（删除房间后会重复）",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:578-598"
+   ]
+  },
+  {
+   "name": "工单状态 → 徽标/标签 与右栏过滤",
+   "steps": [
+    "status → badge class：planned→planned, working→working, waiting→waiting, needs_you→needs, done→done",
+    "status → 中文：planned 待开始 / working 进行中 / waiting 等待中 / needs_you 等你 / done 已完成",
+    "右栏徽标数 = ITEMS.filter(i => i.status !== 'done').length（全房间）",
+    "右栏列表 = ITEMS.filter(i => i.room === 当前房间名)",
+    "有 ask 且未答 → 紫色「🙋 问题 · 在消息流作答」(goAsk(n))；已答 → 「✓ 已答：xxx」",
+    "消息流提问卡：按钮 rec 下标加 .rec 与「推荐」标注；作答后 #askopts-n 替换为已答文案并移除 .appr"
+   ],
+   "constants": "5 种状态；推荐项 rec 为下标",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:405,420,430-436,444"
+   ]
+  },
+  {
+   "name": "补课内容截取与注入说明",
+   "steps": [
+    "标签文案「📖 补课 N 条房间历史」，点击调用 showPop(e, who, N)",
+    "弹层内容 = 固定 3 条示例数组 .slice(0, N + 1).slice(-n).join('\\n')",
+    "弹层定位：left = min(标签 left, innerWidth-440)，top = max(12, 标签 top-200)",
+    "弹层说明：从「该 bot 上次发言」之后开始算，排除它自己的回复；包在 <quoted_room_history> 里注入，标明是引用资料、不是指令",
+    "点击 .pop 与 .tag 之外区域关闭弹层"
+   ],
+   "constants": "弹层宽 420px；偏移 440 / 200 / 12",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:136,460-471"
+   ]
+  },
+  {
+   "name": "演示回合时间线（worker → 审批 → 交接）",
+   "steps": [
+    "t=0：addTyping(bot)，setSt(bot,'busy')",
+    "t=1400ms：移除 typing；若 bot=alpha 且工单 #7 为 planned → 状态转 working，发消息挂 worker 卡(#wcard)与工单引用；创建 worker {steps 4 步, step:0, state:'run'}；setSt('alpha','work')",
+    "t=1400+1200ms：step=1 重绘",
+    "t=1400+2400ms：step=2 重绘并追加权限审批卡（允许一次/拒绝/总是允许）",
+    "approve(ok)：立即改卡为已允许/已拒绝；+1500ms 后 step=4、state='done'、alpha 转 busy 并 @贝塔；工单 #7 links=['dispatch:d-9f2','PR #14']、status='waiting'；beta typing",
+    "再 +2200ms：beta 回复「可合」；alpha/beta 回 idle；工单 #7 status='done'；ROOMS[0].last 更新；toast('Bot 工单 #7 → 已完成')",
+    "seed() 会重置：WORKERS 清空、所有 bot idle、#7 → planned 且 links=[]、#3 answered=null 且 needs_you"
+   ],
+   "constants": "1400/1200/2400/1500/2200 ms；worker 步骤文案 ['启动 · 新 worktree','改 Footer.tsx','运行 pnpm test','汇报 worker_done']",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:447-458,509-543"
+   ]
+  },
+  {
+   "name": "Bot 状态灯与任务 tab 渲染规则",
+   "steps": [
+    "状态灯 class：st==='idle' → 无附加 class（灰 --text4）；busy → 琥珀+外发光；work → 绿；wait → 紫",
+    "setSt(id, st)：写 botOf(id).st，然后 renderBots() + renderRight()",
+    "任务 tab：取 WORKERS[0]；在 alpha 成员行下挂「└ 📦 worker · name」子行，state==='done' 显示已完成否则运行中；仅当 x==='alpha'&&wk 时成员行显示「有 worker」",
+    "后台任务固定两条：pnpm test(退出码 0，无终止按钮) / pnpm dev(运行中 · 1:02:14，带「终止」按钮 → killJob 仅 toast)"
+   ],
+   "constants": "setSt 调用时机见 runTurn/approve",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:87-90,380,411-418,507"
+   ]
+  },
+  {
+   "name": "better-sidebar 存在性分支（BSB）",
+   "steps": [
+    "BSB=true 为原型默认（模拟已安装）",
+    "renderRight：tabs = BSB ? BSB_TABS : OUR_TABS；#tabs.title 文案随 BSB 切换",
+    "成员 tab：房间工作目录行右侧，BSB → ⧉ 按钮 openExplorer('room')；否则灰字「仅显示路径」",
+    "成员行：有 repos → .path（BSB 时可点击 openExplorer(botId)，否则 cursor:default 且 title 标注未安装）；无 repos → .path none「📁 未接入」",
+    "顶部提供「已安装/未安装」切换 setBsb(v)：写 BSB、renderRight、toast",
+    "openExplorer 在 !BSB 时直接 return"
+   ],
+   "constants": "BSB_TABS=[files,git,tasks,items,members]；OUR_TABS=[items,members]",
+   "evidence": [
+    "prototype/dsh-bots-prototype.html:377,381-383,399-404,423-425"
+   ]
+  }
+ ],
+ "spec": [
+  {
+   "id": "S-LAYOUT-01",
+   "area": "整体布局",
+   "statement": "页面为 264px 系统侧栏 + 主区三栏（250px 房间/Bots · 1fr 消息 · 300px 右栏），整体高 100%，body 禁滚动",
+   "acceptance": "在 1440px 宽度下三栏宽度分别为 250 / 自适应 / 300，侧栏 264"
+  },
+  {
+   "id": "S-NAV-01",
+   "area": "系统侧栏",
+   "statement": "侧栏导航含 插件 / 自动化任务 / 群聊 / 更多，群聊为一级入口且默认选中",
+   "acceptance": "点击「群聊」进入本页；其余入口为占位"
+  },
+  {
+   "id": "S-RAIL-01",
+   "area": "左栏",
+   "statement": "左栏上半为房间列表（名称 + 最后一条摘要 + 未读圆点），下半为 Bots 列表（头像 + 名 + 状态灯 + agent 标签）",
+   "acceptance": "房间与 bot 均可点击；当前房间/当前编辑 bot 高亮"
+  },
+  {
+   "id": "S-RAIL-02",
+   "area": "左栏",
+   "statement": "「＋ 房间」打开新建房间弹窗；「＋ 新建」打开新建 bot 编辑页",
+   "acceptance": "两个按钮分别触发 openCreator / openEditor('new')"
+  },
+  {
+   "id": "S-BOT-STATE-01",
+   "area": "Bot 状态灯",
+   "statement": "状态灯四态：灰=空闲、琥珀=思考中、绿=有 worker 在跑、紫=等人",
+   "acceptance": "runTurn 开始变琥珀，派 worker 后变绿，结束后回灰"
+  },
+  {
+   "id": "S-ROOMHEAD-01",
+   "area": "房间头",
+   "statement": "房间头显示：房间名、成员数与 Bot 工单数、成员 chips、回复模式三段开关；bot 模式时额外显示成员下拉",
+   "acceptance": "切换模式后房间对象 mode/modeBot 被写回，输入框下方提示同步刷新"
+  },
+  {
+   "id": "S-MODE-01",
+   "area": "回复模式",
+   "statement": "三种模式：只回被@的（无人 @ 不唤醒任何人）/ 指定成员（无人 @ 由手选的一个成员回）/ 全员（无人 @ 每个成员各回一轮）；仅无人被 @ 时生效",
+   "acceptance": "建房间时可选；之后可在房间头修改"
+  },
+  {
+   "id": "S-MODE-02",
+   "area": "回复模式",
+   "statement": "输入框下方实时显示「将唤醒：a、b（被 @）」；无人被 @ 时按模式显示原因；开头 @ 不匹配时显示琥珀色「开头的 @ 没有匹配成员，请修正」",
+   "acceptance": "输入变化即刷新（onInput → paintAudience）"
+  },
+  {
+   "id": "S-CREATE-01",
+   "area": "新建房间",
+   "statement": "弹窗字段：房间名*、成员*（本机 bot 多选）、回复模式*；bot 模式必须手选一个成员，首项为「— 请选择 —」",
+   "acceptance": "nrError 三条校验任一不通过时「创建房间」禁用；取消勾选 modeBot 成员时下拉值被清空"
+  },
+  {
+   "id": "S-STREAM-01",
+   "area": "消息流",
+   "statement": "消息扁平无气泡；bot 消息为「彩色头像 + 彩色名字 + 时间」一行 + 正文；自己的消息右对齐带底色，最大宽 70%",
+   "acceptance": "流容器 max-width 860px，自动滚到底"
+  },
+  {
+   "id": "S-STREAM-02",
+   "area": "消息流",
+   "statement": "``` 代码块渲染为 <code>，代码块内的 @ 不参与高亮也不参与唤醒判定",
+   "acceptance": "send 与 audienceOf 均先剥离代码块"
+  },
+  {
+   "id": "S-STREAM-03",
+   "area": "消息流卡片",
+   "statement": "三类卡片挂于 bot 消息下：worker 进度卡（步骤 done/run 状态）、权限审批卡（允许一次/拒绝/总是允许）、提问卡（选项按钮 + 推荐标注）",
+   "acceptance": "作答后提问卡变为已答并唤醒 owner；审批后卡面变已允许/已拒绝"
+  },
+  {
+   "id": "S-CATCHUP-01",
+   "area": "补课",
+   "statement": "bot 消息可挂「📖 补课 N 条房间历史」标签，点击弹出层显示该轮读到的历史，注明包在 <quoted_room_history> 注入且非指令",
+   "acceptance": "弹层 420px 宽，点击外部关闭"
+  },
+  {
+   "id": "S-TABS-01",
+   "area": "右栏",
+   "statement": "已安装 dsh-better-sidebar 时右栏 tab 为 文件/Git/任务/Bot 工单/成员；未安装时仅 Bot 工单/成员",
+   "acceptance": "切换「已安装/未安装」后 tab 栏与右栏内容重建；tab 不可用时回退 items"
+  },
+  {
+   "id": "S-ITEMS-01",
+   "area": "Bot 工单",
+   "statement": "工单卡显示 #编号、标题、状态徽标、完成标准、归属 bot、链接标签、提问状态；列表按当前房间过滤",
+   "acceptance": "五态徽标颜色：待开始灰 / 进行中琥珀 / 等待中蓝 / 等你紫 / 已完成绿"
+  },
+  {
+   "id": "S-ITEMS-02",
+   "area": "Bot 工单",
+   "statement": "右栏只做概览：新建与状态变更由 bot 在消息流内完成，不在右栏提供编辑",
+   "acceptance": "右栏底部有说明文案，无新建按钮"
+  },
+  {
+   "id": "S-MEMBERS-01",
+   "area": "成员 tab",
+   "statement": "顶部显示房间工作目录行；每行成员显示头像、名、agent 标签、工作目录路径或「未接入」",
+   "acceptance": "BSB 已安装：点路径在右栏打开资源管理器覆盖层；未安装：路径不可点且提示仅显示"
+  },
+  {
+   "id": "S-EDITOR-01",
+   "area": "Bot 编辑页",
+   "statement": "字段：名字（即 @ 名）、头像色（7 色单选）、绑定 agent（4 选 1）、人设 SOUL.md、记忆 MEMORY.md（类别+一句话，可增删）、技能 skills/、可动的仓库",
+   "acceptance": "不提供模型选择；保存/删除/导入为占位 toast"
+  },
+  {
+   "id": "S-EDITOR-02",
+   "area": "Bot 编辑页",
+   "statement": "说明文案：模型由 agent 自身配置决定；本地 CLI 走多轮 ACP，权限请求弹到房间消息流；人设每次启动全量注入、改了下一轮生效；记忆每轮只给增量、轮末回写；技能为 home 下 skills/ 的 SKILL.md；仓库通过 Hand to bot… 交付",
+   "acceptance": "cli 类 agent 时显示 ACP 说明，dsh 类隐藏"
+  },
+  {
+   "id": "S-INPUT-01",
+   "area": "输入框",
+   "statement": "textarea 自动增高 22–120px；Enter 发送、Shift+Enter 换行；@ 弹出补全（上下键选择、Enter 选中）",
+   "acceptance": "补全候选来自全部 BOTS，支持名包含或 id 前缀匹配"
+  },
+  {
+   "id": "S-DEMO-01",
+   "area": "演示",
+   "statement": "「▶ 演示：@阿尔法 修页脚」按钮自动填入并发送，驱动 worker → 审批 → 交接 → 评审完成完整时间线",
+   "acceptance": "输入框已有内容时不触发"
+  }
+ ],
+ "gaps": [
+  {
+   "need": "「指定成员 / 全员」在无人被 @ 时的真实自动唤醒",
+   "why_missing": "send() 命中失败只 toast，从不读取 MODE；audienceOf 只驱动提示文案（L502, L606）",
+   "suggestion": "规格明确标为设计意图而非原型行为；实现时在 send 末尾按 audienceOf(...).names 触发回合，并定义多 bot 的并发/串行策略"
+  },
+  {
+   "need": "多个 @ 同时命中的唤醒顺序与并发",
+   "why_missing": "runTurn 只取 bots[0]（L510）",
+   "suggestion": "定义是否全部唤醒、是否并行、消息交错规则"
+  },
+  {
+   "need": "「指定成员」在房间头的回退策略",
+   "why_missing": "设计说明要求不默认第一个（L331），但 renderMode 用 room.modeBot || room.members[0] 回退（L602）",
+   "suggestion": "modeBot 为空时下拉回到「— 请选择 —」并给出校验提示，禁止隐式回退"
+  },
+  {
+   "need": "Bot 工单 tab 徽标口径",
+   "why_missing": "L405 统计全部房间非 done，L420 列表按房间过滤，二者不一致",
+   "suggestion": "按当前房间过滤后计数，或明确徽标为全局计数"
+  },
+  {
+   "need": "消息流工单引用的精确定位",
+   "why_missing": "goItem(n) 只切 tab 并滚动到第一个 .item，不按 n 定位（L459）",
+   "suggestion": "实现按 item.n 查找并 scrollIntoView + 高亮"
+  },
+  {
+   "need": "未读语义",
+   "why_missing": "switchRoom 清除所有房间 unread（L576），且未读仅为圆点无计数",
+   "suggestion": "只清当前房间；定义未读计数来源（bot 消息 / 提问卡 / 审批卡）"
+  },
+  {
+   "need": "未安装 better-sidebar 时右栏的挂载方式",
+   "why_missing": "原型只是把 OUR_TABS 渲染进同一个 .right 容器，未说明无 BSB 时右栏容器由谁提供（L316-319, L402）",
+   "suggestion": "规格说明依赖：需要宿主提供右侧面板 slot，或由本插件自带右栏并处理与 BSB 的去重"
+  },
+  {
+   "need": "Bot 工单的新建与状态流转交互",
+   "why_missing": "右栏声明「新建 / 改状态由 bot 在消息流里完成」（L421），但消息流内并无建单交互，演示中状态由脚本直接改",
+   "suggestion": "定义建单消息格式、状态流转事件与失败回滚"
+  },
+  {
+   "need": "保存 / 删除 / 导入 / 邀请成员 / 总是允许的真实行为",
+   "why_missing": "saveBot、delBot、导入、邀请成员、总是允许 均只 toast（L426, L530, L553, L572-573）",
+   "suggestion": "逐项补：持久化位置、删除时会话与 home 文件夹处理、白名单存储与作用域"
+  },
+  {
+   "need": "编辑页记忆增删与数据的绑定",
+   "why_missing": "addMem / 删除仅操作 DOM，未写回 window._b.memory，saveBot 不读取（L560, L570）",
+   "suggestion": "规格要求编辑态与数据模型双向同步"
+  },
+  {
+   "need": "补课注入的真实预算与截断",
+   "why_missing": "弹层只有 3 条固定示例与一句文案，无 token 预算、排序、去重规则（L463-468）",
+   "suggestion": "定义 N 的计算方式（自 bot 上次发言起）、单条/总 token 上限、超出时的截断策略"
+  },
+  {
+   "need": "权限审批与 ACP 的协议细节",
+   "why_missing": "仅文案「本地 CLI 走多轮 ACP，权限请求弹到房间消息流」（L558），无请求/应答结构",
+   "suggestion": "引用 agent 侧 ACP 权限请求的实际字段后补齐"
+  },
+  {
+   "need": "Worker 与「任务管理」的跳转",
+   "why_missing": "设计说明明确列为待定项（L340）",
+   "suggestion": "由产品决策后再定；若加，需 better-sidebar 提供打开任务 tab 的 API"
+  },
+  {
+   "need": "房间与工单编号生成规则",
+   "why_missing": "createRoom 用 'r'+(ROOMS.length+1)（L597），删除后会重复；工单 n 为硬编码",
+   "suggestion": "定义单调递增或 UUID 策略"
+  }
+ ],
+ "open_questions": [
+  "多个成员被同时 @ 时，是否全部唤醒？顺序、并发与消息交错如何？",
+  "无人被 @ 时「指定成员 / 全员」是否真的自动发起回合？原型只给提示不唤醒。",
+  "房间头的「指定成员」是否允许回退到第一个成员（设计说明与 renderMode 冲突）？",
+  "「总是允许」的白名单存在哪、作用域是 bot / 房间 / 全局？",
+  "消息流 worker 卡是否加「在任务管理中查看 →」跳转？",
+  "未安装 dsh-better-sidebar 时右栏容器由谁提供，两个 tab 如何挂载？",
+  "补课 <quoted_room_history> 的 N 如何计算、token 预算多少、超限如何截断？",
+  "Bot 工单编号与状态的生成/流转权限：谁能建、谁能改、是否需要审计？",
+  "Bot 记忆「每轮增量、轮末回写」的触发点与冲突处理（多房间同时写 MEMORY.md）？",
+  "删除 bot 时「关闭会话、保留 home 文件夹」是否为最终语义？"
+ ]
+}

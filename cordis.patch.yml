@@ -1,0 +1,6 @@
+# dsh-bot-rooms bundle layer: one root row for the bare package name.
+# The browser half attaches only to the row whose name is the bare package name
+# (dsh docs/cookbook/adding-a-settings-card.md "Where the browser half rides").
+- insert:
+    - id: bot-rooms
+      name: dsh-bot-rooms
