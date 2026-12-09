@@ -1,0 +1,115 @@
+/**
+ * A2.3: the domain declaration — name, version, layout, ten tables — and the persistence record
+ * schemas (zod round-trips, additive fields, path-safe keys, record → domain mapping).
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { STORAGE_DOMAIN, STORAGE_DOMAIN_VERSION } from '../../shared/protocol/constants.ts'
+import { UNIT_NAME_RE, defineStorageDomain, storageTable } from '../../host/storage/kv-adapter.ts'
+import {
+  AllowlistRecordSchema, BackendRecordSchema, BotRecordSchema, CommandRecordSchema, DispatchRecordSchema, ItemRecordSchema,
+  MailRecordSchema, PostChunkRecordSchema, RoomRecordSchema, TurnRecordSchema, assertSafeKey, chunkKey, parseChunkKey, toPost,
+  toRoom, turnKey,
+} from '../../host/storage/records.ts'
+import { STORAGE_DOMAIN_NAME, STORAGE_TABLES, botRoomsSpec } from '../../host/storage/spec.ts'
+import { z } from 'zod'
+
+test('the storage domain name is what dsh UNIT_NAME_RE accepts (closes design Q5)', () => {
+  assert.equal(STORAGE_DOMAIN, 'dsh-bot-rooms')
+  assert.equal(STORAGE_DOMAIN_NAME, 'dsh_bot_rooms')
+  assert.match(STORAGE_DOMAIN_NAME, UNIT_NAME_RE)
+  assert.doesNotMatch(STORAGE_DOMAIN, UNIT_NAME_RE, 'the package name itself is not a valid unit name')
+  assert.throws(() => defineStorageDomain({ name: STORAGE_DOMAIN, version: 1, tables: {} }), /must match/)
+  for (const table of STORAGE_TABLES) assert.match(table, UNIT_NAME_RE)
+})
+
+test('the spec is version 1, per-record, with exactly the ten designed tables', () => {
+  assert.equal(botRoomsSpec.version, STORAGE_DOMAIN_VERSION)
+  assert.equal(botRoomsSpec.layout, 'per-record')
+  assert.deepEqual(Object.keys(botRoomsSpec.tables).sort(), [...STORAGE_TABLES].sort())
+  assert.deepEqual([...STORAGE_TABLES], ['bots', 'commands', 'rooms', 'posts', 'turns', 'mails', 'items', 'dispatches', 'allowlist', 'backends'])
+})
+
+test('defineStorageDomain fails loud on the same misconfigurations as dsh defineDomain', () => {
+  assert.throws(() => defineStorageDomain({ name: 'ok', version: 1.5, tables: {} }), /non-negative integer/)
+  assert.throws(() => defineStorageDomain({ name: 'ok', version: 1, layout: 'huge' as 'per-record', tables: {} }), /layout/)
+  assert.throws(() => defineStorageDomain({ name: 'ok', version: 1, tables: { 'Bad Table': storageTable(z.string()) } }), /table name/)
+  assert.throws(() => defineStorageDomain({ name: 'ok', version: 1, tables: {}, global: { schema: z.string().nullable(), initial: null } }), /must not accept null/)
+})
+
+const bot = {
+  id: 'b1', name: 'Ada', avatarColor: '#123456', homeDir: '/tmp/home/b1', workingDirs: ['/repo'],
+  agent: { kind: 'dsh-agent' }, paused: false,
+}
+
+test('bot / room records round-trip and strip unknown keys', () => {
+  const parsed = BotRecordSchema.parse({ ...bot, extra: 'dropped' })
+  assert.deepEqual(parsed, bot)
+  assert.equal(BotRecordSchema.safeParse({ ...bot, paused: 'no' }).success, false)
+  const room = RoomRecordSchema.parse({ id: 'r1', name: 'Room', memberIds: ['b1'], replyMode: 'bot', designatedBotId: 'b1', defaultWorkingDir: '/repo' })
+  assert.deepEqual(toRoom(room), {
+    id: 'r1', name: 'Room', memberIds: ['b1'], replyMode: 'bot', designatedBotId: 'b1', defaultWorkingDir: '/repo',
+  })
+})
+
+test('optional record keys read back as the domain\'s required-undefined keys', () => {
+  const room = RoomRecordSchema.parse({ id: 'r1', name: 'Room', memberIds: [], replyMode: 'mentions' })
+  const mapped = toRoom(room)
+  assert.ok('designatedBotId' in mapped)
+  assert.equal(mapped.designatedBotId, undefined)
+  assert.equal(mapped.defaultWorkingDir, undefined)
+  const post = toPost(PostChunkRecordSchema.shape.posts.element.parse({
+    id: 'p1', roomId: 'r1', seq: 1, author: { kind: 'human' }, kind: 'message', text: 'hi', createdAt: 5,
+  }))
+  for (const key of ['commandId', 'card', 'itemId', 'dispatchId', 'turnOpId']) assert.ok(key in post, key)
+  assert.equal(post.card, undefined)
+})
+
+test('post chunk records validate their posts and cards keep their type-specific shape', () => {
+  const chunk = PostChunkRecordSchema.parse({
+    roomId: 'r1', chunk: 0,
+    posts: [{ id: 'p1', roomId: 'r1', seq: 1, author: { kind: 'bot', botId: 'b1', name: 'Ada' }, kind: 'card', text: '', createdAt: 1,
+      card: { type: 'approval', state: 'pending', toolName: 'Bash', reason: 'rm -rf' }, turnOpId: 'turn:p1:b1' }],
+  })
+  assert.equal(chunk.posts[0]?.card?.type, 'approval')
+  assert.equal(PostChunkRecordSchema.safeParse({ roomId: 'r1', chunk: 0, posts: [{ id: 'p1', seq: 0 }] }).success, false)
+})
+
+test('turn, mail, item, dispatch, allowlist, command and backend records validate', () => {
+  const base = { roomId: 'r1', botId: 'b1' }
+  const turn = TurnRecordSchema.parse({
+    operationId: 'turn:p1:b1', ...base, trigger: { kind: 'post', roomId: 'r1', postId: 'p1' }, state: 'reserved', attempts: 0,
+    contextVersion: 0, runningMs: 0, handoffEvaluated: false, handedTo: [], depth: 0, createdAt: 1, updatedAt: 1,
+  })
+  assert.equal(turn.context, undefined)
+  assert.equal(TurnRecordSchema.safeParse({ ...turn, trigger: { kind: 'email' } }).success, false)
+  const mail = MailRecordSchema.parse({ id: 'm1', type: 'handoff', state: 'sent', roomId: 'r1', fromBotId: 'a', toBotId: 'b', srcTurnOpId: 't', createdAt: 1 })
+  assert.equal(mail.answered, undefined)
+  const item = ItemRecordSchema.parse({
+    id: 'i1', number: 1, roomId: 'r1', ownerId: 'b1', ownerName: 'Ada', title: 'T', description: null, doneMeans: null, status: 'planned',
+    links: [{ type: 'dispatch', ref: 'd1', state: 'working' }], version: 0, lastEventId: 'e0', events: [], createdAt: 1, updatedAt: 1,
+  })
+  assert.equal(item.ask, undefined)
+  const dispatch = DispatchRecordSchema.parse({
+    id: 'd1', roomId: 'r1', botId: 'b1', repo: '/repo', task: 'do', branch: 'w', worktreePath: '/w', baseCommit: 'abc', state: 'running',
+    worker: { pid: 42 }, startedAt: 1,
+  })
+  assert.equal(dispatch.worker.sessionId, undefined)
+  assert.equal(AllowlistRecordSchema.safeParse({ botId: 'b1', tools: ['Bash'] }).success, true)
+  const command = CommandRecordSchema.parse({ id: 'cmd-12345678', at: 1, result: { type: 'void' } })
+  assert.deepEqual(command.result, { type: 'void' })
+  assert.equal(CommandRecordSchema.safeParse({ id: 'c', at: 1, result: undefined }).success, false)
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'cli-acp', pid: 7, workers: [] }).success, true)
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'acp', workers: [] }).success, false)
+  assert.equal(ItemRecordSchema.safeParse({ ...item, status: 'archived' }).success, false)
+})
+
+test('record keys are path segments: chunk keys round-trip, operation ids lose their colons', () => {
+  assert.equal(chunkKey('room_1', 3), 'room_1_3')
+  assert.deepEqual(parseChunkKey('room_1_3'), { roomId: 'room_1', chunk: 3 })
+  assert.equal(parseChunkKey('nocolon'), undefined)
+  assert.equal(turnKey('turn:p1:b1'), 'turn__p1__b1')
+  assert.equal(turnKey('turn:mail:m1'), 'turn__mail__m1')
+  assert.throws(() => assertSafeKey('turns', 'turn:p1:b1'), /path-safe/)
+  assert.equal(assertSafeKey('turns', 'turn__p1__b1'), 'turn__p1__b1')
+})

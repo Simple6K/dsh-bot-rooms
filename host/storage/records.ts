@@ -1,0 +1,398 @@
+/**
+ * Persistence model (design 2.3 "持久化模型"): zod schemas + inferred types for the ten tables of
+ * domain `dsh_bot_rooms`. Fields are only ever ADDED with `.default()` / `.optional()` (ADR-3,
+ * version stays 1). Each `to*` function is the read-side mapping to the L1 domain model; returning
+ * the record itself is the compile-time proof that the two shapes agree (no runtime cost).
+ * Per-record layout makes every record key a path segment, so keys must be `[a-zA-Z0-9_-]+`.
+ */
+import { z } from 'zod'
+import {
+  APPROVAL_CARD_STATES, APPROVAL_DECISIONS, ASK_STATES, BACKEND_KINDS, DISPATCH_STATES, ITEM_EVENT_KINDS,
+  ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS, QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES,
+  WORKER_CARD_STATES,
+} from '../../shared/protocol/enums.ts'
+import type {
+  Bot, BotItem, Card, Dispatch, ItemEvent, Post, Room, Turn,
+} from '../../shared/domain/types.ts'
+import { SAFE_KEY_RE } from './kv-adapter.ts'
+
+const id = z.string().min(1)
+const ms = z.number().int().nonnegative()
+
+/* ---------------------------------------------------------------------------------------------
+ * bots
+ * ------------------------------------------------------------------------------------------- */
+export const AgentRefRecordSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('dsh-agent') }),
+  z.object({ kind: z.literal('cli-acp'), command: z.string().min(1), args: z.array(z.string()) }),
+])
+
+export const BotRecordSchema = z.object({
+  id,
+  /** Case-insensitively unique (I9). */
+  name: z.string().min(1),
+  avatarColor: z.string(),
+  /** Absolute `$DSH_HOME/data/dsh-bot-rooms/bots/<id>/` (decision 13). */
+  homeDir: z.string(),
+  /** Authoritative working directories (decision 12). */
+  workingDirs: z.array(z.string()),
+  agent: AgentRefRecordSchema,
+  paused: z.boolean(),
+})
+export type BotRecord = z.infer<typeof BotRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * rooms
+ * ------------------------------------------------------------------------------------------- */
+export const RoomRecordSchema = z.object({
+  id,
+  name: z.string().min(1),
+  memberIds: z.array(id),
+  replyMode: z.enum(REPLY_MODES),
+  /** Required when `replyMode='bot'`, absent otherwise (I10). */
+  designatedBotId: id.optional(),
+  /** Room default path only; never merged into a member's `workingDirs` (I21). */
+  defaultWorkingDir: z.string().optional(),
+})
+export type RoomRecord = z.infer<typeof RoomRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * posts — one record per chunk of ≤ 200 posts, key `chunkKey(roomId, n)` (design 1.4, I16)
+ * ------------------------------------------------------------------------------------------- */
+export const AuthorRecordSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('human') }),
+  z.object({ kind: z.literal('bot'), botId: id, name: z.string() }),
+  z.object({ kind: z.literal('system') }),
+])
+
+const StepRecordSchema = z.object({
+  at: ms,
+  text: z.string(),
+  state: z.enum(['running', 'done', 'failed']).optional(),
+})
+
+export const CardRecordSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('approval'),
+    state: z.enum(APPROVAL_CARD_STATES),
+    toolName: z.string(),
+    reason: z.string().optional(),
+    decision: z.enum(APPROVAL_DECISIONS).optional(),
+  }),
+  z.object({
+    type: z.literal('question'),
+    state: z.enum(QUESTION_CARD_STATES),
+    title: z.string(),
+    questions: z.array(z.object({
+      prompt: z.string(),
+      options: z.array(z.string()),
+      multi: z.boolean().optional(),
+      recommended: z.number().int().nonnegative().optional(),
+    })),
+    answer: z.array(z.string()).optional(),
+  }),
+  z.object({
+    type: z.literal('worker'),
+    state: z.enum(WORKER_CARD_STATES),
+    task: z.string(),
+    branch: z.string().optional(),
+    steps: z.array(StepRecordSchema).optional(),
+  }),
+])
+export type CardRecord = z.infer<typeof CardRecordSchema>
+
+export const PostRecordSchema = z.object({
+  id,
+  roomId: id,
+  /** Strictly monotonic within the room, no gaps (I1); allocated by the room executor. */
+  seq: z.number().int().positive(),
+  author: AuthorRecordSchema,
+  kind: z.enum(POST_KINDS),
+  text: z.string(),
+  createdAt: ms,
+  commandId: id.optional(),
+  /** The only mutable field after the post lands (I14). */
+  card: CardRecordSchema.optional(),
+  itemId: id.optional(),
+  dispatchId: id.optional(),
+  turnOpId: id.optional(),
+})
+export type PostRecord = z.infer<typeof PostRecordSchema>
+
+export const PostChunkRecordSchema = z.object({
+  roomId: id,
+  /** 0-based chunk index; `n` holds seqs of posts number 200n … 200n+199 in append order. */
+  chunk: z.number().int().nonnegative(),
+  posts: z.array(PostRecordSchema),
+})
+export type PostChunkRecord = z.infer<typeof PostChunkRecordSchema>
+
+/** `<roomId>_<n>`; the room id keeps its own characters, only the final `_` separates the index. */
+export function chunkKey(roomId: string, chunk: number): string {
+  return `${roomId}_${chunk}`
+}
+
+export function parseChunkKey(key: string): { readonly roomId: string; readonly chunk: number } | undefined {
+  const match = /^(.+)_(\d+)$/.exec(key)
+  if (match === null) return undefined
+  return { roomId: match[1] ?? '', chunk: Number(match[2]) }
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * turns — key `turnKey(operationId)`
+ * ------------------------------------------------------------------------------------------- */
+export const TurnTriggerRecordSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('post'), roomId: id, postId: id }),
+  z.object({ kind: z.literal('handoff'), roomId: id, mailId: id, fromPostId: id }),
+  z.object({ kind: z.literal('handoff_result'), roomId: id, mailId: id }),
+  z.object({ kind: z.literal('wake'), roomId: id, eventId: id }),
+])
+
+export const TurnRecordSchema = z.object({
+  operationId: id,
+  roomId: id,
+  botId: id,
+  trigger: TurnTriggerRecordSchema,
+  state: z.enum(TURN_STATES),
+  attempts: z.number().int().nonnegative(),
+  lastAttemptAt: ms.optional(),
+  /** Frozen catch-up snapshot; absent for `handoff_result` (I4). */
+  context: z.string().optional(),
+  contextVersion: z.number().int().nonnegative(),
+  /** Accumulated running time; paused while an approval / question card waits (C11). */
+  runningMs: ms,
+  handoffEvaluated: z.boolean(),
+  handedTo: z.array(id),
+  depth: z.number().int().nonnegative(),
+  createdAt: ms,
+  updatedAt: ms,
+  /** Failure / cancellation / unknown reason of a terminal or `unknown` turn. */
+  error: z.string().optional(),
+})
+export type TurnRecord = z.infer<typeof TurnRecordSchema>
+
+/** `turn:<postId>:<botId>` → `turn__<postId>__<botId>` (colons are not path segments). */
+export function turnKey(operationId: string): string {
+  return operationId.replaceAll(':', '__')
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * mails
+ * ------------------------------------------------------------------------------------------- */
+export const MailRecordSchema = z.object({
+  id,
+  type: z.enum(PEER_MAIL_TYPES),
+  state: z.enum(MAIL_STATES),
+  roomId: id,
+  fromBotId: id,
+  toBotId: id,
+  srcTurnOpId: id,
+  /** Set by `handoff.reply` (`accept=true` only marks the mail answered, C13). */
+  answered: z.boolean().optional(),
+  /** Rejection reason carried by a `handoff_result` mail. */
+  reason: z.string().optional(),
+  createdAt: ms,
+})
+export type MailRecord = z.infer<typeof MailRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * items — item + append-only events in one record
+ * ------------------------------------------------------------------------------------------- */
+export const ItemLinkRecordSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('dispatch'),
+    ref: id,
+    title: z.string().optional(),
+    state: z.enum(['working', 'completed', 'failed', 'stopped', 'unknown', 'missing']),
+  }),
+  z.object({ type: z.literal('pr'), ref: id, url: z.string().optional() }),
+  z.object({ type: z.literal('url'), ref: z.string() }),
+  z.object({ type: z.literal('file'), ref: z.string() }),
+])
+
+export const ItemActorRecordSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('bot'), botId: id }),
+  z.object({ kind: z.literal('human') }),
+  z.object({ kind: z.literal('system') }),
+])
+
+export const ItemMailRecordSchema = z.object({
+  state: z.enum(MAIL_STATES),
+  attempts: z.number().int().nonnegative(),
+  nextAt: ms.optional(),
+})
+
+export const ItemEventRecordSchema = z.object({
+  id,
+  kind: z.enum(ITEM_EVENT_KINDS),
+  actor: ItemActorRecordSchema,
+  data: z.record(z.string(), z.unknown()),
+  at: ms,
+  /** `null` for events that never wake the owner (ADR-8). */
+  mail: ItemMailRecordSchema.nullable(),
+})
+export type ItemEventRecord = z.infer<typeof ItemEventRecordSchema>
+
+export const ItemRecordSchema = z.object({
+  id,
+  /** Human-facing item number, unique within the room; allocated by host/items. */
+  number: z.number().int().positive(),
+  roomId: id,
+  ownerId: id,
+  ownerName: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  doneMeans: z.string().nullable(),
+  status: z.enum(ITEM_STATUSES),
+  links: z.array(ItemLinkRecordSchema),
+  ask: z.object({ state: z.enum(ASK_STATES), questionPostId: id.optional() }).optional(),
+  questionPostId: id.optional(),
+  version: z.number().int().nonnegative(),
+  lastEventId: id,
+  events: z.array(ItemEventRecordSchema),
+  createdAt: ms,
+  updatedAt: ms,
+  closedAt: ms.optional(),
+})
+export type ItemRecord = z.infer<typeof ItemRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * dispatches
+ * ------------------------------------------------------------------------------------------- */
+export const DispatchRecordSchema = z.object({
+  id,
+  roomId: id,
+  botId: id,
+  itemId: id.optional(),
+  repo: z.string(),
+  task: z.string(),
+  branch: z.string(),
+  worktreePath: z.string(),
+  baseCommit: z.string(),
+  state: z.enum(DISPATCH_STATES),
+  worker: z.object({ pid: z.number().int().positive().optional(), sessionId: id.optional() }),
+  progressPostId: id.optional(),
+  startedAt: ms,
+  settledAt: ms.optional(),
+  reason: z.string().optional(),
+})
+export type DispatchRecord = z.infer<typeof DispatchRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * allowlist — one record per bot, key = botId
+ * ------------------------------------------------------------------------------------------- */
+export const AllowlistRecordSchema = z.object({
+  botId: id,
+  /** Tool names the human approved with "always allow" for this bot. */
+  tools: z.array(z.string()),
+})
+export type AllowlistRecord = z.infer<typeof AllowlistRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * commands — idempotency log of successful commands, key = commandId (F22)
+ * ------------------------------------------------------------------------------------------- */
+export const CommandRecordSchema = z.object({
+  id,
+  at: ms,
+  /** The first successful `CommandResult`; only successes are recorded. */
+  result: z.json(),
+})
+export type CommandRecord = z.infer<typeof CommandRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * backends — session references per bot, key = botId (weak: lost → re-open)
+ * ------------------------------------------------------------------------------------------- */
+export const BackendRecordSchema = z.object({
+  botId: id,
+  kind: z.enum(BACKEND_KINDS),
+  /** dsh-agent session id; absent until the first delivery. */
+  sessionId: id.optional(),
+  /** cli-acp subprocess pid. */
+  pid: z.number().int().positive().optional(),
+  workers: z.array(z.object({ dispatchId: id, sessionId: id.optional(), pid: z.number().int().positive().optional() })),
+})
+export type BackendRecord = z.infer<typeof BackendRecordSchema>
+
+/* ---------------------------------------------------------------------------------------------
+ * Keys
+ * ------------------------------------------------------------------------------------------- */
+
+/** Per-record keys become file names; an unsafe key is a programmer error, caught before any write. */
+export function assertSafeKey(table: string, key: string): string {
+  if (!SAFE_KEY_RE.test(key)) {
+    throw new Error(`table '${table}': record key '${key}' is not path-safe (${SAFE_KEY_RE})`)
+  }
+  return key
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Read-side mappings to the L1 domain model (identity = shape proof)
+ * ------------------------------------------------------------------------------------------- */
+export function toBot(record: BotRecord): Bot {
+  return { ...record, workingDirs: [...record.workingDirs], agent: record.agent }
+}
+
+/** Optional record keys become the domain's required-`| undefined` keys (exactOptionalPropertyTypes). */
+export function toRoom(record: RoomRecord): Room {
+  return { ...record, designatedBotId: record.designatedBotId, defaultWorkingDir: record.defaultWorkingDir }
+}
+
+export function toPost(record: PostRecord): Post {
+  return {
+    ...record,
+    commandId: record.commandId,
+    card: record.card,
+    itemId: record.itemId,
+    dispatchId: record.dispatchId,
+    turnOpId: record.turnOpId,
+  }
+}
+
+export function toCard(record: CardRecord): Card {
+  return record
+}
+
+export function toTurn(record: TurnRecord): Turn {
+  return {
+    operationId: record.operationId,
+    roomId: record.roomId,
+    botId: record.botId,
+    trigger: record.trigger,
+    state: record.state,
+    attempts: record.attempts,
+    context: record.context,
+    contextVersion: record.contextVersion,
+    runningMs: record.runningMs,
+    handoffEvaluated: record.handoffEvaluated,
+    handedTo: record.handedTo,
+    depth: record.depth,
+  }
+}
+
+export function toItem(record: ItemRecord): BotItem {
+  return {
+    id: record.id,
+    roomId: record.roomId,
+    ownerId: record.ownerId,
+    title: record.title,
+    status: record.status,
+    links: record.links,
+    ask: record.ask,
+    version: record.version,
+  }
+}
+
+export function toItemEvent(record: ItemEventRecord): ItemEvent {
+  return { ...record, mail: record.mail === null ? null : { ...record.mail, nextAt: record.mail.nextAt } }
+}
+
+export function toDispatch(record: DispatchRecord): Dispatch {
+  return {
+    ...record,
+    itemId: record.itemId,
+    worker: { pid: record.worker.pid, sessionId: record.worker.sessionId },
+    progressPostId: record.progressPostId,
+    settledAt: record.settledAt,
+    reason: record.reason,
+  }
+}
