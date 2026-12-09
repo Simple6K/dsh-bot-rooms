@@ -1,0 +1,319 @@
+/**
+ * Client store controller: owns the state tree, the `/events` loop with bounded reconnect backoff
+ * (F19), the resync → `/state` refresh (F20 / F30) and the dirty → `/resource` refetch. No React
+ * here; `react.ts` binds it to `useSyncExternalStore`.
+ */
+import { LIMITS } from '../../shared/protocol/limits.ts'
+import type { CommandDto, CommandResponse } from '../../shared/protocol/commands.ts'
+import { SseEventDtoSchema } from '../../shared/protocol/events.ts'
+import type { ResourceQuery } from '../../shared/protocol/routes.ts'
+import type { Transport } from '../transport/index.ts'
+import { TransportError } from '../transport/http.ts'
+import type { SseMessage } from '../transport/sse.ts'
+import {
+  adoptResyncSeq, applyEvent, applyResource, applySnapshot, beginSnapshot, initialClientState, selectRoom,
+  setConnection,
+} from './reducer.ts'
+import type { ClientState } from './state.ts'
+import { parseDirtyKey, type DirtyRef } from './state.ts'
+
+/** A command without its `commandId` (per union member); the store mints one per attempt (F22). */
+export type CommandInput = CommandDto extends infer C ? (C extends CommandDto ? Omit<C, 'commandId'> : never) : never
+
+/** Reconnect backoff (F19): 1 s doubling to 30 s. */
+export function reconnectDelayMs(attempt: number, limits: Pick<typeof LIMITS, 'sseReconnectMinMs' | 'sseReconnectMaxMs'> = LIMITS): number {
+  const n = Math.max(1, Math.floor(attempt))
+  return Math.min(limits.sseReconnectMaxMs, limits.sseReconnectMinMs * 2 ** Math.min(n - 1, 30))
+}
+
+/** `CommandDto.commandId` needs ≥ 8 chars (commands.ts); the padded form never falls below 16. */
+export function mintCommandId(now: number = Date.now(), random: () => number = Math.random): string {
+  const rand = (): string => Math.floor(random() * 2 ** 36).toString(36).padStart(7, '0')
+  return `${now.toString(36).padStart(8, '0')}-${rand()}${rand()}`
+}
+
+export type Sleeper = (ms: number, signal: AbortSignal) => Promise<void>
+
+export interface StoreDeps {
+  readonly transport: Transport
+  readonly sleep?: Sleeper | undefined
+  /** Schedules the dirty flush; injectable so tests run it synchronously. */
+  readonly schedule?: ((callback: () => void) => void) | undefined
+  readonly newCommandId?: (() => string) | undefined
+  readonly logger?: Pick<Console, 'error' | 'warn'> | undefined
+}
+
+const defaultSleep: Sleeper = (ms, signal) => new Promise<void>((resolve) => {
+  if (signal.aborted) {
+    resolve()
+    return
+  }
+  const onAbort = (): void => {
+    clearTimeout(timer)
+    resolve()
+  }
+  const timer = setTimeout(() => {
+    signal.removeEventListener('abort', onAbort)
+    resolve()
+  }, ms)
+  signal.addEventListener('abort', onAbort, { once: true })
+})
+
+const defaultSchedule = (callback: () => void): void => {
+  setTimeout(callback, 0)
+}
+
+export function describe(error: unknown): string {
+  if (error instanceof TransportError) return error.message
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+export class ClientStore {
+  private state: ClientState = initialClientState
+  private readonly listeners = new Set<() => void>()
+  private readonly transport: Transport
+  private readonly sleep: Sleeper
+  private readonly schedule: (callback: () => void) => void
+  private readonly newCommandId: () => string
+  private readonly logger: Pick<Console, 'error' | 'warn'>
+  private loop: AbortController | undefined
+  private flushScheduled = false
+  private flushing = false
+  private readonly flushFailures = new Map<string, number>()
+  private refreshFailures = 0
+  /** Consecutive snapshots that were older than the resync asking for them (C6 makes this ≥ 1 by construction). */
+  private refreshRounds = 0
+  private refreshQueued = false
+  private retryTimer: AbortController | undefined
+
+  constructor(deps: StoreDeps) {
+    this.transport = deps.transport
+    this.sleep = deps.sleep ?? defaultSleep
+    this.schedule = deps.schedule ?? defaultSchedule
+    this.newCommandId = deps.newCommandId ?? (() => mintCommandId())
+    this.logger = deps.logger ?? console
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  readonly getSnapshot = (): ClientState => this.state
+
+  /** Opens the event stream; the first `resync` triggers the initial snapshot. */
+  start(): void {
+    if (this.loop !== undefined) return
+    this.loop = new AbortController()
+    void this.run(this.loop.signal)
+  }
+
+  stop(): void {
+    this.retryTimer?.abort()
+    this.retryTimer = undefined
+    this.loop?.abort()
+    this.loop = undefined
+    this.update((state) => setConnection(state, { connection: 'idle', reconnectAttempt: 0 }))
+  }
+
+  /** After 50 failed attempts (F19) the user starts the loop again from here. */
+  retryConnection(): void {
+    if (this.state.connection !== 'failed') return
+    this.stop()
+    this.start()
+  }
+
+  async selectRoom(roomId: string): Promise<void> {
+    this.update((state) => selectRoom(state, roomId))
+    await this.refresh()
+  }
+
+  /** Posts one command with a fresh `commandId`; a failed command is not retried (F22). */
+  async send(input: CommandInput): Promise<CommandResponse> {
+    const command = { ...input, commandId: this.newCommandId() } as unknown as CommandDto
+    return this.transport.http.command(command)
+  }
+
+  /**
+   * Fetches `/state` for the current room (C6: `atSeq` sampled host-side before any table read);
+   * wire events buffer until it lands. A snapshot older than the resync that asked for it is
+   * followed by one more fetch. Retries are bounded (≤ 5 with backoff), then the loop reports `failed`.
+   */
+  async refresh(): Promise<void> {
+    const state = this.state
+    if (state.currentRoomId === undefined) {
+      // Nothing is cached without a room: the resync seq is the watermark.
+      this.update((s) => adoptResyncSeq(s, s.resyncSeq ?? s.lastSeq ?? 0))
+      return
+    }
+    if (state.snapshotInFlight) {
+      this.refreshQueued = true
+      return
+    }
+    const roomId = state.currentRoomId
+    this.update(beginSnapshot)
+    try {
+      const snapshot = await this.transport.http.state(roomId)
+      if (this.state.currentRoomId !== roomId) this.update((s) => ({ ...s, snapshotInFlight: false, pending: [] }))
+      else this.update((s) => applySnapshot(s, snapshot, roomId))
+      this.refreshFailures = 0
+      if (this.refreshQueued) {
+        this.refreshQueued = false
+        this.refreshRounds = 0
+        void this.refresh()
+      } else if (this.state.needsResync) {
+        this.refreshRounds += 1
+        if (this.refreshRounds < LIMITS.retryAbsoluteMax) {
+          void this.refresh()
+        } else {
+          this.update((state) => setConnection(state, { error: 'snapshot keeps lagging behind the event stream; waiting for the next change' }))
+        }
+      } else {
+        this.refreshRounds = 0
+        this.scheduleFlush()
+      }
+    } catch (error) {
+      this.update((s) => setConnection({ ...s, snapshotInFlight: false, pending: [] }, { error: describe(error) }))
+      this.retryRefresh(error)
+    }
+  }
+
+  private async run(signal: AbortSignal): Promise<void> {
+    let attempt = 0
+    while (!signal.aborted) {
+      const { epoch, lastSeq } = this.state
+      this.update((state) => setConnection(state, { connection: attempt === 0 ? 'connecting' : 'reconnecting', reconnectAttempt: attempt }))
+      try {
+        await this.transport.events({
+          cursor: epoch !== undefined && lastSeq !== undefined ? { epoch, seq: lastSeq } : undefined,
+          signal,
+          onOpen: () => {
+            attempt = 0
+            this.update((state) => setConnection(state, { connection: 'open', reconnectAttempt: 0, error: undefined }))
+          },
+          onEvent: (message) => this.onWireEvent(message),
+        })
+        if (signal.aborted) return
+      } catch (error) {
+        if (signal.aborted) return
+        this.update((state) => setConnection(state, { error: describe(error) }))
+      }
+      attempt += 1
+      if (attempt > LIMITS.sseReconnectMax) {
+        this.update((state) => setConnection(state, { connection: 'failed', reconnectAttempt: attempt }))
+        return
+      }
+      await this.sleep(reconnectDelayMs(attempt), signal)
+    }
+  }
+
+  private onWireEvent(message: SseMessage): void {
+    if (message.event !== 'change' && message.event !== 'resync' && message.event !== 'ping') return
+    let json: unknown
+    try {
+      json = JSON.parse(message.data)
+    } catch {
+      this.logger.warn(`bot-rooms.store: ignoring non-JSON event: ${message.data.slice(0, 120)}`)
+      return
+    }
+    const parsed = SseEventDtoSchema.safeParse(json)
+    if (!parsed.success) {
+      this.logger.warn(`bot-rooms.store: ignoring malformed event: ${parsed.error.message}`)
+      return
+    }
+    const before = this.state
+    this.update((state) => applyEvent(state, parsed.data))
+    const after = this.state
+    if (after === before) return
+    if (after.needsResync) void this.refresh()
+    else if (after.dirty.size > 0) this.scheduleFlush()
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushScheduled || this.state.dirty.size === 0) return
+    this.flushScheduled = true
+    this.schedule(() => {
+      this.flushScheduled = false
+      void this.flush()
+    })
+  }
+
+  /** Refetches every dirty resource; a key failing 5 times is dropped and surfaced as an error. */
+  private async flush(): Promise<void> {
+    if (this.flushing) return
+    this.flushing = true
+    try {
+      let deferred = false
+      for (const key of [...this.state.dirty]) {
+        const ref = parseDirtyKey(key)
+        if (ref === undefined) {
+          this.dropDirty(key)
+          continue
+        }
+        try {
+          const page = await this.transport.http.resource(resourceQueryOf(ref))
+          this.flushFailures.delete(key)
+          this.update((state) => applyResource(state, page))
+        } catch (error) {
+          const failures = (this.flushFailures.get(key) ?? 0) + 1
+          this.flushFailures.set(key, failures)
+          this.logger.error(`bot-rooms.store: refetch ${key} failed (${String(failures)}): ${describe(error)}`)
+          if (failures >= LIMITS.retryAbsoluteMax) {
+            this.dropDirty(key)
+            this.update((state) => setConnection(state, { error: `resource ${key} unavailable: ${describe(error)}` }))
+          } else {
+            deferred = true
+          }
+        }
+      }
+      if (deferred) {
+        const wait = Math.min(...[...this.state.dirty].map((key) => reconnectDelayMs(this.flushFailures.get(key) ?? 1)))
+        void this.sleep(wait, this.retryTimer?.signal ?? new AbortController().signal).then(() => this.scheduleFlush())
+      } else if (this.state.dirty.size > 0) {
+        this.scheduleFlush()
+      }
+    } finally {
+      this.flushing = false
+    }
+  }
+
+  private dropDirty(key: string): void {
+    this.update((state) => {
+      if (!state.dirty.has(key)) return state
+      const dirty = new Set(state.dirty)
+      dirty.delete(key)
+      return { ...state, dirty }
+    })
+  }
+
+  private retryRefresh(error: unknown): void {
+    if (this.refreshQueued) {
+      this.refreshQueued = false
+      void this.refresh()
+      return
+    }
+    this.refreshFailures += 1
+    if (this.refreshFailures >= LIMITS.retryAbsoluteMax) {
+      this.update((state) => setConnection(state, { connection: 'failed', error: describe(error) }))
+      return
+    }
+    this.retryTimer?.abort()
+    const timer = new AbortController()
+    this.retryTimer = timer
+    void this.sleep(reconnectDelayMs(this.refreshFailures), timer.signal).then(() => {
+      if (!timer.signal.aborted) void this.refresh()
+    })
+  }
+
+  private update(reduce: (state: ClientState) => ClientState): void {
+    const next = reduce(this.state)
+    if (next === this.state) return
+    this.state = next
+    for (const listener of [...this.listeners]) listener()
+  }
+}
+
+function resourceQueryOf(ref: DirtyRef): ResourceQuery {
+  return ref.kind === 'post' ? { kind: 'post', roomId: ref.id } : { kind: ref.kind, id: ref.id }
+}

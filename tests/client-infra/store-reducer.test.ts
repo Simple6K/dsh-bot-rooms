@@ -1,0 +1,189 @@
+/**
+ * client/store/reducer: the pure part of the read path (design 4.2, C6) — snapshot application,
+ * "drop events ≤ atSeq", in-flight buffering, gap / resync / epoch-change detection, dirty marks
+ * and `/resource` application.
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  adoptResyncSeq, applyEvent, applyResource, applySnapshot, beginSnapshot, mergePosts, selectPendingApprovals,
+  selectThinkingBots, selectRoom,
+} from '../../client/store/reducer.ts'
+import { initialClientState, parseDirtyKey, dirtyKey } from '../../client/store/state.ts'
+import { EVENT_BUS_RING } from '../../shared/protocol/constants.ts'
+import type { SseEventDto } from '../../shared/protocol/events.ts'
+import type { BotDto, PostDto, StateDto } from '../../shared/protocol/dto.ts'
+
+const E = 'epoch-1'
+
+const change = (seq: number, kind: SseEventDto extends infer _ ? 'post' | 'bot' | 'room' | 'turn' | 'item' | 'dispatch' : never, ref: string, extra: Record<string, unknown> = {}): SseEventDto =>
+  ({ type: 'change', epoch: E, seq, kind, ...(kind === 'post' ? { roomId: ref } : { id: ref }), ...extra }) as SseEventDto
+const resync = (seq: number): SseEventDto => ({ type: 'resync', epoch: E, seq })
+const ping = (seq: number): SseEventDto => ({ type: 'ping', epoch: E, seq, at: 1 })
+
+const post = (seq: number, roomId = 'r1', extra: Partial<PostDto> = {}): PostDto => ({
+  id: `p${String(seq)}`, roomId, seq, author: { kind: 'human' }, kind: 'message', text: `t${String(seq)}`, createdAt: seq, ...extra,
+})
+const bot = (id: string): BotDto => ({ id, name: id.toUpperCase(), avatarColor: '#123456', homeDir: `/h/${id}`, workingDirs: [], agent: { kind: 'dsh-agent' }, paused: false })
+
+const snapshot = (atSeq: number, overrides: Partial<StateDto> = {}): StateDto => ({
+  epoch: E, atSeq, bots: [bot('b1')], rooms: [{ id: 'r1', name: 'Room 1', memberCount: 1, replyMode: 'all', unread: 0, postCount: 2, lastSeq: 2 }],
+  room: { id: 'r1', name: 'Room 1', memberIds: ['b1'], replyMode: 'all' }, posts: [post(1), post(2)], items: [], turns: [], ...overrides,
+})
+
+test('a fresh state adopts the epoch from the first event and buffers until a snapshot lands', () => {
+  let state = applyEvent(initialClientState, resync(5))
+  assert.equal(state.epoch, E)
+  assert.equal(state.needsResync, true)
+  assert.equal(state.resyncSeq, 5)
+  state = applyEvent(state, change(6, 'post', 'r1'))
+  assert.equal(state.pending.length, 1)
+  assert.equal(state.lastSeq, 6)
+  assert.equal(state.posts.size, 0, 'nothing is applied before a snapshot covers it')
+})
+
+test('applySnapshot replaces the trees, drops buffered events ≤ atSeq and replays the newer ones', () => {
+  let state = applyEvent(initialClientState, resync(2))
+  state = applyEvent(state, change(3, 'post', 'r1'))
+  state = beginSnapshot(state)
+  assert.equal(state.pending.length, 0, 'events before the fetch started are covered by its atSeq (sampled after start)')
+  state = applyEvent(state, change(4, 'post', 'r1'))
+  assert.equal(state.snapshotInFlight, true)
+  assert.equal(state.pending.length, 1)
+  state = applySnapshot(state, snapshot(3), 'r1')
+  assert.equal(state.snapshotInFlight, false)
+  assert.equal(state.atSeq, 3)
+  assert.equal(state.needsResync, false)
+  assert.equal(state.currentRoomId, 'r1')
+  assert.deepEqual(state.posts.get('r1')?.map((entry) => entry.seq), [1, 2])
+  assert.deepEqual([...state.dirty], ['post:r1'], 'the seq-4 event (sampled after atSeq) is replayed on top of the snapshot')
+  assert.equal(state.pending.length, 0)
+})
+
+test('a snapshot sampled before the resync that asked for it keeps needsResync set', () => {
+  let state = applySnapshot(applyEvent(initialClientState, resync(2)), snapshot(2), 'r1')
+  assert.equal(state.needsResync, false)
+  state = applyEvent(state, resync(9))
+  state = applySnapshot(state, snapshot(5), 'r1')
+  assert.equal(state.needsResync, true, 'events 6..9 were never seen: one more fetch follows')
+  state = applySnapshot(state, snapshot(9), 'r1')
+  assert.equal(state.needsResync, false)
+})
+
+test('events at or below the watermark are dropped; a jump past it raises needsResync', () => {
+  let state = applySnapshot(initialClientState, snapshot(10), 'r1')
+  const before = state
+  assert.equal(applyEvent(state, change(10, 'post', 'r1')), before, 'duplicate of the snapshot watermark')
+  state = applyEvent(state, change(11, 'post', 'r1'))
+  assert.equal(state.needsResync, false)
+  assert.equal(state.lastSeq, 11)
+  assert.equal(applyEvent(state, change(11, 'post', 'r1')), state, 'replayed frame')
+  state = applyEvent(state, change(13, 'post', 'r1'))
+  assert.equal(state.needsResync, true, 'seq 12 never arrived')
+  assert.equal(state.lastSeq, 13)
+})
+
+test('ping frames only record liveness; resync raises the flag; a new epoch resets every watermark', () => {
+  let state = applySnapshot(initialClientState, snapshot(10), 'r1')
+  state = applyEvent(state, ping(10))
+  assert.equal(state.lastPingAt, 1)
+  assert.equal(state.lastSeq, undefined)
+  state = applyEvent(state, { ...change(11, 'post', 'r1'), epoch: 'epoch-2' })
+  assert.equal(state.epoch, 'epoch-2')
+  assert.equal(state.needsResync, true)
+  assert.equal(state.lastSeq, undefined, 'otherwise every small seq of the new epoch would look old')
+  assert.equal(state.atSeq, undefined)
+  state = applyEvent(state, { ...change(1, 'post', 'r1'), epoch: 'epoch-2' })
+  assert.equal(state.pending.length, 1)
+  assert.equal(state.needsResync, true)
+})
+
+test('adoptResyncSeq (no room selected) moves the watermark without a snapshot', () => {
+  let state = applyEvent(initialClientState, resync(7))
+  state = adoptResyncSeq(state, state.resyncSeq ?? 0)
+  assert.equal(state.atSeq, 7)
+  assert.equal(state.needsResync, false)
+  assert.equal(applyEvent(state, change(7, 'bot', 'b1')), state)
+  state = applyEvent(state, change(8, 'bot', 'b1'))
+  assert.deepEqual([...state.dirty], ['bot:b1'])
+})
+
+test('the pre-snapshot buffer is bounded to the ring size', () => {
+  let state = applyEvent(initialClientState, resync(0))
+  for (let seq = 1; seq <= EVENT_BUS_RING + 1; seq += 1) state = applyEvent(state, change(seq, 'post', 'r1'))
+  assert.equal(state.pending.length, EVENT_BUS_RING)
+  assert.equal(state.needsResync, true)
+})
+
+test('change events mark resources dirty; room / turn payloads are applied inline', () => {
+  let state = applySnapshot(initialClientState, snapshot(0), 'r1')
+  state = applyEvent(state, change(1, 'post', 'r1'))
+  state = applyEvent(state, change(2, 'item', 'i1'))
+  state = applyEvent(state, change(3, 'bot', 'b1'))
+  state = applyEvent(state, change(4, 'dispatch', 'd1'))
+  assert.deepEqual([...state.dirty].sort(), ['bot:b1', 'item:i1', 'post:r1'])
+  state = applyEvent(state, change(5, 'room', 'r1', { summary: { id: 'r1', name: 'Renamed', memberCount: 2, replyMode: 'bot', designatedBotId: 'b1', unread: 3, postCount: 2, lastSeq: 2 } }))
+  assert.equal(state.rooms[0]?.name, 'Renamed')
+  assert.equal(state.rooms[0]?.memberCount, 2)
+  assert.deepEqual([...state.dirty].sort(), ['bot:b1', 'item:i1', 'post:r1', 'room:r1'], 'the current room\'s RoomDto refetches too')
+  state = applyEvent(state, change(6, 'room', 'r9'))
+  assert.deepEqual([...state.dirty].sort(), ['bot:b1', 'item:i1', 'post:r1', 'room:r1', 'room:r9'])
+  state = applyEvent(state, change(7, 'turn', 'op1', { turn: { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'delivered', postId: 'p2', since: 99 } }))
+  assert.deepEqual(state.turns.get('op1'), { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'delivered', postId: 'p2', since: 99 })
+  state = applyEvent(state, change(8, 'turn', 'op2'))
+  assert.equal(state.turns.has('op2'), false)
+  assert.equal(state.dirty.has('turn:op2'), true)
+  assert.deepEqual(selectThinkingBots(state, 'r1'), ['b1'])
+})
+
+test('applyResource clears the dirty mark and merges posts by seq', () => {
+  let state = applySnapshot(initialClientState, snapshot(2), 'r1')
+  state = applyEvent(state, change(3, 'post', 'r1'))
+  state = applyEvent(state, change(4, 'bot', 'b2'))
+  state = applyEvent(state, change(5, 'room', 'r1'))
+  state = applyEvent(state, change(6, 'turn', 'op9'))
+  state = applyEvent(state, change(7, 'item', 'i3'))
+  state = applyResource(state, { kind: 'post', roomId: 'r1', posts: [post(2), post(3)] })
+  assert.deepEqual(state.posts.get('r1')?.map((entry) => entry.seq), [1, 2, 3], 'older cached posts are kept')
+  assert.equal(state.dirty.has('post:r1'), false)
+  state = applyResource(state, { kind: 'bot', bot: bot('b2') })
+  assert.deepEqual(state.bots.map((entry) => entry.id), ['b1', 'b2'])
+  state = applyResource(state, { kind: 'bot', bot: { ...bot('b1'), paused: true } })
+  assert.deepEqual(state.bots.map((entry) => entry.id), ['b1', 'b2'])
+  assert.equal(state.bots[0]?.paused, true)
+  state = applyResource(state, { kind: 'room', room: { id: 'r1', name: 'Room 1', memberIds: ['b1', 'b2'], replyMode: 'mentions' } })
+  assert.equal(state.room?.memberIds.length, 2)
+  assert.equal(state.rooms[0]?.memberCount, 2, 'the summary follows the record')
+  assert.equal(state.rooms[0]?.unread, 0)
+  state = applyResource(state, { kind: 'turn', turn: { operationId: 'op9', roomId: 'r1', botId: 'b1', trigger: { kind: 'wake', roomId: 'r1', eventId: 'ev1' }, state: 'done', attempts: 0, contextVersion: 0, runningMs: 5, handoffEvaluated: true, handedTo: [], depth: 0, createdAt: 1, updatedAt: 50 } })
+  assert.deepEqual(state.turns.get('op9'), { operationId: 'op9', roomId: 'r1', botId: 'b1', state: 'done', since: 50 })
+  state = applyResource(state, { kind: 'item', item: { id: 'i3', roomId: 'r1', number: 3, ownerId: 'b1', ownerName: 'B1', title: 'T', description: null, doneMeans: null, status: 'planned', links: [], version: 0, lastEventId: '', events: [], createdAt: 1, updatedAt: 1 } })
+  assert.deepEqual(state.items.get('r1')?.map((entry) => entry.id), ['i3'])
+  assert.deepEqual([...state.dirty], [])
+})
+
+test('mergePosts unions by seq, newest wins on the same seq, oldest first', () => {
+  const merged = mergePosts([post(2), post(1)], [post(3), post(2, 'r1', { text: 'edited' })])
+  assert.deepEqual(merged.map((entry) => entry.seq), [1, 2, 3])
+  assert.equal(merged[1]?.text, 'edited')
+  assert.deepEqual(mergePosts([], [post(1)]).length, 1)
+  assert.equal(mergePosts([post(1)], []).length, 1)
+})
+
+test('selectRoom keeps caches but drops the stale RoomDto; pending approvals come from the stream', () => {
+  let state = applySnapshot(initialClientState, snapshot(2), 'r1')
+  state = applyResource(state, { kind: 'post', roomId: 'r1', posts: [post(3, 'r1', { kind: 'card', card: { type: 'approval', state: 'pending', toolName: 'bash' } }), post(4, 'r1', { kind: 'card', card: { type: 'approval', state: 'allowed', toolName: 'bash' } })] })
+  assert.equal(selectPendingApprovals(state, 'r1').length, 1)
+  assert.equal(selectPendingApprovals(state, undefined).length, 0)
+  state = selectRoom(state, 'r2')
+  assert.equal(state.currentRoomId, 'r2')
+  assert.equal(state.room, undefined)
+  assert.equal(state.posts.get('r1')?.length, 4)
+})
+
+test('dirty keys round-trip', () => {
+  assert.deepEqual(parseDirtyKey(dirtyKey('post', 'r1')), { kind: 'post', id: 'r1' })
+  assert.equal(parseDirtyKey('nope:x'), undefined)
+  assert.equal(parseDirtyKey('bot:'), undefined)
+  assert.equal(parseDirtyKey('bot'), undefined)
+})

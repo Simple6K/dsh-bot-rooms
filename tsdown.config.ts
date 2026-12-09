@@ -13,11 +13,16 @@ import { defineConfig, type UserConfig } from 'tsdown'
 
 interface PackageManifest {
   name: string
+  version: string
   dsh?: { client?: { external?: string[] } }
 }
 
 const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as PackageManifest
 const id = manifest.name
+
+/** Global stylesheet installed through the module loader's `meta().stylesheets` (document-styles.ts:84-92). */
+const STYLESHEET_PATH = 'client/styles.css'
+const stylesheetCss = readFileSync(new URL(`./${STYLESHEET_PATH}`, import.meta.url), 'utf8')
 
 /** deepseek-harness/packages/client/web/src/platform.ts:13-20 — implicit for every dynamic bundle. */
 const PLATFORM_MODULES = [
@@ -47,6 +52,10 @@ const host: UserConfig = {
   clean: false,
   // `"type": "module"` makes tsdown default to `.mjs`; exports["."] must stay `./lib/index.js`.
   outExtensions: () => ({ js: '.js' }),
+  define: {
+    // Reported by GET /ping; the bundled entry cannot resolve ../../package.json from lib/.
+    'process.env.BOT_ROOMS_VERSION': JSON.stringify(manifest.version),
+  },
   deps: {
     // Shared-identity packages (cordis, zod) resolve from the running dsh installation at load time.
     neverBundle: (specifier: string): boolean => !specifier.startsWith('.') && !isAbsolute(specifier),
@@ -89,7 +98,9 @@ const client: UserConfig = {
     sourcemapExcludeSources: false,
     banner: () => `window.__ModuleLoader__.load({ id: ${JSON.stringify(id)}, factory: (require) => {`,
     intro: 'var module = { exports: {} }; var exports = module.exports;',
-    footer: 'return module.exports; } });',
+    // `meta` is the deferred stylesheet metadata the shell installs on materialization
+    // (ClientModuleMeta, deepseek-harness/packages/util/package-manifest/src/client-module.ts:4-12).
+    footer: `return module.exports; }, meta: () => ({ stylesheets: { ${JSON.stringify(STYLESHEET_PATH)}: { text: () => ${JSON.stringify(stylesheetCss)} } } }) });`,
   },
 }
 

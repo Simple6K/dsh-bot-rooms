@@ -1,0 +1,216 @@
+/**
+ * Pure state transitions (design 4.2 read path, C6). Nothing here does IO: the controller feeds
+ * `/state` snapshots, wire events and `/resource` pages in, React reads the result out.
+ */
+import { EVENT_BUS_RING } from '../../shared/protocol/constants.ts'
+import type { SseEventDto } from '../../shared/protocol/events.ts'
+import type {
+  ItemDto, PostDto, ResourcePage, RoomDto, RoomSummaryDto, StateDto, TurnBoardEntryDto, TurnDto,
+} from '../../shared/protocol/dto.ts'
+import { dirtyKey, initialClientState, type ClientState } from './state.ts'
+
+function upsert<T>(list: readonly T[], item: T, key: (entry: T) => string): readonly T[] {
+  const index = list.findIndex((entry) => key(entry) === key(item))
+  if (index < 0) return [...list, item]
+  if (list[index] === item) return list
+  return [...list.slice(0, index), item, ...list.slice(index + 1)]
+}
+
+/** Union by `seq`, oldest first: the tail page keeps posts the client already paged in. */
+export function mergePosts(existing: readonly PostDto[], incoming: readonly PostDto[]): readonly PostDto[] {
+  if (existing.length === 0) return [...incoming]
+  if (incoming.length === 0) return existing
+  const bySeq = new Map<number, PostDto>()
+  for (const post of existing) bySeq.set(post.seq, post)
+  for (const post of incoming) bySeq.set(post.seq, post)
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+}
+
+/** Marks a snapshot fetch in flight: wire events buffer until `applySnapshot` lands (C6). */
+export function beginSnapshot(state: ClientState): ClientState {
+  return { ...state, snapshotInFlight: true, pending: [] }
+}
+
+/** Applies `/state`: replaces the trees, then replays buffered events newer than `atSeq`. */
+export function applySnapshot(state: ClientState, snapshot: StateDto, roomId: string): ClientState {
+  const sameEpoch = state.epoch === undefined || state.epoch === snapshot.epoch
+  const pending = sameEpoch ? state.pending : []
+  const posts = new Map(state.posts)
+  posts.set(roomId, snapshot.posts)
+  const items = new Map(state.items)
+  items.set(roomId, snapshot.items)
+  const turns = new Map<string, TurnBoardEntryDto>([...state.turns].filter(([, entry]) => entry.roomId !== roomId))
+  for (const entry of snapshot.turns) turns.set(entry.operationId, entry)
+  let next: ClientState = {
+    ...state,
+    epoch: snapshot.epoch,
+    atSeq: snapshot.atSeq,
+    snapshotInFlight: false,
+    // A resync newer than this snapshot means events it never saw were lost: one more fetch follows.
+    needsResync: sameEpoch && (state.resyncSeq ?? 0) > snapshot.atSeq,
+    resyncSeq: sameEpoch ? state.resyncSeq : undefined,
+    rooms: snapshot.rooms,
+    bots: snapshot.bots,
+    currentRoomId: state.currentRoomId ?? roomId,
+    room: snapshot.room,
+    posts,
+    items,
+    turns,
+    pending: [],
+    error: undefined,
+  }
+  // Buffered change events bypass the watermark check (their seq already moved `lastSeq`).
+  let expected = snapshot.atSeq
+  for (const event of [...pending].sort((a, b) => a.seq - b.seq)) {
+    if (event.seq <= snapshot.atSeq || event.type !== 'change') continue
+    if (event.seq > expected + 1) next = { ...next, needsResync: true }
+    expected = event.seq
+    next = applyChange({ ...next, lastSeq: Math.max(next.lastSeq ?? 0, event.seq) }, event)
+  }
+  return next
+}
+
+/** No-room adoption of a resync: nothing is cached, so the cursor simply jumps to the resync seq. */
+export function adoptResyncSeq(state: ClientState, seq: number): ClientState {
+  return { ...state, atSeq: Math.max(state.atSeq ?? 0, seq), lastSeq: Math.max(state.lastSeq ?? 0, seq), needsResync: false, resyncSeq: undefined, snapshotInFlight: false, pending: [] }
+}
+
+export function applyEvent(state: ClientState, event: SseEventDto): ClientState {
+  if (state.epoch === undefined) state = { ...state, epoch: event.epoch }
+  else if (event.epoch !== state.epoch) {
+    // The host restarted (random epoch, seq restarts): drop the watermarks or every new event would look old.
+    return { ...state, epoch: event.epoch, lastSeq: undefined, atSeq: undefined, resyncSeq: undefined, pending: [], needsResync: true, error: 'host restarted; refreshing' }
+  }
+  if (event.type === 'resync') return { ...state, needsResync: true, resyncSeq: Math.max(state.resyncSeq ?? 0, event.seq) }
+  if (event.type === 'ping') return { ...state, lastPingAt: event.at }
+  const watermark = Math.max(state.lastSeq ?? -1, state.atSeq ?? -1)
+  // Already covered (duplicate, replay, or inside the snapshot) → drop.
+  if (event.seq <= watermark) return state
+  // A jump past the watermark means a frame never reached us; only a snapshot can repair it.
+  const gap = watermark >= 0 && event.seq > watermark + 1
+  const next: ClientState = { ...state, lastSeq: event.seq, needsResync: state.needsResync || gap }
+  if (state.atSeq === undefined || state.snapshotInFlight) {
+    if (state.pending.length >= EVENT_BUS_RING) return { ...next, needsResync: true }
+    return { ...next, pending: [...state.pending, event] }
+  }
+  return applyChange(next, event)
+}
+
+function applyChange(state: ClientState, event: Extract<SseEventDto, { type: 'change' }>): ClientState {
+  const dirty = new Set(state.dirty)
+  switch (event.kind) {
+    case 'post':
+      dirty.add(dirtyKey('post', event.roomId ?? ''))
+      return { ...state, dirty }
+    case 'item':
+      dirty.add(dirtyKey('item', event.id ?? ''))
+      return { ...state, dirty }
+    case 'dispatch':
+      // Progress / state lives on the worker card post; nothing else to refetch here.
+      return state
+    case 'bot':
+      dirty.add(dirtyKey('bot', event.id ?? ''))
+      return { ...state, dirty }
+    case 'room': {
+      if (event.id === state.currentRoomId) dirty.add(dirtyKey('room', event.id ?? ''))
+      if (event.summary === undefined) {
+        dirty.add(dirtyKey('room', event.id ?? ''))
+        return { ...state, dirty }
+      }
+      return { ...state, dirty, rooms: upsert(state.rooms, event.summary, (room) => room.id) }
+    }
+    case 'turn': {
+      if (event.turn === undefined) {
+        dirty.add(dirtyKey('turn', event.id ?? ''))
+        return { ...state, dirty }
+      }
+      const turns = new Map(state.turns)
+      turns.set(event.turn.operationId, event.turn)
+      return { ...state, dirty, turns }
+    }
+  }
+}
+
+function boardEntryOf(turn: TurnDto): TurnBoardEntryDto {
+  return {
+    operationId: turn.operationId,
+    roomId: turn.roomId,
+    botId: turn.botId,
+    state: turn.state,
+    ...(turn.trigger.kind === 'post' ? { postId: turn.trigger.postId } : {}),
+    since: turn.updatedAt,
+  }
+}
+
+function summaryOf(room: RoomDto, previous: RoomSummaryDto | undefined): RoomSummaryDto {
+  return {
+    id: room.id,
+    name: room.name,
+    memberCount: room.memberIds.length,
+    replyMode: room.replyMode,
+    ...(room.designatedBotId === undefined ? {} : { designatedBotId: room.designatedBotId }),
+    ...(room.defaultWorkingDir === undefined ? {} : { defaultWorkingDir: room.defaultWorkingDir }),
+    unread: previous?.unread ?? 0,
+    postCount: previous?.postCount ?? 0,
+    lastSeq: previous?.lastSeq ?? 0,
+    ...(previous?.lastAt === undefined ? {} : { lastAt: previous.lastAt }),
+  }
+}
+
+/** Applies one `/resource` page and clears its dirty mark. */
+export function applyResource(state: ClientState, page: ResourcePage): ClientState {
+  const dirty = new Set(state.dirty)
+  switch (page.kind) {
+    case 'post': {
+      dirty.delete(dirtyKey('post', page.roomId))
+      const posts = new Map(state.posts)
+      posts.set(page.roomId, mergePosts(state.posts.get(page.roomId) ?? [], page.posts))
+      return { ...state, dirty, posts }
+    }
+    case 'item': {
+      dirty.delete(dirtyKey('item', page.item.id))
+      const items = new Map(state.items)
+      items.set(page.item.roomId, upsert(state.items.get(page.item.roomId) ?? [], page.item, (item: ItemDto) => item.id))
+      return { ...state, dirty, items }
+    }
+    case 'turn': {
+      dirty.delete(dirtyKey('turn', page.turn.operationId))
+      const turns = new Map(state.turns)
+      turns.set(page.turn.operationId, boardEntryOf(page.turn))
+      return { ...state, dirty, turns }
+    }
+    case 'bot': {
+      dirty.delete(dirtyKey('bot', page.bot.id))
+      return { ...state, dirty, bots: upsert(state.bots, page.bot, (bot) => bot.id) }
+    }
+    case 'room': {
+      dirty.delete(dirtyKey('room', page.room.id))
+      const rooms = upsert(state.rooms, summaryOf(page.room, state.rooms.find((room) => room.id === page.room.id)), (room) => room.id)
+      return { ...state, dirty, rooms, room: state.currentRoomId === page.room.id ? page.room : state.room }
+    }
+    case 'dispatch':
+      return state
+  }
+}
+
+/** Switches the current room; its `RoomDto` arrives with the next snapshot, cached posts stay. */
+export function selectRoom(state: ClientState, roomId: string): ClientState {
+  return { ...state, currentRoomId: roomId, room: undefined }
+}
+
+export function setConnection(state: ClientState, patch: Partial<Pick<ClientState, 'connection' | 'reconnectAttempt' | 'error'>>): ClientState {
+  return { ...state, ...patch }
+}
+
+/** Approval cards still waiting for a human in `roomId` (design 4.3 "审批卡"); the cards live on posts. */
+export function selectPendingApprovals(state: ClientState, roomId: string | undefined): readonly PostDto[] {
+  if (roomId === undefined) return []
+  return (state.posts.get(roomId) ?? []).filter((post) => post.card?.type === 'approval' && post.card.state === 'pending')
+}
+
+export function selectThinkingBots(state: ClientState, roomId: string | undefined): readonly string[] {
+  if (roomId === undefined) return []
+  return [...state.turns.values()].filter((entry) => entry.roomId === roomId && (entry.state === 'reserved' || entry.state === 'delivered')).map((entry) => entry.botId)
+}
+
+export { initialClientState }
