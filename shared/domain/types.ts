@@ -80,7 +80,16 @@ export interface Step {
   readonly state?: 'running' | 'done' | 'failed' | undefined
 }
 
-/** Room message as the catch-up and turn-body functions see it (posts plus their completed turns). */
+/** A turn attached to a room message: the ones a human post triggered, or a bot post's own. */
+export interface RoomTurn {
+  readonly operationId: string
+  readonly botId: string
+  readonly botName: string
+  /** A failed turn: it never marks the bot as "seen to here" (Orca `!turn.error`). */
+  readonly error: boolean
+}
+
+/** Room message as the catch-up and turn-body functions see it (posts plus their turns). */
 export interface RoomMessage {
   readonly id: string
   readonly roomId: string
@@ -88,10 +97,12 @@ export interface RoomMessage {
   readonly author: Author
   readonly text: string
   readonly createdAt: number
-  /** Turn operationIds this message owns (for a human post: the turns it triggered; for a bot post: its own). */
-  readonly turnOpIds: readonly string[]
-  /** Only for bot posts: a turn that failed (its text must not enter catch-up). */
-  readonly error?: boolean | undefined
+  readonly turns: readonly RoomTurn[]
+  /** File names of attached images; the body lists them, the catch-up carries them as data. */
+  readonly images?: readonly string[] | undefined
+  /** Hand-off line only: who asked whom; such a line never starts a new chain. */
+  readonly mentioned?: boolean | undefined
+  readonly requester?: { readonly id: string; readonly name: string } | undefined
 }
 
 export type PostKind = 'message' | 'system' | 'card'
@@ -134,12 +145,19 @@ export interface Turn {
   readonly depth: number
 }
 
-export type CatchUpLine = { readonly author: string; readonly text: string }
+export type CatchUpLine = {
+  readonly author: Author
+  readonly text: string
+  readonly images?: readonly string[] | undefined
+}
 
 export type Audience =
   | { readonly kind: 'ok'; readonly botIds: readonly string[]; readonly addressed: boolean; readonly pausedRemoved: readonly string[] }
-  /** `unavailable`: a leading `@` matched nothing; `ambiguous`: it matched several (decision 8). */
-  | { readonly kind: 'invalid'; readonly reason: 'unavailable' | 'ambiguous'; readonly at: number }
+  /**
+   * `unavailable`: a leading `@` matched nothing; `ambiguous`: a `@` matched several members;
+   * `notMember`: reply mode `bot` names a bot that is no longer in the room (I10 data inconsistency).
+   */
+  | { readonly kind: 'invalid'; readonly reason: 'unavailable' | 'ambiguous' | 'notMember'; readonly at: number }
 
 export interface Mention {
   readonly start: number
@@ -183,6 +201,8 @@ export interface TurnBodyInput {
   readonly handoff?: { readonly requesterName: string } | undefined
   /** Present for wake turns: the item summary replaces the post instruction. */
   readonly wake?: { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string } | undefined
+  /** Present for `handoff_result` turns: the target declined; the catch-up is empty for these (3.4). */
+  readonly handoffRejected?: { readonly fromName: string; readonly reason: string | undefined } | undefined
 }
 
 export type ItemEventKind = 'made' | 'edited' | 'status' | 'commented' | 'linked' | 'reassigned' | 'wait_ended'
@@ -247,6 +267,8 @@ export interface BotItem {
   readonly links: readonly ItemLink[]
   readonly ask: { readonly state: 'opening' | 'open' | 'failed' } | undefined
   readonly version: number
+  /** Who closed it (absent while open); a bot may not reopen what its human canceled (Orca requireOwnerWrite). */
+  readonly closedBy?: ItemActor | undefined
 }
 
 export type ItemTransitionErrorCode = 'ItemClosed' | 'NotOwner' | 'InvalidTransition'
@@ -259,6 +281,11 @@ export interface OpenWork {
 }
 
 export type CloseGuardResult = { readonly ok: true } | { readonly ok: false; readonly code: 'ItemHasOpenWork'; readonly blockers: readonly string[] }
+
+export type AskValidation = { readonly ok: true } | { readonly ok: false; readonly code: 'InvalidAsk'; readonly message: string }
+
+/** Outcome of a failed wake enqueue: stay owed with the next backoff, or give up (F26 / F32). */
+export type MailAttempt = ItemMail | { readonly state: 'failed'; readonly attempts: number; readonly nextAt: undefined }
 
 export interface WorkerDoneInput {
   readonly dispatchId: string
