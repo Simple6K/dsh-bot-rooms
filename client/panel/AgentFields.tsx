@@ -1,12 +1,14 @@
 /**
- * The backend selector of a bot (decision 4 「bot 只绑 agent」 — never a model): the built-in dsh
- * agent loop, or an external CLI agent over ACP (`cli-acp`: a start command plus one argument per
- * line). Controlled: the create form and the editor own the draft (`agentDraft.ts`), this only
- * edits it. Before this the `cli-acp` kind was reachable through a bare `POST /cmd` only.
+ * The backend selector of a bot (decision 4 「bot 只绑 agent」 — never a model): one option per agent
+ * kind (`AGENT_KIND_LIST`), in a fixed order — the built-in dsh agent loop, Claude Code, CCB Dev,
+ * an ACP CLI. An external kind shows a start command (pre-filled with that kind's default by
+ * `agentDraftOfKind`) plus one argument per line. Controlled: the create form and the editor own the
+ * draft (`agentDraft.ts`), this only edits it.
  */
 import type { ReactNode } from 'react'
 import type { BotRoomsTranslate } from '../locale.ts'
-import { agentRefOf, BUILTIN_AGENT, type AgentDraft } from './agentDraft.ts'
+import { CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
+import { agentDraftOfKind, agentRefOf, AGENT_KIND_LIST, isAgentKind, isExternalAgentKind, type AgentDraft } from './agentDraft.ts'
 
 export function AgentFields(props: { readonly draft: AgentDraft; readonly onChange: (next: AgentDraft) => void; readonly t: BotRoomsTranslate }): ReactNode {
   const { draft } = props
@@ -17,12 +19,16 @@ export function AgentFields(props: { readonly draft: AgentDraft; readonly onChan
         className="br-input br-input--sm"
         value={draft.kind}
         data-bot-rooms-agent-kind=""
-        onChange={(event) => { props.onChange(event.target.value === 'cli-acp' ? { kind: 'cli-acp', command: draft.command, argsText: draft.argsText } : BUILTIN_AGENT) }}
+        onChange={(event) => {
+          // Only a listed kind is accepted; anything else leaves the draft as it is.
+          if (isAgentKind(event.target.value)) props.onChange(agentDraftOfKind(event.target.value, draft))
+        }}
       >
-        <option value="dsh-agent">{props.t('editor.backend.dsh-agent')}</option>
-        <option value="cli-acp">{props.t('editor.backend.cli-acp')}</option>
+        {AGENT_KIND_LIST.map((kind) => <option key={kind} value={kind} data-bot-rooms-agent-option={kind}>{props.t(`editor.backend.${kind}`)}</option>)}
       </select>
-      {draft.kind === 'cli-acp' ? (
+      {/* One description per kind, shown for the selection: the two Claude Code kinds read apart here. */}
+      <div className="br-dim" data-bot-rooms-agent-hint={draft.kind}>{props.t(`editor.backendHint.${draft.kind}`)}</div>
+      {isExternalAgentKind(draft.kind) ? (
         <>
           <input
             className="br-input br-input--sm"
@@ -38,6 +44,10 @@ export function AgentFields(props: { readonly draft: AgentDraft; readonly onChan
             placeholder={props.t('editor.args')}
             onChange={(event) => { props.onChange({ ...draft, argsText: event.target.value }) }}
           />
+          {/* S6: the host refuses these at save time; saying so here spares a person the error. */}
+          {draft.kind === 'claude-code' || draft.kind === 'ccb-dev' ? (
+            <div className="br-dim br-agent__args-hint" data-bot-rooms-agent-args-hint={draft.kind}>{props.t('editor.argsRefused', { flags: CLAUDE_STREAM_JSON_REFUSED_FLAGS.join(', ') })}</div>
+          ) : null}
           {agentRefOf(draft) === undefined ? <div className="br-hint br-hint--warn" data-bot-rooms-agent-reason="command">{props.t('editor.needCommand')}</div> : null}
         </>
       ) : null}

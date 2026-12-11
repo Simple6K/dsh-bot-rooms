@@ -15,7 +15,7 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { WebRoute, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { BotRoomsError, httpStatusOf } from '../../shared/protocol/errors.ts'
-import { CLI_TOKEN_FILE, CLI_TOKEN_HEADER, parseCliRequest } from '../../shared/protocol/cli.ts'
+import { CLI_TOKEN_FILE, CLI_TOKEN_HEADER, parseCliRequest, type CliPromptReply } from '../../shared/protocol/cli.ts'
 import { CLI_PREFIX, LOG_PREFIX } from '../../shared/protocol/constants.ts'
 import { CLI_VERBS, type CliVerb } from '../../shared/protocol/routes.ts'
 import type { BotRoomsApp } from '../app/index.ts'
@@ -114,6 +114,12 @@ export type CliDispatcher = (verb: CliVerb, body: unknown, identity?: CliIdentit
 export interface CliDispatcherDeps {
   /** undefined when the storage domain did not open → every verb answers `storageUnavailable` (F16). */
   readonly app: BotRoomsApp | undefined
+  /**
+   * S2: the `prompt` verb's route into the stream-json backend of `botId` (the token's identity):
+   * the pending turn raises the request on its sink and the Promise settles with the room's decision.
+   * Absent → the verb answers `BackendUnavailable` (no external CLI backend is running).
+   */
+  readonly prompt?: ((botId: string, request: { readonly toolName: string; readonly input: Readonly<Record<string, unknown>>; readonly toolUseId: string | undefined }) => Promise<CliPromptReply>) | undefined
   readonly now?: (() => number) | undefined
 }
 
@@ -178,6 +184,12 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
       case 'handoff-reply':
         await facade.handoff.reply(asBot(request.botId), request.handoffId, request.accept, request.reason)
         return { handoffId: request.handoffId }
+      case 'prompt': {
+        // S2: only a subprocess token (bound to a bot) may ask — the global token is the local user and has no turn to answer for.
+        if (identity === undefined) throw new BotRoomsError('unauthorized', 'the prompt verb needs a subprocess token')
+        if (deps.prompt === undefined) throw new BotRoomsError('BackendUnavailable', 'no claude-code / ccb-dev backend is running')
+        return await deps.prompt(identity.botId, { toolName: request.tool_name, input: request.input, toolUseId: request.tool_use_id })
+      }
     }
   }
 }

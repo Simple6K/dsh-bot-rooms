@@ -1,0 +1,284 @@
+{
+ "subsystem": "E2 · ccb-dev 与 ws 的真实能力 + 本仓库改动点（dsh-bot-rooms backends / agent 选择器）",
+ "summary": "ccb-dev 实测可用：包装脚本最终 `exec bun ~/Desktop/claude-code/scripts/dev.ts \"$@\"`（Claude Code 2.7.1 源码模式，CLAUDE_CONFIG_DIR=~/.ccb-dev）。`-p --output-format stream-json --verbose` 一行一 JSON：system/init → assistant（每个 content 块一行）→ result（subtype success，之后进程自行 exit 0）。`--resume <session_id>` 续聊成功（同 session_id、能复述上一轮），`--append-system-prompt` 生效（人设被复述）。模型调用共 4 次（run1 / run2 / V2 / V4），已到上限。`--permission-prompt-tool` 存在但被 hideHelp（仅 print 模式，须是 MCP tool；字面值 `stdio` 走 control_request can_use_tool，未实测）；`--bare` 存在，会跳过 hook / 插件 / 自动发现 MCP / keychain，并强制 auth 走 ANTHROPIC_API_KEY，与本轮「不干扰 agent」相悖，不应使用。ws.js 只是环境 shim（无 ACP 实现），真实二进制 `~/.local/share/workspace-code-prd/bin/ws` 含 session/new|load|resume|request_permission|set_mode 方法串；`ws acp --help` 只有 --cwd/--port/--hostname/--pure 等，没有 ACP 会话交互选项。本仓库：BACKEND_KINDS=['dsh-agent','cli-acp'] 是唯一枚举源，但 AgentRef 在 5 处 zod / TS 里手写了 `'cli-acp'` 字面量判别联合，backends/index.ts 的 backendFor 用「非 dsh-agent 即 cli-acp」的二分逻辑，client 的选择器只有两个 option——新增 claude-code / ccb-dev 两个独立 kind 要逐处改，且 stream-json 两种 kind 需共用一个按 kind 参数化的后端。",
+ "facts": [
+  {
+   "kind": "repo",
+   "fact": "shared/protocol/enums.ts:63 `BACKEND_KINDS = ['dsh-agent','cli-acp'] as const` + `BackendKind` 类型；它只被 host/storage/records.ts:10 引入、:324 用于 `BackendRecordSchema.kind: z.enum(BACKEND_KINDS)`——这是 backends 表（会话记录）的 kind 枚举",
+   "evidence": "shared/protocol/enums.ts:63-64；host/storage/records.ts:10,324"
+  },
+  {
+   "kind": "repo",
+   "fact": "AgentRef 的 5 处独立手写判别联合（都写死 `'cli-acp'` 字面量，改一处不改其余即协议不一致）：shared/protocol/dto.ts:24-27（AgentRefDtoSchema，command min(1) + args default([])）；shared/domain/types.ts:36（AgentRef TS 类型）；host/storage/records.ts:25-28（AgentRefRecordSchema，args 无 default）；host/bots/index.ts:112-114（create 时归一化，非 cli-acp 一律 dsh-agent）、:140（update patch.agent 同样的二分）；host/api/dto.ts:16（botToDto 的 agent 映射，非 cli-acp 一律 {kind:'dsh-agent'}）",
+   "evidence": "shared/protocol/dto.ts:24-27；shared/domain/types.ts:36；host/storage/records.ts:25-28；host/bots/index.ts:112-114,140；host/api/dto.ts:16"
+  },
+  {
+   "kind": "repo",
+   "fact": "shared/protocol/commands.ts:25 `agent: AgentRefDtoSchema.default({ kind: 'dsh-agent' })`（创建 bot 命令的默认 agent）",
+   "evidence": "shared/protocol/commands.ts:25"
+  },
+  {
+   "kind": "repo",
+   "fact": "host/backends/index.ts:57 `createBackends(options)`；:86-94 `backendFor(bot)`：`kind==='dsh-agent'` → 惰性建 dshAgent；否则 `cliEnabled ? cliAcpBackend() : undefined`（并 log `backend.disabled`）——即「非 dsh-agent 即 cli-acp」的二分，新 kind 若不改这里会被静默当成 cli-acp 去 spawn；:66-85 `cliAcpBackend()` 惰性构造 createCliAcpBackend（spawn/env/cliPath/limits/readSoul/readMemory/knownSession/onSession/isAllowed/hasPending/fallbackCwd/issueToken/revokeToken/log）；:98-102 openWorker 先 backendFor 再 `backend.openWorker`，无后端 → BackendOpenError('config', \"agent kind '…' has no backend\")；:108-114 dispose 逐个拆卸并聚合错误；:105-107 attach({hasPending})",
+   "evidence": "host/backends/index.ts:57-116（关键 :86-94）"
+  },
+  {
+   "kind": "repo",
+   "fact": "host/turns/index.ts:291 `backend === undefined` → BotRoomsError('BackendUnavailable', \"no backend for agent kind '…'\")；:299 log `backend.open {botId, kind: bot.agent.kind}`；host/dispatch/index.ts:182 无后端时 \"agent kind '…' cannot run workers\"",
+   "evidence": "host/turns/index.ts:291,299；host/dispatch/index.ts:182"
+  },
+  {
+   "kind": "repo",
+   "fact": "host/index.ts：:92 `cliEnabled = config.cliAcp?.enabled !== false`；:110 `ctx.get('subprocess')` 可选读取；:116-122 `cliEnv()` 返回 `{DSH_BOT_ROOMS_CLI_URL?, DSH_BOT_ROOMS_CLI: CLI_SCRIPT_PATH}`（不含全局 token）；:123 `cliIdentities = createCliIdentityRegistry()`；:125-170 createBackends：顶层 knownSession/onSession（:130-134，写 kind:'dsh-agent'）、`cliAcp.knownSession`（:159-162，仅 `record?.kind==='cli-acp'` 才返回 sessionId）、`cliAcp.onSession`（:163-166，`storage.backends.replace(botId,{botId,kind:'cli-acp',sessionId,workers:[]})`）、`spawn`（:156，spec => subprocess.spawn(spec)）、`issueToken`/`revokeToken`（:167-168）；:178 `backendAvailable: bot => backends.backendFor(bot) !== undefined` 进 DTO；:203 routes.registered 记 `cliAcp: cliEnabled && subprocess !== undefined`；:38,42 Config `cliAcp: z.object({enabled: z.boolean().default(true)})`",
+   "evidence": "host/index.ts:38,42,92,110,116-123,125-170,178,203"
+  },
+  {
+   "kind": "repo",
+   "fact": "backends 表的会话保存：`knownSession(botId)` 读 `app.storage.backends.get(botId)?.sessionId`（只在记录 kind 匹配时），`onSession(botId, sessionId)` 以 `storage.backends.replace(...)` 整行覆盖写 `{botId, kind, sessionId, workers: []}`，失败只 logger.error('backend.sessionRecordFailed')。记录形状 BackendRecordSchema：botId、kind(enum BACKEND_KINDS)、sessionId?、pid?（注释：cli-acp 子进程 pid）、workers[{dispatchId, sessionId?, pid?}]",
+   "evidence": "host/index.ts:130-134,159-166；host/storage/records.ts:322-331"
+  },
+  {
+   "kind": "repo",
+   "fact": "cli-acp 如何把本地 token 交给子进程：不是文件，是 spec.env。`host/backends/cli-acp/index.ts:307` baseEnv()（options.env 为函数时每次 spawn 读取）；:313-324 `spawnEnv(botId, dispatchId)` = `{...baseEnv(), DSH_BOT_ROOMS_BOT_ID, [DSH_BOT_ROOMS_DISPATCH_ID]?, [DSH_BOT_ROOMS_TOKEN]: issueToken({botId,dispatchId})}`——token 由 host/index.ts:167 `cliIdentities.issue(identity)` 按 spawn 铸造、仅内存、teardown 时 revokeToken(:325-327)；:516 `options.spawn({ argv:[command,...args], cwd, stdio:{stdin:'pipe',stdout:'pipe',stderr:'inherit'}, graceMs, env: spawned.env })`；:506-508 非 cli-acp bot / 空 command → BackendOpenError('config')；:509 无 spawn → BackendOpenError('no-factory')。env 名定义在 shared/protocol/cli.ts:16-22（CLI_ENV = token/url/script/botId/dispatchId）；全局 token 文件名 `CLI_TOKEN_FILE='dsh-bot-rooms/cli.json'`（cli.ts:14），路径 `host/cli/index.ts:37-39 tokenFilePath()` = resolveDshHome(env)/cli.json，:42-45 写入 0600；子进程拿不到它的路径",
+   "evidence": "host/backends/cli-acp/index.ts:307-327,504-520；host/index.ts:116-123,167-168；shared/protocol/cli.ts:12-22；host/cli/index.ts:33-45"
+  },
+  {
+   "kind": "repo",
+   "fact": "人设 / CLI 用法的拼入点（stream-json 后端可复用）：cli-acp/index.ts:274-282 `cliSection(botId, cliPath)` 生成六动词用法文字；:284-290 `workerPrompt({botName, task, cliPath, dispatchId})`；:329-336 `cliFor(botId)` 按 bot 缓存 section；CLI 脚本绝对路径 host/index.ts:46 `CLI_SCRIPT_PATH = fileURLToPath(new URL('../bin/bot-rooms.mjs', import.meta.url))`，传给后端的是 `cliAcp.cliPath`（host/index.ts:158）",
+   "evidence": "host/backends/cli-acp/index.ts:274-290,329-336；host/index.ts:46,158"
+  },
+  {
+   "kind": "repo",
+   "fact": "client/panel/AgentFields.tsx：:14 `data-bot-rooms-agent={draft.kind}`；:16-24 `<select data-bot-rooms-agent-kind value={draft.kind}>`，onChange 用 `event.target.value === 'cli-acp'` 二分（其余一律 BUILTIN_AGENT）；:22-23 两个硬编码 option（dsh-agent / cli-acp）文案键 `editor.backend.dsh-agent` / `editor.backend.cli-acp`；:25-43 仅 cli-acp 时渲染 command 输入（`data-bot-rooms-agent-command`）+ args textarea（每行一个）+ 缺 command 时的 `editor.needCommand` 警告（`data-bot-rooms-agent-reason=\"command\"`）",
+   "evidence": "client/panel/AgentFields.tsx:11-46"
+  },
+  {
+   "kind": "repo",
+   "fact": "client/panel/agentDraft.ts：:8-12 `AgentDraft {kind: AgentRefDto['kind']; command; argsText}`；:14 `BUILTIN_AGENT = {kind:'dsh-agent', command:'', argsText:''}`；:16-18 `agentDraftOf(agent)`（非 cli-acp 一律 BUILTIN_AGENT）；:21-26 `agentRefOf(draft)`（dsh-agent → {kind}；command 为空 → undefined，否则 {kind:'cli-acp', command, args: 按 \\\\n 切分去空白}）；:28-32 `sameAgent(left,right)`（kind 不同 false；任一 dsh-agent true；否则比 command 与 args.join）",
+   "evidence": "client/panel/agentDraft.ts:8-32"
+  },
+  {
+   "kind": "repo",
+   "fact": "选择器的使用方：client/panel/CreateForms.tsx:11-12 引入，:40 `agentRefOf(agent)`，:59 `<AgentFields draft onChange t/>`；client/editor/BotEditor.tsx:12-13 引入，:24 初始 `agentDraftOf({kind:'dsh-agent'})`，:37 载入 `agentDraftOf(bot.agent)`，:48-49 `agentRefOf` + `sameAgent` 判 dirty",
+   "evidence": "client/panel/CreateForms.tsx:11-12,40,59；client/editor/BotEditor.tsx:12-13,24,37,48-49"
+  },
+  {
+   "kind": "repo",
+   "fact": "client/locale.ts 的 agent 文案键（zh :138-144 / en :288-294）：`editor.backend`（后端（只绑 agent，不选模型））、`editor.backend.dsh-agent`（内置 agent（dsh-agent））、`editor.backend.cli-acp`（外部 CLI agent（ACP））、`editor.backendUnavailable`（这个 Bot 的后端不可用：cli-acp 已关闭，或本机没有子进程服务——文案写死了 cli-acp）、`editor.command`（启动命令（绝对路径或 PATH 里的命令））、`editor.args`（启动参数（每行一个））、`editor.needCommand`（外部 agent 需要一个启动命令）；键联合类型在 :26",
+   "evidence": "client/locale.ts:26,138-144,288-294"
+  },
+  {
+   "kind": "repo",
+   "fact": "真实子进程测试的现成夹具：tests/cli-acp/helpers/node-spawn.ts:7-28 `createNodeSpawn()` 把 `node:child_process.spawn` 包成适配器要的结构化 `SubprocessHandleLike`（stdio ['pipe','pipe','inherit']，env = {...process.env, ...spec.env}），记录每个 spec 与 terminate 次数——真实 ccb-dev / ws acp 测试可直接复用（`{ spawn: createNodeSpawn(), env: ... }`）；现有测试目录 tests/cli-acp/（cli-acp.test.ts、jsonrpc.test.ts、approval-loop.test.ts、cli-routes.test.ts、fake-acp-server.mjs）、tests/backends/、tests/client-infra/agent-draft.test.ts（锁了 agentDraft 的往返映射）；`pnpm test` = `node --test tests/`",
+   "evidence": "tests/cli-acp/helpers/node-spawn.ts:1-28；package.json:45-50；tests/client-infra/agent-draft.test.ts:14-25"
+  },
+  {
+   "kind": "repo",
+   "fact": "规格 / 文档里的相关断言：docs/arch/001-architecture.md:73「ACP 无 system prompt 入口，拼入正文」、:236/:275 AgentRef {kind: dsh-agent | cli-acp}、:497 两后端关注点对照表、:862 ADR-4 两适配器、:911 ADR-13；README.md:5-6 与 REPORT.md:42-43,115 记录「真实 Claude Code / Codex 未装、外部 CLI agent 真实对话未验」——本机现在有 ccb-dev（Claude Code 系）与 ws acp，这两个未验证项可以补",
+   "evidence": "docs/arch/001-architecture.md:73,236,275,497,862,911；REPORT.md:42-43,115"
+  },
+  {
+   "kind": "repo",
+   "fact": "其他引用 cli-acp 的日志 / 错误前缀：host/backends/cli-acp/jsonrpc.ts:202,286,323 `bot-rooms.cli-acp: …` console.error（监听器失败不吞）；host/backends/cli-acp/index.ts:597 log `backend.open {kind:'cli-acp', session}`；:756 拆卸失败 AggregateError('cli-acp teardown failed')；host/app/index.ts:28 BackendRegistry.attach 钩子注释（cli-acp 空闲拆卸前查 hasPending）",
+   "evidence": "host/backends/cli-acp/jsonrpc.ts:202,286,323；host/backends/cli-acp/index.ts:597,756；host/app/index.ts:28"
+  },
+  {
+   "kind": "external",
+   "fact": "ccb-dev 包装脚本（/Users/<user>/.local/bin/ccb-dev，zsh）：`export PATH=\"$HOME/.bun/bin:$PATH\"`；`export USER_CWD=\"${CCB_DEV_CWD:-$PWD}\"`（显式覆盖，防嵌套会话泄漏）；`export CLAUDE_CONFIG_DIR=\"$HOME/.ccb-dev\"` 并 mkdir -p；bun 无法启动时做 inode 自愈（mv/cp）否则 exit 137；最终 `exec bun \"$HOME/Desktop/claude-code/scripts/dev.ts\" \"$@\"`——即 Claude Code 源码 dev 模式（scripts/dev.ts → src/entrypoints/cli.tsx，NODE_ENV=production 注入），会话工作目录 = 子进程 cwd",
+   "evidence": "/Users/<user>/.local/bin/ccb-dev:1-31；/Users/<user>/Desktop/claude-code/scripts/dev.ts:1-40"
+  },
+  {
+   "kind": "external",
+   "fact": "ccb-dev --help（claude_code_version 2.7.1，Usage: claude [options] [command] [prompt]）本轮相关 flag 全部存在：-p/--print；--input-format text|stream-json（仅 print）；--output-format text|json|stream-json（仅 print）；--verbose；-r/--resume [id]；--session-id <uuid>；--fork-session（配 --resume/--continue 生成新 session id）；-c/--continue；--append-system-prompt <prompt>；--system-prompt <prompt>；--permission-mode acceptEdits|bypassPermissions|default|dontAsk|plan|auto；--dangerously-skip-permissions；--allow-dangerously-skip-permissions；--no-session-persistence（仅 print）；--max-budget-usd <amount>（仅 print）；--model <model>；--fallback-model；--effort；--bare；--include-partial-messages；--replay-user-messages；--include-hook-events；--add-dir；--mcp-config；--settings；--setting-sources；--plugin-dir；--agents；--agent；--tools；--allowedTools；--disallowedTools；--json-schema；--name；--worktree。**--help 里没有 --permission-prompt-tool**（被 hideHelp，见下）",
+   "evidence": "`ccb-dev --help`（exit 0，76 行）；/Users/<user>/Desktop/claude-code/src/main.tsx:1179-1182（--bare）、:1201-1205（--output-format）"
+  },
+  {
+   "kind": "external",
+   "fact": "--permission-prompt-tool 支持但隐藏：`new Option('--permission-prompt-tool <tool>', 'MCP tool to use for permission prompts (only works with --print)').argParser(String).hideHelp()`；实测 `ccb-dev -p x --permission-prompt-tool mcp__nope__tool` 不报 unknown option（exit 0，正常回答）。print.ts:816-818 `effectivePermissionPromptToolName = options.sdkUrl ? 'stdio' : options.permissionPromptToolName`；:840-845 该名字的 tool 会从可用工具表里移除；:4495-4497 名字 === 'stdio' → `structuredIO.createCanUseTool(onPermissionPrompt)`（经 stdout 的 control_request can_use_tool / stdin 的 control_response，cli/structuredIO.ts:179,271,282）；:4527-4535 首次需要权限时才查找 MCP tool，找不到 → stderr `Error: MCP tool … (passed via --permission-prompt-tool) not found. Available MCP tools: …` 并 gracefulShutdownSync(1)；非 MCP tool → `… must be an MCP tool`；未指定时 → `hasPermissionsToUseTool`（:4498-4515，即 agent 原有策略）",
+   "evidence": "/Users/<user>/Desktop/claude-code/src/main.tsx:1294-1298；src/cli/print.ts:816-818,840-845,4495-4535；src/cli/structuredIO.ts:179,271,282；实测 V4"
+  },
+  {
+   "kind": "external",
+   "fact": "--bare 的影响（源码）：help 文本「skip hooks, LSP, plugin sync, attribution, auto-memory, background prefetches, keychain reads, and CLAUDE.md auto-discovery. Sets CLAUDE_CODE_SIMPLE=1. Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper via --settings (OAuth and keychain are never read)」；main.tsx:1440-1442 仅设 `process.env.CLAUDE_CODE_SIMPLE='1'`；:2273-2280 bare / strictMcpConfig 时跳过自动发现的 MCP（.mcp.json、用户设置、插件），只剩显式 --mcp-config；:3099 跳过插件版本同步。结论：--bare 会关掉用户已有的 hooks / 插件 / 自动 MCP，并可能改变登录态读取（本机 apiKeySource='none'、走 3P 提供方），与产品决定「不干扰 agent」冲突，不应使用；且未实测 --bare 下 ccb-dev 能否正常登录",
+   "evidence": "/Users/<user>/Desktop/claude-code/src/main.tsx:1179-1182,1437-1442,2273-2280,3099"
+  },
+  {
+   "kind": "external",
+   "fact": "实测运行开销：校验类错误（非法 uuid / 未知 flag / 无输入）约 1.6-1.8 s 退出；两次真实模型调用 wall 12.6 s / 15.5 s（result.duration_ms 7613 / 13632，total_cost_usd 0.123 / 0.116）。会话落盘：`~/.ccb-dev/projects/<cwd 路径转 slug>/<session_id>.jsonl`（例：-private-tmp-e2-ccb-probe/694d7360-….jsonl），slug 取自 cwd 的 realpath（/tmp → /private/tmp）",
+   "evidence": "/usr/bin/time -p 实测；ls ~/.ccb-dev/projects/（仅文件名）；find 按 session_id 文件名"
+  },
+  {
+   "kind": "external",
+   "fact": "ws（/Users/<user>/.local/bin/ws → sh 包装 → node-ws 执行 ws.js）：ws.js 只有 9 KB，是「[MIDEA] ws shim」环境选择器（ENV_PRIORITY prd/red/uat/sit → execFileSync(<env>/bin/ws, forwardArgs, stdio inherit)，设 MIDEA_WORKSPACE_ENV；解析 --env=；多环境时在 stderr 画 TUI 选择器），**不含任何 ACP 实现**（grep -c -i acp = 0）。真实二进制 /Users/<user>/.local/share/workspace-code-prd/bin/ws（Mach-O arm64，141.8 MB，bun 打包），`ws --version` = 0.0.0--202611270913；同目录有 opencode.db（SQLite）、cache/、servers/、state/",
+   "evidence": "/Users/<user>/.local/bin/ws:1-11；/Users/<user>/.local/bin/ws.js:1-8,37-65；ls -la ~/.local/share/workspace-code-prd/"
+  },
+  {
+   "kind": "external",
+   "fact": "ws 二进制内的 ACP 协议线索（strings 计数）：'session/new' 1、'session/load' 1、'session/resume' 1、'session/request_permission' 1、'session/set_mode' 1、'loadSession' 3、'sessionCapabilities' 2、'agentCapabilities' 2、'promptCapabilities' 2、'protocolVersion' 10——与 dsh-bot-rooms cli-acp 握手（initialize → load/resume|new）和 request_permission → 审批卡的路径对得上；未验证 ws 实际在 initialize 应答里宣告哪些 capability（未运行会话）",
+   "evidence": "strings -n 6 <ws 二进制> | grep -c -F <method>"
+  },
+  {
+   "kind": "external",
+   "fact": "`ws acp --help`（exit 0）：「start ACP (Agent Client Protocol) server」；选项仅 -h/--help、-v/--version、--print-logs（日志打到 stderr）、--log-level DEBUG|INFO|WARN|ERROR、--pure（不加载外部插件）、--port（默认 0）、--hostname（默认 127.0.0.1）、--mdns（默认 false）、--mdns-domain（默认 opencode.local）、--cors（array 默认 []）、--cwd（默认 /private/tmp，即取当前目录）。没有 --session/--resume 一类 ACP 会话选项（继续会话靠协议的 session/load|resume）",
+   "evidence": "`ws acp --help`（/tmp/ws-acp-help.txt）"
+  },
+  {
+   "kind": "external",
+   "fact": "`ws --help`（exit 0）里与 ACP 相关的只有命令表一行 `ws acp   start ACP (Agent Client Protocol) server`；相邻能力：`ws serve`（headless server）、`ws mcp-serve`（按目录管理 ws serve 实例的 stdio MCP server）、`ws run [message..]`、`ws export [sessionID]` / `ws import`、`ws session`、`ws agent`、`ws providers`（别名 auth）、`ws models`；全局选项 --pure / --port / --hostname / --mdns / --cors / -m provider/model / -c continue / -s session / --fork / --prompt / --agent。注意：--port/--hostname/--pure 出现在顶层选项里，是否被 `ws acp` 以外的方式消费需由测试 agent 实测",
+   "evidence": "/tmp/ws-help.txt"
+  },
+  {
+   "kind": "external",
+   "fact": "坏输入 / 结束行为（实测，无或仅有校验）：(a) `--session-id not-a-uuid` → exit 1，stderr `Error: Invalid session ID. Must be a valid UUID.`，stdout 空，约 1.8 s；(b) 未知 flag → exit 1，stderr `error: unknown option '--no-such-flag'`；(c) `-p` 无 prompt 且 stdin EOF → exit 1，stderr `Error: Input must be provided either through stdin or as a prompt argument when using --print`；(d) `--resume 00000000-0000-4000-8000-000000000000`（不存在）→ exit 1，stdout 仅 1 行 `{type:'result', subtype:'error_during_execution', is_error:true, num_turns:0, duration_ms:0, stop_reason:null, result 缺省, errors:['No conversation found with session ID: 00000000-…'], session_id:<一个新的 uuid>, total_cost_usd:0, permission_denials:[]}`，stderr 空；(e) 正常结束：输出 result 行后进程自行退出，exit 0；(f) stdin 是未关闭的管道且 3 s 内无数据 → stderr `Warning: no stdin data received in 3s, proceeding without it. …` 后继续（多等 3 s）；`< /dev/null` 时无此警告；(g) 源码断言（未运行）：print 模式 `--output-format stream-json` 不带 `--verbose` → stderr `Error: When using --print, --output-format=stream-json requires --verbose`（print.ts:800-802）；stream-json 模式下非 JSON 的 stdout 写入会被改道到 stderr（installStreamJsonStdoutGuard，print.ts:607-609）",
+   "evidence": "/tmp/e2-ccb-probe/{v1,v2,v3,v5}.{out,err}、run1.err；/Users/<user>/Desktop/claude-code/src/cli/print.ts:607-609,800-802"
+  }
+ ],
+ "api_signatures": [
+  {
+   "name": "ccb-dev（Claude Code 2.7.1 源码 dev 模式）print 模式调用",
+   "signature": "ccb-dev -p <prompt> --output-format stream-json --verbose [--resume <session_id>] [--append-system-prompt <text>] [--session-id <uuid>] [--fork-session] [--input-format text|stream-json] [--include-partial-messages] [--no-session-persistence] [--max-budget-usd <n>] [--model <m>]   # stdin 应为 EOF（< /dev/null 或关闭管道）",
+   "notes": "实测通过：run1（新会话）、run2（--resume + --append-system-prompt）。--resume 与 --append-system-prompt 可同用。不要加 --bare / --permission-mode / --tools / --allowedTools。--permission-prompt-tool 被隐藏，字面值 'stdio' 走 control_request（源码 print.ts:4495），未实测。",
+   "evidence": "`ccb-dev --help`；/tmp/e2-ccb-probe/run1.out、run2.out；/Users/<user>/Desktop/claude-code/src/cli/print.ts:800-802,816-818,4495-4497"
+  },
+  {
+   "name": "stream-json stdout 消息（实测形状）",
+   "signature": "system/init: {type:'system', subtype:'init', session_id, cwd, model, permissionMode, apiKeySource, claude_code_version, tools:string[], mcp_servers:[{name,status}], slash_commands, skills, agents, plugins, output_style, uuid, fast_mode_state} | assistant: {type:'assistant', message:{id, type:'message', role:'assistant', model, content:[{type:'text',text} | {type:'thinking',thinking,signature}], stop_reason, stop_sequence, usage:{input_tokens:0,output_tokens:0}, context_management}, parent_tool_use_id:null, session_id, uuid} | result(success): {type:'result', subtype:'success', is_error:false, duration_ms, duration_api_ms, num_turns, result:string, stop_reason:'end_turn', session_id, total_cost_usd, usage:{input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens, …}, modelUsage, permission_denials:[], fast_mode_state, uuid} | result(error): {type:'result', subtype:'error_during_execution'|'error_max_turns'|'error_max_budget_usd'|'error_max_structured_output_retries', is_error:true, errors:string[], duration_ms, num_turns, stop_reason:null, session_id, …}",
+   "notes": "源码里的全集（entrypoints/sdk/coreSchemas.ts:1285-1792）：user / assistant / result / stream_event / system{init, compact_boundary, status, post_turn_summary, api_retry, local_command_output, hook_*, files_persisted, task_*, session_state_changed, elicitation_complete}；另有 stdin 侧 control_request / control_response。未实测：user（tool_result）行、stream_event、tool_use 块。thinking.signature 是不透明签名字符串——不得进日志。assistant 行的 message.usage 实测为 0/0，真实用量在 result.usage。",
+   "evidence": "/tmp/e2-ccb-probe/run1.out（3 行）、run2.out（4 行）、v2.out（1 行）；src/entrypoints/sdk/coreSchemas.ts:1419-1446"
+  },
+  {
+   "name": "BackendRegistry.backendFor / createBackends",
+   "signature": "createBackends(options: BackendsOptions): BackendRegistry；BackendRegistry.backendFor(bot: BotBackendInput['bot']): BotBackend | undefined；openWorker(input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession>",
+   "notes": "host/backends/index.ts:86-94 现为二分（dsh-agent / 其余→cli-acp）；新增 kind 必须改成显式 switch / 表，否则新 kind 会被当成 cli-acp。",
+   "evidence": "host/backends/index.ts:57-116"
+  },
+  {
+   "name": "CliAcpOptions（cli-acp 后端的注入面，stream-json 后端可对照）",
+   "signature": "interface CliAcpOptions { enabled?: boolean; spawn?: SpawnLike; env?: EnvSource; cliPath?: string; knownSession?: (botId) => string|undefined; onSession?: (botId, sessionId) => void; limits?: Partial<CliAcpLimits>; fallbackCwd?: (bot) => string; issueToken?: (identity:{botId, dispatchId}) => string; revokeToken?: (token) => void }",
+   "notes": "SpawnLike(spec: SubprocessSpecLike{argv, cwd, stdio, graceMs, env}) → SubprocessHandleLike{stdin, stdout, done, terminate(), waitForExit(signal)}；EnvSource = 对象或每次 spawn 读取的函数。",
+   "evidence": "host/backends/index.ts:21-39；host/backends/cli-acp/index.ts:50-60,102-124,313-324,516"
+  },
+  {
+   "name": "CLI_ENV / CLI_TOKEN_FILE / CLI_SCRIPT_PATH",
+   "signature": "CLI_ENV = { token:'DSH_BOT_ROOMS_TOKEN', url:'DSH_BOT_ROOMS_CLI_URL', script:'DSH_BOT_ROOMS_CLI', botId:'DSH_BOT_ROOMS_BOT_ID', dispatchId:'DSH_BOT_ROOMS_DISPATCH_ID' } as const；CLI_TOKEN_FILE = 'dsh-bot-rooms/cli.json'；tokenFilePath(env?) = <resolveDshHome(env)>/'dsh-bot-rooms/cli.json'；CLI_SCRIPT_PATH = <包根>/bin/bot-rooms.mjs",
+   "notes": "全局 token 只给终端本机用户；子进程只拿按 spawn 铸的独立 token（经 spec.env）。",
+   "evidence": "shared/protocol/cli.ts:12-22；host/cli/index.ts:33-45；host/index.ts:46"
+  },
+  {
+   "name": "createNodeSpawn（真实子进程测试夹具）",
+   "signature": "createNodeSpawn(): NodeSpawn；(spec: SubprocessSpecLike) => SubprocessHandleLike；NodeSpawn.calls: RecordedSpawn[]{spec, child, handle, terminates}",
+   "notes": "stdio ['pipe','pipe','inherit']；env = {...process.env, ...spec.env}；terminate = SIGTERM。",
+   "evidence": "tests/cli-acp/helpers/node-spawn.ts:7-28"
+  },
+  {
+   "name": "ws acp 启动",
+   "signature": "ws acp [--cwd <dir>] [--pure] [--print-logs --log-level DEBUG|INFO|WARN|ERROR] [--port n] [--hostname h] [--mdns] [--cors …]   # 作为 cli-acp 的 command:'ws', args:['acp']",
+   "notes": "stdout 走 ndjson ACP（initialize → session/new|load|resume）；--cwd 默认取当前目录，spawn 时仍应显式传 cwd。未运行交互会话（按任务要求留给测试 agent）。",
+   "evidence": "`ws acp --help`；/Users/<user>/.local/bin/ws:1-11；ws.js:51-65"
+  }
+ ],
+ "algorithms": [
+  {
+   "name": "stream-json 消息形状（实测）",
+   "steps": [
+    "调用：`ccb-dev -p <提示> --output-format stream-json --verbose < /dev/null`（新会话）；续聊加 `--resume <session_id>`；人设加 `--append-system-prompt <人设 + bot-rooms CLI 用法>`。stdout 每行一个 JSON，无前缀；stderr 只有诊断（实测仅 stdin 警告）。",
+    "第 1 行 type=system subtype=init：session_id（UUID，后续续聊用它）、cwd、model、permissionMode（实测 'default'）、apiKeySource（实测 'none'）、claude_code_version（'2.7.1'）、tools（34 个）、mcp_servers、slash_commands、skills、agents、plugins、uuid。适配器在这一行取 session_id 并经 onSession 落到 backends 表；不要把 tools / skills 列表整份写日志。",
+    "随后 0..n 行 type=assistant：每行 message.content 是一个块（实测：先一行 {type:'thinking', thinking, signature}，再一行 {type:'text', text:'PONG\\\\n\\\\n七星'}）；同一次回复的多行共用 session_id，parent_tool_use_id:null。文本回复 = 顺序拼接所有 text 块；thinking 块的 signature 是不透明签名，不得记录。message.usage 实测 {0,0}，不是真实用量。",
+    "最后一行 type=result subtype=success：is_error:false、result（最终文本，实测与 text 块一致）、stop_reason:'end_turn'、duration_ms / duration_api_ms、num_turns、total_cost_usd、usage（真实 token 用量）、modelUsage、permission_denials:[]、session_id。进程写出这一行后自行退出，exit 0（实测 wall 12.6 s / 15.5 s）。",
+    "错误形状：`--resume` 不存在的 id → stdout 仅一行 result，subtype:'error_during_execution'、is_error:true、errors:['No conversation found with session ID: …']、num_turns:0、duration_ms:0、stop_reason:null、session_id 是一个新的 uuid（不是传入的 id）、total_cost_usd:0，进程 exit 1、stderr 空。适配器判定回合失败应看 result.is_error（并读 errors[]），不能只看退出码，也不能把这一行里的 session_id 当作已续上的会话。",
+    "参数错误在 stdout 上没有 JSON：非法 `--session-id` → exit 1 + stderr 'Error: Invalid session ID. Must be a valid UUID.'；未知 flag → exit 1 + stderr \"error: unknown option …\"；无 prompt 且 stdin EOF → exit 1 + stderr 'Error: Input must be provided either through stdin or as a prompt argument when using --print'。约 1.6-1.8 s 即退出——适配器要同时读 stdout 与 stderr 才能给出失败原文。",
+    "stdin：适配器若给 pipe 却不写不关，ccb-dev 等 3 s 后在 stderr 打 'Warning: no stdin data received in 3s, proceeding without it.' 并继续；单轮 -p 模式应在 spawn 后关闭 stdin（或用 --input-format stream-json 做常驻多轮，未实测）。",
+    "续聊验证：run2 用 run1 的 session_id `--resume`，init 行的 session_id 与之一致，回复复述了上一轮的 PONG，并按 --append-system-prompt 的人设报出代号「七星」——两者同时生效；会话文件在 ~/.ccb-dev/projects/<cwd slug>/<session_id>.jsonl，slug 取 cwd 的 realpath。",
+    "源码补全（未实测，src/entrypoints/sdk/coreSchemas.ts:1285-1792）：type 全集 user / assistant / result / stream_event / system；system 子类型除 init 还有 compact_boundary、status、post_turn_summary、api_retry、local_command_output、hook_*、files_persisted、task_*、session_state_changed、elicitation_complete；result 的错误子类型 error_during_execution | error_max_turns | error_max_budget_usd | error_max_structured_output_retries。解析器必须对未知 type / subtype 容忍（跳过而非当坏帧）。"
+   ],
+   "evidence": [
+    "/tmp/e2-ccb-probe/run1.out（3 行，exit 0，12.58 s）",
+    "/tmp/e2-ccb-probe/run2.out（4 行，exit 0，15.53 s；--resume + --append-system-prompt）",
+    "/tmp/e2-ccb-probe/run1.err（stdin 3 s 警告）、run2.err（空，< /dev/null）",
+    "/tmp/e2-ccb-probe/v2.out / v2.err（--resume 不存在 id：exit 1，1 行 result error_during_execution）",
+    "/tmp/e2-ccb-probe/v1.err、v3.err、v5.err（校验错误原文）",
+    "~/.ccb-dev/projects/-private-tmp-e2-ccb-probe/694d7360-3912-4989-ac40-cff48c12ed82.jsonl（仅文件名）",
+    "/Users/<user>/Desktop/claude-code/src/entrypoints/sdk/coreSchemas.ts:1285-1792（源码全集）"
+   ]
+  },
+  {
+   "name": "host 按 kind 选后端 + 会话落盘 + token 交接（现状，改动点）",
+   "steps": [
+    "turns 取后端：host/turns/index.ts:291 `backends.backendFor(bot)` 为 undefined → BackendUnavailable；:299 记 backend.open {kind}。",
+    "backendFor（host/backends/index.ts:86-94）：kind==='dsh-agent' → 惰性 createDshAgentBackend；否则 enabled 才给 cli-acp 后端。——新 kind（claude-code / ccb-dev）必须在这里显式分派到按 kind 参数化的 stream-json 后端，并各自决定是否受某个 enabled 开关约束。",
+    "落盘：knownSession(botId) 读 storage.backends.get(botId)?.sessionId，只在 record.kind 匹配该后端时返回（host/index.ts:159-162）；onSession 用 storage.backends.replace 整行覆盖 {botId, kind, sessionId, workers:[]}（:163-166）。两种 stream-json kind 各自以自己的 kind 写记录，彼此独立；BackendRecordSchema.kind 是 z.enum(BACKEND_KINDS)，要先扩枚举。",
+    "token：spawn 时 spawnEnv（cli-acp/index.ts:313-324）把 issueToken({botId, dispatchId}) 铸的独立 token 放进 spec.env 的 DSH_BOT_ROOMS_TOKEN，连同 DSH_BOT_ROOMS_BOT_ID / _DISPATCH_ID 与 baseEnv()（DSH_BOT_ROOMS_CLI_URL、DSH_BOT_ROOMS_CLI）；teardown 时 revokeToken。全局 cli.json 不传。stream-json 后端复用同一 spawnEnv 形态，经 spec.env 交给 ccb-dev 子进程（Claude Code 继承父环境，子进程里的 Bash 工具能看到这些变量，CLI 用法文字里写 `node \"$DSH_BOT_ROOMS_CLI\" …`）。",
+    "spawn（cli-acp/index.ts:516）：{argv:[command,...args], cwd, stdio:{stdin:'pipe', stdout:'pipe', stderr:'inherit'}, graceMs, env}；无 spawn → BackendOpenError('no-factory')，空 command → ('config')。",
+    "可用性进 DTO：host/index.ts:178 backendAvailable → botToDto 的 backendUnavailable（host/api/dto.ts:16 同时把 agent 映射回 DTO，非 cli-acp 一律 dsh-agent——必须改）。"
+   ],
+   "evidence": [
+    "host/backends/index.ts:57-116",
+    "host/index.ts:91-170,178,203",
+    "host/backends/cli-acp/index.ts:307-336,504-520",
+    "host/storage/records.ts:322-331",
+    "host/turns/index.ts:291,299；host/api/dto.ts:13-20；shared/protocol/cli.ts:12-22"
+   ]
+  },
+  {
+   "name": "agent 选择器（client）现状",
+   "steps": [
+    "CreateForms.tsx:40/59 与 BotEditor.tsx:24,37,48-49 共用 AgentDraft：kind + command + argsText（agentDraft.ts:8-12）。",
+    "AgentFields.tsx:16-24 一个 <select data-bot-rooms-agent-kind>，两个硬编码 option；onChange 用 value==='cli-acp' 二分，其余一律 BUILTIN_AGENT。",
+    "AgentFields.tsx:25-43 仅 cli-acp 分支渲染 command / args / needCommand。",
+    "agentRefOf（agentDraft.ts:21-26）：dsh-agent → {kind}；command 空 → undefined；否则 {kind:'cli-acp', command, args}。agentDraftOf（:16-18）/ sameAgent（:28-32）/ botToDto / bots create|update / records / dto / domain types 全部是同样的二分。",
+    "产品要求：claude-code 与 ccb-dev 在枚举、协议、存储记录、下拉各一项（各自显示名、说明、默认命令 claude / ccb-dev）；实现时需把「kind 列表 + 每项默认命令 + 文案键」做成一张表驱动 select 与 draft 映射，避免再长出第三处二分。"
+   ],
+   "evidence": [
+    "client/panel/AgentFields.tsx:11-46",
+    "client/panel/agentDraft.ts:8-32",
+    "client/panel/CreateForms.tsx:11-12,40,59；client/editor/BotEditor.tsx:12-13,24,37,48-49",
+    "client/locale.ts:26,138-144,288-294"
+   ]
+  }
+ ],
+ "gaps": [
+  {
+   "need": "stream-json 常驻多轮（--input-format stream-json，一条进程多回合）与 tool_use / user(tool_result) / stream_event 行的真实形状",
+   "why_missing": "模型调用上限 4 次已用完（run1、run2、V2、V4），且单轮 -p 已能证明协议可用；本轮未让 agent 调工具",
+   "suggestion": "由测试 agent 用 `--input-format stream-json --output-format stream-json --verbose --replay-user-messages` 跑一次需要 Bash 的短提示（如让它执行 echo），记录 assistant{content:[{type:'tool_use',…}]} 与 user{content:[{type:'tool_result',…}]} 行；每轮 ≤3 次调用。"
+  },
+  {
+   "need": "ccb-dev 在需要权限的工具调用上的实际行为（-p 模式、不加 --permission-mode）：是拒绝还是挂起；以及 `--permission-prompt-tool stdio` 的 control_request can_use_tool 应答协议",
+   "why_missing": "需要模型发起工具调用才能触发；源码显示未指定时走 hasPermissionsToUseTool（print.ts:4498-4515），stdio 模式经 structuredIO.createCanUseTool（:4495-4497）",
+   "suggestion": "测试 agent 跑一次需要确认的命令（不要传 --permission-mode），看 result.permission_denials 与 stderr；若决定把权限交人，再单独验证 --permission-prompt-tool stdio 的 request_id / control_response 形状（cli/structuredIO.ts:179-330）。注意它不是工具限制，但会改变 agent 的权限交互路径，需产品确认。"
+  },
+  {
+   "need": "ws acp 的 initialize 应答（protocolVersion、agentCapabilities.loadSession / sessionCapabilities.resume、authMethods）与 request_permission 的选项形状",
+   "why_missing": "任务明确不运行 ws acp 交互会话；二进制 strings 只能证明方法名存在",
+   "suggestion": "测试 agent 以 cli-acp 后端真实 spawn `ws acp`（用 tests/cli-acp/helpers/node-spawn.ts 的 createNodeSpawn），走 initialize → session/new → prompt 三轮，记录应答（打码）；对照 S7-2 的握手分支确认走 load/resume 还是 new。"
+  },
+  {
+   "need": "--resume 是否要求相同 cwd（会话文件按 cwd slug 存放）",
+   "why_missing": "只在同一目录下续聊过；不同 cwd 下 --resume 的行为未测",
+   "suggestion": "测试 agent 在另一目录用同一 session_id --resume 一次，确认是 'No conversation found' 还是能跨目录续上；适配器的 cwd 取值顺序（S7-7）要与之一致。"
+  },
+  {
+   "need": "--bare 下 ccb-dev 是否还能用用户已有登录（3P 提供方）",
+   "why_missing": "产品决定不干预 agent，--bare 会跳过 hooks / 插件 / keychain 并强制 ANTHROPIC_API_KEY，本来就不该用；未实测",
+   "suggestion": "不使用 --bare；在 DECISIONS.md 记一条「不用 --bare」的决定及理由即可。"
+  },
+  {
+   "need": "claude-code（官方 claude）本机是否存在",
+   "why_missing": "本轮只探测了 ccb-dev；未运行 `which claude` / `claude --version`",
+   "suggestion": "实现前跑 `command -v claude`；不存在则 claude-code kind 仍按默认命令 'claude' 登记，但在真机测试里跳过（与 codex 同样记为未验）。"
+  },
+  {
+   "need": "DECISIONS.md 里新 API 的「路径:行号」条目（ccb-dev flag、stream-json 形状、隐藏 flag）",
+   "why_missing": "本任务是只读研究，未写仓库文件；证据都在本 JSON 的 facts / api_signatures 里",
+   "suggestion": "实现 agent 在 DECISIONS.md 新开一节（如「E2 · ccb-dev / ws 真实能力」）把 main.tsx:1179-1182,1294-1298、print.ts:816-818,4495-4535、coreSchemas.ts:1419-1446 与 /tmp/e2-ccb-probe 的实测结果抄进去。"
+  }
+ ],
+ "open_questions": [
+  "两种 stream-json kind（claude-code → claude，ccb-dev → ccb-dev）的 AgentRef 是否都保留用户可改的 command / args 字段（沿用 cli-acp 的 {command,args} 形状），还是 kind 自带默认命令、字段只做覆盖？现有 AgentRefDtoSchema 的 command 是 min(1) 必填，默认命令落在哪一层（协议默认值 vs client draft）需要定。",
+  "新 kind 是否受配置开关约束（现有 cliAcp.enabled 只管 cli-acp）？若沿用「关闭 → backendUnavailable」，locale 的 editor.backendUnavailable 文案写死了 cli-acp，要改。",
+  "stream-json 后端的权限处理：沿用 agent 原有策略（需要确认的工具在 -p 下被拒，result.permission_denials 可见）即可，还是要用隐藏的 --permission-prompt-tool stdio 把权限请求接到审批卡？后者未实测且会改变 agent 的交互路径。",
+  "回合失败判定：result.is_error=true 且 exit 1（如 resume 失败）时，是否按现有 cli-acp 的「失败不拆进程」处理，还是 stream-json 单轮进程天然短命、下一轮直接重开（--resume 落盘的 session_id）？常驻多轮（--input-format stream-json）是否在本轮范围内？",
+  "backends 表的 pid 字段对 stream-json 短命进程是否有意义；worker（派工）是否也走同一后端（每个 dispatch 一个进程 + 独立 --session-id？）。",
+  "ws acp 作为 cli-acp 的真实 agent：其 --cwd 默认取当前目录、--pure 不加载外部插件——测试是否要加 --pure？（不属于工具限制，但会改变 agent 行为，需产品确认。）"
+ ]
+}

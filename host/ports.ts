@@ -3,7 +3,7 @@
  * (`Agent`, `SessionEvent`, scope) appear only inside the L4 adapters that implement these.
  */
 import type { ApprovalOutcome } from '../shared/protocol/enums.ts'
-import type { Bot, RoomMessage, TurnTrigger } from '../shared/domain/types.ts'
+import type { Bot, Question, RoomMessage, TurnTrigger } from '../shared/domain/types.ts'
 
 export type { ApprovalOutcome }
 
@@ -24,6 +24,26 @@ export interface ApprovalRequest {
   readonly turnOpId: string
 }
 
+/**
+ * S2: a structured question the backend raises for a running turn (ccb-dev / claude-code
+ * `AskUserQuestion` arriving through the prompt channel). The host turns it into a question card
+ * attached to the turn — no work item — and the Promise settles with the human's picks.
+ */
+export interface QuestionRequest {
+  /** The agent's tool call id (dedup inside the turn); empty → the host mints one. */
+  readonly callId: string
+  readonly toolName: string
+  /** Card title: the agent's own header, else the tool name. */
+  readonly title: string
+  readonly questions: readonly Question[]
+  readonly turnOpId: string
+}
+
+/** What the human did with a question card: one array of chosen labels per question (option order), or a dismissal. */
+export type QuestionOutcome =
+  | { readonly kind: 'answered'; readonly choices: readonly (readonly string[])[] }
+  | { readonly kind: 'denied'; readonly message: string }
+
 export interface ProgressStep {
   readonly at: number
   readonly text: string
@@ -35,10 +55,13 @@ export type BackendStatus = { readonly kind: 'open' } | { readonly kind: 'idle' 
 /**
  * Callbacks the backend raises (design 3.4 BackendSink). `onApproval` must return the Promise the
  * human resolves — never a default. `onStatus` errors are counted by turns (≥ 5 / min → F5).
+ * `onQuestion` (S2) is optional: a sink without it cannot take questions, and a backend must then
+ * deny the ask rather than invent an answer.
  */
 export interface BackendSink {
   onStatus(state: BackendStatus): void
   onApproval(request: ApprovalRequest): Promise<ApprovalOutcome>
+  onQuestion?(request: QuestionRequest): Promise<QuestionOutcome>
   onProgress(step: ProgressStep): Promise<void>
 }
 

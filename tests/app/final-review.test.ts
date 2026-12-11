@@ -322,7 +322,9 @@ describe('final review · rooms (F31 / F34 / design 4.3 / F32 / I10)', () => {
       await facade.rooms.addMember(room.id, bots[0]!.id)
       await h.app().items.resend(item.id, eventId)
       await waitFor(() => facade.turns.list(room.id), (turns) => turns.length === 2 && turns.some((turn) => turn.state === 'delivered'), 'resent wake queued behind the held turn')
-      assert.equal(facade.items.events(item.id)[1]!.mail?.state, 'sent')
+      // The pump marks the mail sent after the wake command returns (same race as V-11's A5 / F12): wait for the projection, never read it at once.
+      const resent = (await waitFor(() => facade.items.events(item.id)[1]?.mail, (mail) => mail?.state === 'sent', 'resent mail marked sent'))!
+      assert.equal(resent.state, 'sent')
     } finally {
       await h.cleanup()
     }

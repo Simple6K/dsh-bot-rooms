@@ -33,7 +33,8 @@ export interface Bot {
   readonly paused: boolean
 }
 
-export type AgentRef = { readonly kind: 'dsh-agent' } | { readonly kind: 'cli-acp'; readonly command: string; readonly args: readonly string[] }
+export type ExternalAgentRef = { readonly kind: 'cli-acp' | 'claude-code' | 'ccb-dev'; readonly command: string; readonly args: readonly string[] }
+export type AgentRef = { readonly kind: 'dsh-agent' } | ExternalAgentRef
 
 export interface Room {
   readonly id: string
@@ -64,7 +65,7 @@ export type Author = { readonly kind: 'human' } | { readonly kind: 'system' } | 
 
 export type Card =
   | { readonly type: 'approval'; readonly state: ApprovalCardState; readonly callId?: string | undefined; readonly toolName: string; readonly reason?: string | undefined; readonly decision?: 'allow' | 'reject' | undefined }
-  | { readonly type: 'question'; readonly state: QuestionCardState; readonly title: string; readonly questions: readonly Question[]; readonly answer?: readonly string[] | undefined }
+  | { readonly type: 'question'; readonly state: QuestionCardState; readonly title: string; readonly callId?: string | undefined; readonly questions: readonly Question[]; readonly answer?: readonly string[] | undefined }
   | { readonly type: 'worker'; readonly state: WorkerCardState; readonly task: string; readonly branch?: string | undefined; readonly steps?: readonly Step[] | undefined }
 
 export interface Question {
@@ -72,6 +73,10 @@ export interface Question {
   readonly options: readonly string[]
   readonly multi?: boolean | undefined
   readonly recommended?: number | undefined
+  /** Per-option descriptions in `options` order (a ccb-dev AskUserQuestion carries them); absent when none. */
+  readonly descriptions?: readonly string[] | undefined
+  /** Short chip label above the prompt (AskUserQuestion `header`). */
+  readonly header?: string | undefined
 }
 
 export interface Step {

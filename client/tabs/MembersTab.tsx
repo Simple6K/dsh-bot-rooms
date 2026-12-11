@@ -11,6 +11,7 @@ import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { runCommand } from '../panel/CreateForms.tsx'
+import { agentNameOf, isExternalAgentKind } from '../panel/agentDraft.ts'
 import { useToast } from '../panel/toast.tsx'
 import { revealPath } from './registration.ts'
 
@@ -65,7 +66,7 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
                 return (
                   <li key={botId} className="br-member" data-bot-rooms-member={botId}>
                     <span className="br-ava" style={{ background: bot?.avatarColor }}>{(bot?.name ?? botId).slice(0, 1)}</span>
-                    <span className="br-member__name">{bot?.name ?? botId}{bot?.paused === true ? <i className="br-dim"> ({props.t('members.paused')})</i> : null}</span>
+                    <span className="br-member__name">{bot?.name ?? botId}{bot?.paused === true ? <i className="br-dim"> ({props.t('members.paused')})</i> : null}{bot !== undefined && isExternalAgentKind(bot.agent.kind) ? <i className="br-dim" data-bot-rooms-member-agent={bot.agent.kind}> · {agentNameOf(bot.agent, props.t)}</i> : null}</span>
                     <span className="br-member__dirs">
                       {dirs.length === 0
                         ? (roomDefault === undefined

@@ -7,7 +7,7 @@
  */
 import { z } from 'zod'
 import {
-  APPROVAL_CARD_STATES, APPROVAL_DECISIONS, ASK_STATES, BACKEND_KINDS, DISPATCH_STATES, ITEM_EVENT_KINDS,
+  APPROVAL_CARD_STATES, APPROVAL_DECISIONS, ASK_STATES, BACKEND_KINDS, DISPATCH_STATES, EXTERNAL_AGENT_KINDS, ITEM_EVENT_KINDS,
   ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS, QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES,
   WORKER_CARD_STATES,
 } from '../../shared/protocol/enums.ts'
@@ -22,9 +22,10 @@ const ms = z.number().int().nonnegative()
 /* ---------------------------------------------------------------------------------------------
  * bots
  * ------------------------------------------------------------------------------------------- */
+// Each external kind is its own member (same shape, no defaults): a record written before a kind existed still parses (ADR-3).
 export const AgentRefRecordSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('dsh-agent') }),
-  z.object({ kind: z.literal('cli-acp'), command: z.string().min(1), args: z.array(z.string()) }),
+  ...EXTERNAL_AGENT_KINDS.map((kind) => z.object({ kind: z.literal(kind), command: z.string().min(1), args: z.array(z.string()) })),
 ])
 
 export const BotRecordSchema = z.object({
@@ -76,6 +77,8 @@ export const QuestionRecordSchema = z.object({
   options: z.array(z.string()),
   multi: z.boolean().optional(),
   recommended: z.number().int().nonnegative().optional(),
+  descriptions: z.array(z.string()).optional(),
+  header: z.string().optional(),
 })
 export type QuestionRecord = z.infer<typeof QuestionRecordSchema>
 
@@ -93,6 +96,8 @@ export const CardRecordSchema = z.discriminatedUnion('type', [
     type: z.literal('question'),
     state: z.enum(QUESTION_CARD_STATES),
     title: z.string(),
+    /** S2: a turn question card names its pending question; an item question card has none. */
+    callId: id.optional(),
     questions: z.array(QuestionRecordSchema),
     answer: z.array(z.string()).optional(),
   }),
@@ -322,9 +327,9 @@ export type CommandRecord = z.infer<typeof CommandRecordSchema>
 export const BackendRecordSchema = z.object({
   botId: id,
   kind: z.enum(BACKEND_KINDS),
-  /** dsh-agent session id; absent until the first delivery. */
+  /** The kind's session id (dsh-agent session / ACP session / Claude Code session_id); absent until the first delivery. */
   sessionId: id.optional(),
-  /** cli-acp subprocess pid. */
+  /** External CLI subprocess pid (absent for dsh-agent and for kinds that exit per turn). */
   pid: z.number().int().positive().optional(),
   workers: z.array(z.object({ dispatchId: id, sessionId: id.optional(), pid: z.number().int().positive().optional() })),
 })

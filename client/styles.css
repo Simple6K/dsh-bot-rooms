@@ -82,6 +82,8 @@
 .br-sec h4 { margin: 0 10px 6px; font-size: 11px; font-weight: 500; color: var(--br-text4); display: flex; justify-content: space-between; align-items: center; }
 .br-bot { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--br-rs); background: transparent; color: var(--br-text2); text-align: left; }
 .br-bot:hover:not(:disabled) { background: var(--br-hover); }
+/* Agent tag (external kinds only) sits right, before the light; never shrinks or wraps the row. */
+.br-bot__agent { margin-left: auto; flex: none; font-size: 10px; white-space: nowrap; }
 .br-st { width: 7px; height: 7px; border-radius: 50%; background: var(--br-text4); flex: none; margin-left: auto; }
 .br-st--busy { background: var(--br-amber); box-shadow: 0 0 0 3px rgba(247, 173, 49, 0.18); }
 
@@ -177,6 +179,8 @@
 .br-card__tool { font-family: var(--br-mono); font-size: 12px; color: var(--br-accent2); }
 .br-card__actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .br-card__q { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+/* S2: the AskUserQuestion header chip above a question (the agent's own short label). */
+.br-card__qhead { font-size: 11px; letter-spacing: 0.02em; }
 .br-card__task { font-size: 12px; }
 .br-steps { margin: 0; padding-left: 18px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; }
 .br-item__line { display: flex; gap: 6px; align-items: center; }
@@ -205,6 +209,12 @@
 /* Backend binding of a bot (create form + editor): label, kind, then command / args for cli-acp. */
 .br-agent { display: flex; flex-direction: column; gap: 4px; }
 .br-agent textarea { resize: vertical; }
+/* S6: the refused-flags line under the args box names long flags; it must wrap inside the rail, never widen it. */
+.br-agent__args-hint { font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+/* A kind's option text is long; without these the select's intrinsic width pushes the create form past the rail (it then scrolls sideways). */
+.br-agent select { min-width: 0; max-width: 100%; }
+.br-sec h4 { flex-wrap: wrap; }
+.br-sec h4 .br-form { flex: 1 1 100%; min-width: 0; }
 .br-badge--catchup { cursor: pointer; color: var(--br-text3); }
 .br-badge--catchup:hover { color: var(--br-text); border-color: var(--br-line3); }
 .br-catchup { margin-top: 4px; }

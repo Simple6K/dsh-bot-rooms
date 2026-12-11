@@ -1,7 +1,8 @@
 /**
  * Bot editor (design 2.2 client/editor, decisions 4 / 9 / 12 / 13): name, pause, working
  * directories (one per line, authoritative — the room default never lands here, I21), the backend
- * binding (built-in dsh agent or an external CLI agent over ACP — never a model), SOUL.md
+ * binding (the built-in dsh agent or an external CLI kind: Claude Code, CCB Dev, an ACP CLI — never
+ * a model), SOUL.md
  * (≤ 8 000 code units, rejected above), MEMORY.md (read; an import replaces it as a whole) and a
  * skill import. Rendered in the right column of the main panel.
  */

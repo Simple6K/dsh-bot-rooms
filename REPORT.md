@@ -1,5 +1,7 @@
 # REPORT · dsh-bot-rooms
 
+> **2026-12-12 更新（外部 agent：claude-code / ccb-dev / ws + 提问通道，S6）**：两个新的独立 agent 种类 `claude-code` / `ccb-dev`（共用一个 stream-json 后端，选择器里四项并列）与随包的提问 MCP 通道已落地并在隔离 profile 上用**真实 ccb-dev 2.7.1** 跑通整条链：真实回复、`--resume` 续聊、`@` 交接唤醒、`AskUserQuestion` → 提问卡 → 点选 → 继续、default 权限下的 `Write` → 审批卡 → 允许写出 / 拒绝说明、失败系统帖带 agent 原文；S6 审查修复后复验：审批卡的「总是允许此工具」对 ccb-dev 现在是真的（第二次同类请求不再出卡，别的工具仍出卡），粘进启动参数的 `--dangerously-skip-permissions` 保存即被拒。`tests/real/ccb-dev.test.ts` 每次 `pnpm test` 真实执行（4 条）。`ws acp` 在本机出不了回合（未登录 + 内网模型白名单，见 §5 #10）。codex 本轮不做。证据：`VERIFICATION.md`「外部 agent 真机验收」「S6 复验」、`verification/acceptance-2026-12-11/ext-*.png`、`DECISIONS.md` I1 / I2 / S2 / S3 / S4 /「S6 审查修复」。全量 `pnpm test` 460 条（458 pass + 2 环境 skip）。
+
 > **2026-12-11 更新（登录态真机验收）**：在用户登录的隔离实例上，bot 真实回复、提问卡与工单联动、@交接、派 worker（真实 worktree + commit + `worker_done`）、补课标签、状态灯恢复均已真机通过，证据见 `VERIFICATION.md`「真机验收（登录态）」与 `verification/acceptance-2026-12-11/`。下表中标 ❌/⚠️ 的「无模型凭据」「bot-rooms_* 工具未验证」「三类卡片未在真机出现」条目以此为准：提问卡、worker 进度卡已真机出现；**审批卡仍未在真机触发**（该配置的权限策略不要求审批）；外部 CLI agent 的真实对话仍未验。验收中修复 7 项，见 `DECISIONS.md`「真机验收修复」。
 
 > 2026-12-11，V 终验收稿。状态来源：`VERIFICATION.md`（每条 ✅ 对应一次真实执行）、`DECISIONS.md`（I-1…I-18、T1、S7、F-1…F-11、终审处理 C-1…C-12 / H-1…H-29 / V-1…V-9）、`docs/verification/smoke-2026-12-09/`、`docs/verification/smoke-2026-12-11-acp-handshake.txt`、`docs/verification/smoke-2026-12-11-f/`（F 复验，截图 `verification/smoke-*.png`）、`docs/verification/smoke-2026-12-11-v/`（终审复验，截图 `verification/final-*.png`）。终审意见 `docs/ref/review-final-*.json` 共 40 条（1 个阻塞项、19 个主要项、20 个次要项，含 2 条重复描述）已逐条核对：阻塞项与主要项全部修复并有测试，次要项除下面「已知问题」里写明的两处遗留（worktree 启动扫描、全局 token 的同 uid 边界）外都已修复；终审阶段的处理与驳回理由在 `DECISIONS.md`「终审处理 · V」。
@@ -40,7 +42,12 @@
 | | `host/cli` + token 路由 + `bin/bot-rooms.mjs`：身份来自 token，`--bot-id` / `--dispatch-id` 与身份不符 → 403 | ✅ | `tests/cli-acp/cli-routes.test.ts` ×15；真机 `/cli/*` 无 token → 401、`cli.json` 0600（F 复验 §3, §7） |
 | | 配置 `cliAcp.enabled=false` → bot 标「后端不可用」 | ✅ | `tests/cli-acp/approval-loop.test.ts` #4 |
 | | 真机：从插件内部 spawn 一个真实的 ACP 进程（`dsh --profile acp` 作 agent，经 UI 的后端选择器建 bot） | ✅ / ❌ | 终审复验：握手 → `turn.delivered` → `-32603`（无凭据）→ 失败回合 + 重试 → 卸载时干净拆卸（`docs/verification/smoke-2026-12-11-v/`、`final-16`）；agent 回复与调用随包 CLI ❌ |
-| | 真机 Claude Code 三轮 + CLI 回报 | ❌ | 本机无 Claude Code / Codex；未验证项 #7 |
+| | 真机 Claude Code 三轮 + CLI 回报 | ❌ | 本机无 Claude Code / Codex；未验证项 #7（codex 本轮不做） |
+| **I1 / I2 · agent 种类 + stream-json 后端** | `claude-code` 与 `ccb-dev` 是两个独立种类（枚举 / DTO / 记录 / 校验 / 路由 / 组合根会话行 / 选择器 / 文案 / 列表标签），共用一个 stream-json 后端 | ✅ | `tests/protocol/agent-kinds.test.ts` ×4、`tests/bots/bot-agent.test.ts` ×4、`tests/client-infra/agent-draft.test.ts` ×8、`tests/backends/kind-routing.test.ts` ×5、`tests/storage/domain-spec.test.ts`；真机四项选择器（`ext-1a`–`ext-1d`） |
+| | `backends/claude-stream-json`：每轮一个子进程、传输旗标 + 人设、stdin 一条消息、`--resume`、根帧判定、坏帧 / 帧数上限、取消、每子进程 token（`[token]` 替换盖住正文 / 卡 / stderr / cause）、空闲拆卸、有界 NDJSON | ✅ | `tests/backends/claude-stream-json.test.ts` ×27、`tests/backends/ndjson.test.ts` ×4；真实 ccb-dev ×4（`tests/real/ccb-dev.test.ts`，每次 `pnpm test` 执行）；真机 ③④（`ext-3`、`ext-4`） |
+| **S2 · 提问通道** | 随包 `prompt-server.mjs` + `--mcp-config`（0600 / 0700，随子进程删除，`kill -9` 残留按天清扫）+ `--permission-prompt-tool`；`prompt` 本地 token 动词；`AskUserQuestion` → 回合提问卡（点选 / 拒绝 → 写回 CLI），其它权限请求 → 审批卡；不自动放行任何东西 | ✅ | `tests/backends/prompt-channel.test.ts` ×19（真 loopback socket + 真 MCP 服务）、`tests/turns/question-card.test.ts` ×6、`tests/protocol/question-card-compat.test.ts` ×3；真实 ccb-dev 的提问往返（`tests/real/ccb-dev.test.ts` #4）；真机 ⑦ ⑧（`ext-7*`、`ext-8*`） |
+| **S6 · 审查修复** | 超长行真正丢弃（内存有界）；「总是允许此工具」接到 stream-json 后端；bypass 旗标保存即拒 + 编辑器提示；token 替换盖住全部出口；子 agent init 帧过滤；双向 / 零宽字符去除；提问卡写不出来时恢复回合计时 + 整卡字节上限；提问配置目录清理 | ✅ | `tests/backends/ndjson.test.ts`、`tests/backends/allowlist-loop.test.ts`（真组合根）、`tests/turns/question-card.test.ts`「S6 · …」、其余并入各文件；真机 ①–⑤（`ext-10*`、`ext-11*`） |
+| | `ws acp` 真实回合与续聊 | ❌ | 本机 ws 未登录、无可用模型（未验证项 #10）；握手与 `session/load` 成立（`tests/real/ws-acp.test.ts`，环境 skip 并印原因） |
 | **S8 成员 tab + 导入** | 成员行 / 房间默认 / reveal / 增删成员 | ✅ / ⚠️ | 终审复验点过：设默认、清空默认、添加成员、成员自己的工作目录（`final-8`、`final-10`、`final-15`）；reveal 与「移出」按钮未点（host 侧移出成员有单测 I10） |
 | | 导入 SOUL / MEMORY / skill（单测）；`backends/skills-home` | ✅ | `tests/bots/bots.test.ts` #3、`tests/backends/skills-home.test.ts` ×7；真机 `skills.mounted`（§9） |
 | | I21「设默认路径后 bots 表无写事件」 | ✅ | `tests/app/final-review.test.ts`「I21: setting and clearing the room default path writes the rooms table only…」（终审补，V-10） |
@@ -83,6 +90,8 @@ DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open # 5. 启动；打开打�
 
 不用浏览器：`curl -c jar "<打印的 URL>"` 后 `curl -b jar …/dsh-bot-rooms/api/ping`、`POST …/api/cmd`，见 `docs/verification/smoke-2026-12-11-f/smoke-http.txt`。
 
+claude-code / ccb-dev bot（I1 / I2 / S2）：在「后端」选择器里选「Claude Code」或「CCB Dev」，启动命令预填 `claude` / `ccb-dev`（`README.md`「Agent kinds」有四种的对照表与安装前提）。前提：CLI 在 `PATH` 上、ccb-dev 在 `~/.ccb-dev` 里已由用户自己登录；插件不登录、不读写凭据。权限模式用 CLI 自己的 default（不传 `--permission-mode`、不传工具限制旗标）：CLI 判为 ask 的操作经随包的提问 MCP 通道进房间——`AskUserQuestion` 成提问卡，其它成审批卡；人点允许才放行，勾「总是允许此工具」后同一 bot 的该工具下次不再出卡（与 cli-acp 相同的 allowlist）。在启动参数里写 `--dangerously-skip-permissions` / `--permission-mode` / `--allowedTools` / `--settings` 会在保存时被拒绝（它们会让 CLI 绕过审批卡）。`claude-code` / `ccb-dev` 目前不支持派 worker（回合照常）。
+
 cli-acp bot（S7）：bot 的 `agent` 为 `{ kind:'cli-acp', command, args }`（新建 / 编辑 bot 的「后端」选择器里选「外部 CLI agent（ACP）」即可，不必手写 JSON——终审复验 `final-14`、`final-16`）；host 启动时把随机 token 写到 `$DSH_HOME/dsh-bot-rooms/cli.json`（0600）——它是**终端里本机用户**用的全局 token。ACP 子进程拿不到它：每次 spawn 为该进程单独铸一个 token（仅内存、绑定到该 bot 会话或该 dispatch），经环境变量 `DSH_BOT_ROOMS_TOKEN` 注入，连同 `DSH_BOT_ROOMS_CLI_URL` / `DSH_BOT_ROOMS_CLI` 调 `node bin/bot-rooms.mjs <verb> …`（`--help` 列出六动词）；host 按token 反查身份，请求体里的 `--bot-id` / `--dispatch-id` 与身份不符一律 403，所以一个 bot 的进程改不了别人的记忆、替不了别人答交接、冒认不了 worker（终审 H-12）。进程结束 token 即作废。配置 `cliAcp.enabled: false` 关闭该后端。任何支持 ACP v1 的 agent 都可以作为服务端验证握手：`dsh --profile acp`。
 
 ## 4. 已知问题（按严重度）
@@ -115,5 +124,11 @@ cli-acp bot（S7）：bot 的 `agent` 为 `{ kind:'cli-acp', command, args }`（
 | 7 | 真实 ACP agent（Claude Code / Codex）三轮对话、权限卡由人应答、worker 经 CLI 回报 | 本机未安装任何 ACP agent。终审复验用 `dsh --profile acp` 作 agent，从插件内部真实 spawn 一次，验到了握手、投递、失败映射与卸载时的拆卸（`docs/verification/smoke-2026-12-11-v/`），仍没有一次回复 | 安装 Claude Code（ACP 模式），建 cli-acp bot（UI 的后端选择器已可用），发三轮 `@`，触发一次请求权限的命令，派一次 worker |
 | 8 | dsh rc.5 + `dsh-better-sidebar` 0.33.x 这条组合 | 本机只有 dsh alpha 通道 | 在 rc.5 的 dsh 上按第 3 节安装复验 Q3 / Q4 |
 | 9 | 终审 client 修复里只有类型检查与纯函数 / host 路径测试的三处：提问卡按题作答（C-4）、系统帖的「重试交接」「重发」按钮（C-9）、`workerRunning` 灯（C-11） | 都要模型 / worker 才能在真机出现 | 配模型后：让 bot `ask` 两个单选 + 一个多选的题并逐题作答；让一次交接超时后点「重试交接」；派一个 worker 看 BotLight 变绿 |
+| 10 | `ws acp`（ACP CLI）的真实回合与续聊 | 本机 ws 未登录（它广告 `workspace-login` 却对 `authenticate` 回 `Authentication not implemented`）、`ws providers list` 为 0 credentials、MIDEA 构建的模型白名单要走内网；登录需要用户凭据，未代做 | 在终端按 ws 自己的说明登录（`workspace auth login`）并配好模型后，建 ACP CLI bot（命令 `ws`，参数 `acp`），发 `@` 两句；`tests/real/ws-acp.test.ts` 会在同一台机器上自动从 skip 转为真实执行 |
+| 11 | `claude-code` 种类用官方 `claude` CLI | 本机未装 `claude`；它与 ccb-dev 共用同一 stream-json 后端，只以 ccb-dev 代验 | 安装官方 CLI 后建 Claude Code bot，重跑 `VERIFICATION.md`「外部 agent 真机验收」③④⑦⑧ |
+| 12 | codex（ACP 或其它协议）适配器 | 产品决定本轮不做 | 下一阶段：先确定 codex 的协议（ACP / stream-json）与权限 / 提问通道，再按 I1 的表驱动方式加第五个种类 |
+| 13 | `claude-code` / `ccb-dev` 的 worker（派工） | 后端 `openWorker` 明确抛「workers are not supported yet」（每轮一个短命进程，没有 2 h 的独立会话模型） | 需要 worker 时先设计：独立会话 + 常驻进程或分段续跑；用 `tests/dispatch/worker-flow` 的假 agent 跑通后再上真机 |
+| 14 | 多选提问卡里 label 本身含逗号的边界 | CLI 源码确认多选答案以 `", "` 连接（`AskUserQuestionPermissionRequest.tsx:334`），但含逗号的 label 没在真机对过 | 让 ccb-dev 用 AskUserQuestion 出一道多选、选项文字里带逗号，点两项后看回复 |
+| 15 | 真实模型服从人设是概率：`tests/real/ccb-dev.test.ts` 的「SOUL 以 MARLO 结尾」偶发失败（S6 全量运行一次三次都没 obey，单跑即过） | 模型行为不可控；用例已放宽到 3 次有界回合 | 失败时先单跑该文件确认；若连续失败再放宽断言或换更硬的 SOUL 指令 |
 
 承诺：`VERIFICATION.md` 中每一条 ✅ 都对应一次真实执行输出（命令行结果，或 `docs/verification/` 下的记录与 `verification/` 下的截图）；⚠️ / ❌ 如实标注，没有把「写了代码」记成「验证过」。

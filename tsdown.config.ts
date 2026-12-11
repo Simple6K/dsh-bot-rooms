@@ -50,6 +50,9 @@ const host: UserConfig = {
   dts: false,
   // The Node entry is written beside the browser entry; cleaning here would wipe it.
   clean: false,
+  // S2: the zero-dependency prompt MCP server is spawned by path, so it ships beside the bundle
+  // (`host/backends/claude-stream-json/index.ts` resolves `./prompt-server.mjs` next to itself).
+  copy: 'host/backends/claude-stream-json/prompt-server.mjs',
   // `"type": "module"` makes tsdown default to `.mjs`; exports["."] must stay `./lib/index.js`.
   outExtensions: () => ({ js: '.js' }),
   define: {

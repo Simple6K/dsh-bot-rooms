@@ -11,7 +11,6 @@
  * (R11) and the memory file when it changed since the last turn.
  */
 import { mkdir } from 'node:fs/promises'
-import type { Readable, Writable } from 'node:stream'
 import type { ApprovalOutcome } from '../../../shared/protocol/enums.ts'
 import { CLI_ENV } from '../../../shared/protocol/cli.ts'
 import { LIMITS } from '../../../shared/protocol/limits.ts'
@@ -20,7 +19,13 @@ import {
   BackendOpenError, TurnCancelled, TurnFailed,
   type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type TurnOutput, type WorkerSession,
 } from '../../ports.ts'
+import { cliSection } from '../cli-prompt.ts'
+import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnLike, type SubprocessHandleLike } from '../process.ts'
 import { ConnectionClosed, JsonRpcConnection, JsonRpcError } from './jsonrpc.ts'
+
+// The process seam is shared with `backends/claude-stream-json` (`backends/process.ts`); re-exported here so the existing importers keep their path.
+export type { EnvSource, Log, SpawnLike, SubprocessHandleLike, SubprocessOutcomeLike, SubprocessSpecLike } from '../process.ts'
+export { cliSection } from '../cli-prompt.ts'
 
 /** `PROTOCOL_VERSION` of `@agentclientprotocol/sdk` 1.4.0 (`dist/schema/index.js:51`). */
 export const ACP_PROTOCOL_VERSION = 1
@@ -36,34 +41,6 @@ export const ACP_METHODS = {
   sessionUpdate: 'session/update',
   requestPermission: 'session/request_permission',
 } as const
-
-/** Structural mirror of the dsh subprocess seam (`dsh/packages/subprocess/subprocess/src/types.ts:77-107,169-196`). */
-export interface SubprocessOutcomeLike {
-  readonly exitCode: number | null
-  readonly signal: string | null
-}
-
-export interface SubprocessHandleLike {
-  readonly stdin: Writable | undefined
-  readonly stdout: Readable | undefined
-  readonly done: Promise<SubprocessOutcomeLike>
-  terminate(): void
-  waitForExit(signal?: AbortSignal | undefined): Promise<boolean>
-}
-
-export interface SubprocessSpecLike {
-  readonly argv: readonly string[]
-  readonly cwd: string
-  readonly stdio: { readonly stdin: 'pipe'; readonly stdout: 'pipe'; readonly stderr: 'inherit' }
-  readonly graceMs: number
-  readonly env?: Readonly<Record<string, string>> | undefined
-}
-
-export type SpawnLike = (spec: SubprocessSpecLike) => SubprocessHandleLike
-
-export type Log = (event: string, data: Record<string, unknown>) => void
-
-export type EnvSource = Readonly<Record<string, string>> | (() => Readonly<Record<string, string>>)
 
 export interface CliAcpLimits {
   /** Idle dispose of a bot's process (the bot's FIFO is checked first). */
@@ -177,14 +154,6 @@ interface Live {
 
 const CANCELLED: PermissionVerdict = { outcome: { outcome: 'cancelled' } }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function toError(value: unknown): Error {
-  return value instanceof Error ? value : new Error(String(value))
-}
-
 function pickOption(options: readonly PermissionOption[], kinds: readonly string[]): string | undefined {
   for (const kind of kinds) {
     const option = options.find((candidate) => candidate.kind === kind)
@@ -222,6 +191,18 @@ export function parsePermission(params: unknown): PermissionParams | null {
     ? toolCall.name
     : typeof toolCall.kind === 'string' ? toolCall.kind : 'other'
   return { toolCallId, toolName, title, options }
+}
+
+/** The agent's own explanation inside a JSON-RPC error's `data` (`data.details` / `data.message`, or a string `data`), cut and stripped of control characters; undefined when there is none. */
+export const AGENT_ERROR_DETAIL_MAX_CHARS = 400
+export function agentErrorDetail(data: unknown): string | undefined {
+  const raw = typeof data === 'string' ? data
+    : isRecord(data) && typeof data.details === 'string' ? data.details
+    : isRecord(data) && typeof data.message === 'string' ? data.message : ''
+  // Same stripping as an approval card: a bidi override must not reorder the agent's explanation.
+  const flat = stripInvisible(raw).trim()
+  if (flat.length === 0) return undefined
+  return flat.length <= AGENT_ERROR_DETAIL_MAX_CHARS ? flat : `${flat.slice(0, AGENT_ERROR_DETAIL_MAX_CHARS - 1)}…`
 }
 
 export type StopReason = 'end_turn' | 'max_tokens' | 'refusal' | 'cancelled' | 'max_turn_requests'
@@ -271,16 +252,6 @@ export function composeTurnPrompt(parts: { readonly soul: string; readonly memor
   return sections.join('\n\n---\n\n')
 }
 
-export function cliSection(botId: string, cliPath: string): string {
-  return [
-    '## bot-rooms CLI (local; already authenticated through the environment — never print the token)',
-    `- Remember something: node "${cliPath}" memory-write --bot-id ${botId} --text "<note>"`,
-    `- Update a work item: node "${cliPath}" item-update --bot-id ${botId} --item-id <itemId> [--to <status>] [--note "<text>"] [--comment "<text>"]`,
-    `- Ask the human about an item: node "${cliPath}" item-ask --bot-id ${botId} --item-id <itemId> --questions '<json array of {prompt, options}>'`,
-    `- Answer a hand-off: node "${cliPath}" handoff-reply --bot-id ${botId} --handoff-id <id> --accept <true|false> [--reason "<text>"]`,
-  ].join('\n')
-}
-
 export function workerPrompt(parts: { readonly botName: string; readonly task: string; readonly cliPath: string | undefined; readonly dispatchId: string | undefined }): string {
   const cli = parts.cliPath === undefined || parts.dispatchId === undefined
     ? ''
@@ -304,24 +275,8 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
   const workers = new Set<Live>()
   const outputs = new Map<string, string>()
   const cliSections = new Map<string, string>()
-  const baseEnv = (): Readonly<Record<string, string>> => (typeof options.env === 'function' ? options.env() : options.env ?? {})
-  /**
-   * The env of one spawn: the shared explicit env, the identity markers, and — when a registry is
-   * wired — a token minted for exactly this process. A per-spawn token is the only credential the
-   * child holds, so it can never speak for another bot (design 3.4 `ToolContext.botId` 不可伪造).
-   */
-  const spawnEnv = (botId: string, dispatchId: string | undefined): { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined } => {
-    const token = options.issueToken?.({ botId, dispatchId })
-    return {
-      token,
-      env: {
-        ...baseEnv(), [CLI_ENV.botId]: botId,
-        ...(dispatchId === undefined ? {} : { [CLI_ENV.dispatchId]: dispatchId }),
-        // Without a minted token the env's own token (if any) stays, so a test double can supply one.
-        ...(token === undefined ? {} : { [CLI_ENV.token]: token }),
-      },
-    }
-  }
+  const spawnEnv = (botId: string, dispatchId: string | undefined): { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined } =>
+    spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId }, options.issueToken)
   const revoke = (token: string | undefined): void => {
     if (token !== undefined) options.revokeToken?.(token)
   }
@@ -335,8 +290,6 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     }
     return section
   }
-
-  const causeOf = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason))
 
   /* ------------------------------------------------------------------ teardown ladder */
 
@@ -478,7 +431,12 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
   function openError(error: unknown, stage: 'spawn' | 'initialize' | 'authenticate' | 'session'): BackendOpenError {
     if (error instanceof BackendOpenError) return error
     if (error instanceof ConnectionClosed) return new BackendOpenError('protocol', false, `${stage}: ${error.message}`)
-    if (error instanceof JsonRpcError) return new BackendOpenError('config', false, `${stage}: agent error ${String(error.code)}: ${error.message}`)
+    if (error instanceof JsonRpcError) {
+      // The agent's own explanation often rides in `error.data` (a real `ws acp` answers `authenticate` with -32603 "Internal error" and
+      // `data.details: "Authentication not implemented"`); without it the room only learns "Internal error".
+      const detail = agentErrorDetail(error.data)
+      return new BackendOpenError('config', false, `${stage}: agent error ${String(error.code)}: ${error.message}${detail === undefined ? '' : ` (${detail})`}`)
+    }
     return new BackendOpenError('protocol', false, `${stage}: ${causeOf(error)}`)
   }
 

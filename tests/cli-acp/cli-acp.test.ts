@@ -14,7 +14,7 @@ import { BackendOpenError, TurnCancelled, TurnFailed, type ApprovalOutcome, type
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_ENV } from '../../shared/protocol/cli.ts'
 import { createBackends } from '../../host/backends/index.ts'
-import { composeTurnPrompt, createCliAcpBackend, permissionVerdict, type CliAcpBackendOptions, type Log } from '../../host/backends/cli-acp/index.ts'
+import { AGENT_ERROR_DETAIL_MAX_CHARS, agentErrorDetail, composeTurnPrompt, createCliAcpBackend, permissionVerdict, type CliAcpBackendOptions, type Log } from '../../host/backends/cli-acp/index.ts'
 import { createNodeSpawn, fakeAcpServer } from './helpers/node-spawn.ts'
 
 const SOUL = 'You are Ada, a terse assistant.'
@@ -115,6 +115,29 @@ describe('cli-acp handshake', () => {
     const session = await backend.open({ bot: botFor(['--mode', 'echo', '--auth']), cwd: '/tmp' }, makeSink())
     const output = await session.deliver(turn('op-1', 'hi'), new AbortController().signal)
     assert.equal(output.text, 'turn 1: hi')
+  })
+
+  it('a rejected authenticate fails the open with the agent\'s own explanation from error.data (S3: a real ws acp answers -32603 "Internal error" + data.details)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    await assert.rejects(backend.open({ bot: botFor(['--mode', 'auth-reject', '--auth']), cwd: '/tmp' }, makeSink()), (error: unknown) => {
+      assert.ok(error instanceof BackendOpenError)
+      assert.equal(error.kind, 'config')
+      assert.equal(error.retryable, false)
+      assert.match(error.message, /authenticate: agent error -32603: JsonRpcError\(-32603\): Internal error \(Authentication not implemented\)/u)
+      return true
+    })
+    // The agent's explanation is the only text a reader of the failure has; it is in the pure helper too.
+    assert.equal(agentErrorDetail({ details: 'Authentication not implemented' }), 'Authentication not implemented')
+    assert.equal(agentErrorDetail({ message: 'login required' }), 'login required')
+    assert.equal(agentErrorDetail('plain text data'), 'plain text data')
+    assert.equal(agentErrorDetail({ details: ' \u0007 ' }), undefined, 'only control characters → no detail')
+    // S6: a bidi override must not reorder the explanation a human reads in the room.
+    assert.equal(agentErrorDetail({ details: 'run \u202Ews providers login\u202C first' }), 'run ws providers login first')
+    assert.equal(agentErrorDetail(undefined), undefined)
+    assert.equal(agentErrorDetail({ other: 1 }), undefined)
+    assert.equal(agentErrorDetail({ details: 'x'.repeat(500) })?.length, AGENT_ERROR_DETAIL_MAX_CHARS, 'the detail is cut')
   })
 
   it('fails with BackendOpenError (not retryable) when the agent speaks an unknown protocol version', async (t: TestContext) => {

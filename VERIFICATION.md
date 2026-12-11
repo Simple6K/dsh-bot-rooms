@@ -219,3 +219,48 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 本轮发现并修复（详见 DECISIONS.md「真机验收修复」）：A-1 默认模型路由缺凭据/缺默认选择 → 自动选登录路由；A-2 回合失败原因被笼统文案掩盖 → 透出 `agent/error` 原文；A-3 bot / worker 没有宿主工具（无 shell）→ 挂载默认 agent 预设；A-4 worker 路径同样的模型问题；A-5 派工文案把 worker 指向主检出；A-6 缺「补课」标签；A-7 状态灯失败后不复位。
 
 已知：`tests/app/final-review.test.ts` 的「F32 owner-left」用例在全量并发下偶发失败（单跑 3/3、全量 2/2 通过），时序敏感，未定位。
+
+## 外部 agent 真机验收（ccb-dev / ws）· 2026-12-12
+
+环境：隔离 profile `bot-rooms`，dsh 0.2.3-alpha.4，dsh-better-sidebar 0.34.0-alpha.4；`pnpm build` 后按通用规则重启（`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open --port 3099`，日志 `/tmp/dsh-bot-rooms-startup.log`；本会话全程的打码副本 `docs/verification/ext-agents-2026-12-12/dsh-startup-and-session.log`）。启动日志：`plugin.loaded → effect.storage {ok:true} → effect.beforeCliRoutes → effect.routes → app.recovered → routes.registered {storage:true, routes:[ping,events,cmd,state,resource,cli/*], cliAcp:true, claudeStreamJson:true}`。真实 CLI：`ccb-dev` 2.7.1（Claude Code，配置目录 `~/.ccb-dev`，已有登录）、`ws` 0.0.0--202611270913（`ws acp`）。浏览器：ego-browser，面板「机器人房间」。截图：`verification/acceptance-2026-12-11/ext-*.png`。日志里的 token 形状字符串：0（启动 URL 行的 `token=` 已打码；回合结束后 `/tmp` 无残留的 mcp-config；无 ccb-dev / ws 子进程残留）。
+
+| # | 验收项 | 结果 | 耗时 / 日志 | 证据 |
+|---|---|---|---|---|
+| ① | 「＋ 新建」bot 表单的 agent 选择器四项并列：`dsh-agent`「DSH 自带 agent」/ `claude-code`「Claude Code（本地 claude CLI，stream-json）」/ `ccb-dev`「CCB Dev（本地 ccb-dev CLI，stream-json）」/ `cli-acp`「ACP CLI（外部 CLI agent）」；选 Claude Code → 说明「Claude Code：本地 claude CLI，stream-json」+ 预填命令 `claude`；选 CCB Dev → 说明「CCB Dev：本地 ccb-dev CLI，stream-json」+ 预填命令 `ccb-dev` | ✅ | — | `ext-1a`（默认）、`ext-1b`（Claude Code）、`ext-1c`（CCB Dev）、`ext-1d`（四项展开） |
+| ② | 建 bot `CCB`（CCB Dev，命令 `ccb-dev`，SOUL「你是 CCB，回答简短。」）、`Ws`（ACP CLI，命令 `ws`，args 一行 `acp`，SOUL「你是 Ws，回答简短。」）；建房间「外部 agent 验收」，成员 CCB + Ws，模式「只回被@的」；bot 列表带种类标签「CCB Dev」「ACP CLI」 | ✅ | bot 137 ms / 130 ms，房间 130 ms；toast「已创建 Bot CCB」「已创建 Bot Ws」「已创建房间 外部 agent 验收」「人设已保存」×2 | `ext-2a`–`ext-2g` |
+| ③ | `@CCB` 自我介绍并说出它是哪个 CLI → 真实回复「我是 CCB，一个在机器人房间里协助处理软件工程任务的编码助手，通过 Claude Code CLI（命令行程序）运行。」 | ✅ | 04:08:08 发 → 04:08:13 回（≈5 s）；`turn.reserved → post.accepted → backend.open {kind:"ccb-dev"} ×2 → turn.delivered → backend.spawn {kind:"ccb-dev", resumed:false} → backend.result {subtype:"success", isError:false, numTurns:1} → turn.done` | `ext-3-ccb-intro-reply.png` |
+| ④ | `@CCB 我上一句问你的是什么？` → 回复原样复述上一句 → `--resume` 续聊成立 | ✅ | ≈6.5 s；`backend.spawn {kind:"ccb-dev", resumed:true}`（本轮不再 `backend.open`）；回复「你上一句问的是：“@CCB 请用一句话自我介绍，并说出你是通过哪个 CLI（命令行程序）在运行的。”」 | `ext-4-ccb-resume-second-turn.png` |
+| ⑤ | `@Ws` 同样两句 → ws acp 经 ACP 真实回复与续聊 | ❌ 本机 ws 无法出回合 | 握手到 `authenticate` 即失败：ws 的 `authMethods` 为 `[{id:'workspace-login', …}]`（无 `type`，ACP 1.4 视为 agent 方法），适配器发 `authenticate {methodId:"workspace-login"}`，ws 回 `-32603 "Internal error"` + `data.details:"Authentication not implemented"`；`ws providers list` = 0 credentials。日志：`backend.closed {clean:true}` → `backend.failed {reason:"BackendOpenError(config): authenticate: agent error -32603: … (Authentication not implemented)"}`（S3-5 把 ws 自己的解释带了出来）。房间：Ws 的回合失败 + 重试按钮，Ws 灯 `error`。与 `DECISIONS.md` S3-6 的两条环境限制一致（未登录；MIDEA 构建的模型白名单要走内网）——登录需要用户的凭据，本轮不代做 | `ext-5a-ws-intro.png` |
+| ⑥ | `@CCB` 让它在回复里 `@Ws` 交接 → Ws 应答 | ⚠️ 交接成立，Ws 应答 ❌（同 ⑤） | CCB 回复「@Ws 请交接：请报一下自己的名字。…」（≈8 s）；`turn.reserved {trigger:"handoff"} → handoff.woken {to:[Ws]}` → 系统帖「已交接给 Ws」→ Ws 的交接回合以 ⑤ 同一原因失败。注意：我这条消息里直接写了 `@Ws`，所以 Ws 还被 @ 本身唤醒了一次并先失败（开头 @ 的规则如此，非缺陷） | `ext-6-ccb-handoff-to-ws.png` |
+| ⑦ | 提问卡：`@CCB 请用你的提问工具问我一个问题：今天还是明天？只要这两个选项。` → 房间出现提问卡 → 点「今天」→ 提交 → CCB 收到答案并继续 | ✅ | 卡 ≈5.5 s：`backend.prompt {toolName:"AskUserQuestion", question:true}`；卡 `data-bot-rooms-question-kind="turn"`，header「时间选择」，选项「今天 — 选择今天」「明天 — 选择明天」，未选时「提交回答」禁用 + 「每道题都选至少一项后才能提交」；点「今天」→ 提交（卡离开 open 528 ms）→ `command.done {type:"item.answer"}` → 卡 `answered` 显示「今天」→ ≈4.5 s 回复「已用提问工具问了你…你的回答是：**今天**。」；`backend.result {numTurns:2}`；期间 CCB 灯 `waiting` | `ext-7a`（open）、`ext-7b`（picked）、`ext-7c`（answered + 回复） |
+| ⑧a | default 权限下需要批准的操作：`@CCB 请用 Write 工具新建 /tmp/ext-acceptance-approval/allow.txt 写入一行 hello` → 审批卡 → 点「允许」→ 完成 | ✅ | 卡 ≈4.3 s：`backend.prompt {toolName:"Write", question:false}`；卡「审批请求 · Write · file_path: /tmp/ext-acceptance-approval/allow.txt · 允许 / 拒绝 / 总是允许此工具」，点允许时磁盘上还没有文件；点「允许」（161 ms）→ `command.done {type:"approval.decide"}` → 卡 `allowed` → ≈3.9 s 回复「已完成」；磁盘 `allow.txt` = `hello\n`。default 模式确实把工作目录之外的 Write 判为 ask 并把请求送达了房间（没有被直接放行，也没有不问就拒） | `ext-8a`（pending）、`ext-8b`（allowed + 回复） |
+| ⑧b | 再来一次点「拒绝」→ 它收到拒绝并说明 | ✅ | 第二张卡 ≈5.3 s（`Write /tmp/ext-acceptance-approval/reject.txt`）；点「拒绝」→ 卡 `rejected` → ≈3.8 s 回复「未完成：写入 …/reject.txt 的请求被你拒绝了，文件没有创建。」；磁盘上 `reject.txt` 不存在（ENOENT） | `ext-8c`（第二张 pending）、`ext-8d`（rejected + 回复） |
+| ⑨ | bot 失败时系统帖显示真实原因 | ✅ | ⑤ / ⑥ 的三次失败各一张系统帖，原文：「Ws 回合失败：backend open failed: BackendOpenError: BackendOpenError(config): authenticate: agent error -32603: JsonRpcError(-32603): Internal error (Authentication not implemented)」；失败的人帖带「回合失败」+「重试」 | `ext-9-system-post-real-reason.png` |
+
+本轮修掉的：新建 bot 表单被选择器撑破——I1 之后每个选项的文字变长（「Claude Code（本地 claude CLI，stream-json）」），`<select>` 的固有宽度把表单推到 297 px、超出 250 px 的左栏，表单被裁掉右侧且左栏出现横向滚动（`.br-rail` 的 `overflow-y:auto` 连带 `overflow-x`）。`client/styles.css` 加三条规则：`.br-agent select { min-width:0; max-width:100% }`、`.br-sec h4 { flex-wrap:wrap }`、`.br-sec h4 .br-form { flex:1 1 100%; min-width:0 }`——表单落到「Bots」标题下一行、宽 201 px，`scrollWidth` 241 ≤ 250，无横向滚动（量过修前 / 修后坐标）。
+
+本轮真机共 6 次真实 ccb-dev 回合（③ ④ ⑥ ⑦ ⑧a ⑧b），全部 `subtype:"success"`、`isError:false`；每回合一个子进程，第 2 次起 `resumed:true`。
+
+未验 / 边界：`ws acp` 的回合与续聊（⑤，环境：未登录 + 内网模型白名单，见上）；`claude-code` kind 的真实 `claude`（本机未装，与 ccb-dev 共用同一后端）；「总是允许此工具」未在真机点过；多题 / 多选提问卡只在 S2 验过，本轮未重做。留在隔离 profile 里的测试数据：bot `CCB`、`Ws`，房间「外部 agent 验收」（13 帖），`/tmp/ext-acceptance-approval/` 已随清理删除。
+
+全量：`pnpm build` 0 错、`pnpm typecheck` 0 错、`pnpm test` 445 / 445（443 pass + 2 skip：`tests/real/ws-acp.test.ts` 的两条环境 skip，原因同 ⑤）。
+
+## S6 复验：审查修复 · 外部 agent（2026-12-12）
+
+环境：同上一节（隔离 profile `bot-rooms`，dsh 0.2.3-alpha.4，ego-browser）。`pnpm build` 后重启隔离实例，启动日志 `plugin.loaded → … → routes.registered {…, claudeStreamJson:true}`；本会话打码日志 `docs/verification/s6-2026-12-12/dsh-startup-and-session.log`（≥ 32 位的 base64 / hex 串 0 个）。截图 `verification/acceptance-2026-12-11/ext-10*` / `ext-11*`。复验只覆盖本轮改动影响的项；③④⑦⑧ 等未受影响的项沿用上一节的结果。
+
+| # | 验收项 | 结果 | 耗时 / 日志 | 证据 |
+|---|---|---|---|---|
+| ① | 编辑器 CCB（CCB Dev）的 args 框下有一行拒绝清单；左栏不被撑宽 | ✅ | 提示文字「Claude Code / CCB Dev 拒绝这些参数（它们会让 CLI 绕过房间的审批卡 / 提问卡）：--dangerously-skip-permissions, …」；`.br-form` 201 px、`.br-rail` `scrollWidth` 241 = `clientWidth`；ACP CLI 的 bot（Ws）编辑器没有这行 | `ext-10b`、`ext-10c`（新建表单，选 CCB Dev，预填 `ccb-dev`） |
+| ② | 在 args 里写 `--dangerously-skip-permissions` 后「保存资料」→ 被拒绝，bot 不变 | ✅ | toast「请求被拒绝：agent kind 'ccb-dev' does not take --dangerously-skip-permissions: it would bypass the room's approval cards (refused: …)」；换到 Ws 再切回 CCB，args 仍为空 | `ext-10a` |
+| ③ | 审批卡的「总是允许此工具」现在是真的：`@CCB 请用 Write 工具新建 /tmp/s6-acceptance/allow-always.txt …` → 卡 → 勾「总是允许此工具」+「允许」→ 文件写出 + 回复 | ✅ | 卡 ≈3.9 s（`backend.prompt {toolName:"Write", question:false}`），点允许时磁盘上还没有文件；勾选 + 允许 → `command.done {type:"approval.decide"}` → 卡 `allowed` → ≈3.4 s 回复「已完成：/tmp/s6-acceptance/allow-always.txt 已新建并写入一行 hello。」；磁盘 `allow-always.txt` = `hello\n`；`backend.result {subtype:"success"}` | `ext-11a`（卡 + 复选框）、`ext-11b` |
+| ④ | 第二次同类请求不再出卡：`@CCB 再用 Write 工具新建 /tmp/s6-acceptance/allow-second.txt …` → 直接完成 | ✅ | 无新卡；日志 `backend.promptAllowedByAllowlist {"toolName":"Write"}` → `backend.result {subtype:"success", numTurns:2}`；≈12 s 回复「已完成…second。」；磁盘 `allow-second.txt` = `second\n` | `ext-11c` |
+| ⑤ | allowlist 只放行被勾选的那个工具：`@CCB 请用 Edit 工具把 …/allow-second.txt 里的 second 改成 edited` → CCB 先要 `Read` → 仍然出卡 → 拒绝 → 不改 | ✅ | 卡 ≈5.8 s「Write 之外的 Read · file_path: /tmp/s6-acceptance/allow-second.txt」；点「拒绝」→ 卡 `rejected` → 回复「未完成：Edit 前需要先读取该文件，但我对 … 的读取请求被你拒绝了，所以没有进行修改。」；文件仍是 `second\n` | `ext-11d`、`ext-11e` |
+
+本轮真机共 3 次真实 ccb-dev 回合（③④⑤），全部 `subtype:"success"`，每回合一个子进程、`resumed:true`。
+
+留在隔离 profile 里的测试数据：bot `CCB` 的 allowlist 现在含 `Write`（③ 勾选的结果，`~/.dsh/data/dsh_bot_rooms/` 的 `allowlist` 表）；房间「外部 agent 验收」28 帖（S4 结束时 20 帖 + 本轮 8 帖）。`/tmp/s6-acceptance/` 已删除。实例仍在 3099 运行，无 ccb-dev / ws 子进程残留。
+
+未验 / 边界：`kill -9` 残留目录的清理只在单测里验（真机不杀 host）；成功正文 / 提问卡里出现 token 的情形只有假 CLI 用例（真实 agent 不会打印 token）；多题 / 多选提问卡本轮未重做；ws 的回合与 `claude` 官方 CLI 仍未验（原因同上一节）。
+
+全量：`pnpm build` 0 错、`pnpm typecheck` 0 错、`pnpm test` 460 条（458 pass + 2 skip：`tests/real/ws-acp.test.ts` 的环境 skip）。注意：`tests/real/ccb-dev.test.ts` 的「SOUL 以 MARLO 结尾」用例依赖真实模型服从人设，全量那一次三次都没 obey、单跑一次即过——见 `DECISIONS.md` S6 的说明。

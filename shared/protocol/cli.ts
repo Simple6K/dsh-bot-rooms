@@ -75,6 +75,16 @@ export const CLI_REQUEST_SCHEMAS = {
     accept: z.boolean(),
     reason: z.string().max(LIMITS.itemTextMax).optional(),
   }),
+  /**
+   * S2: what the per-child prompt MCP server (`--permission-prompt-tool mcp__bot_rooms_prompt__bot_rooms_prompt`)
+   * forwards — Claude Code calls it with exactly `{tool_name, input, tool_use_id}` (`print.ts:4433-4442`).
+   * The body carries no identity: the token of the child decides whose turn answers (`CliIdentity.botId`).
+   */
+  'prompt': z.object({
+    tool_name: z.string().min(1).max(200),
+    input: z.record(z.string(), z.unknown()),
+    tool_use_id: id.optional(),
+  }),
 } as const
 
 export type CliRequest = { [V in CliVerb]: z.infer<(typeof CLI_REQUEST_SCHEMAS)[V]> & { readonly type: V } }[CliVerb]
@@ -90,6 +100,24 @@ export interface CliFailure {
   readonly code: string
   readonly message?: string | undefined
 }
+
+/**
+ * S2: the `prompt` verb's result — the text the MCP server hands back to Claude Code, i.e. its
+ * `PermissionAllowResult` / `PermissionDenyResult` (`claude-code/src/utils/permissions/PermissionPromptToolResultSchema.ts:44-73`).
+ * Allow must carry an `updatedInput` (an empty object would be replaced by the original input, `:110-111`).
+ */
+export const CliPromptReplySchema = z.discriminatedUnion('behavior', [
+  z.object({ behavior: z.literal('allow'), updatedInput: z.record(z.string(), z.unknown()) }),
+  z.object({ behavior: z.literal('deny'), message: z.string() }),
+])
+export type CliPromptReply = z.infer<typeof CliPromptReplySchema>
+
+/** Env names of the per-child prompt MCP server (`--mcp-config` `env`): where to call back and with which token. */
+export const PROMPT_ENV = {
+  url: 'BOT_ROOMS_PROMPT_URL',
+  token: 'BOT_ROOMS_PROMPT_TOKEN',
+  timeoutMs: 'BOT_ROOMS_PROMPT_TIMEOUT_MS',
+} as const
 
 /** Parses one verb body; throws `BotRoomsError('invalidRequest')` with the zod message. */
 export function parseCliRequest(verb: CliVerb, body: unknown): CliRequest {

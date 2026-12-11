@@ -46,8 +46,8 @@ export function resourceUrl(query: ResourceQuery): string {
   return `${ROUTES.resource}?${params.toString()}`
 }
 
-/** CLI verbs the ACP worker subprocess calls (design 3.5 tool reach, ADR-13). */
-export const CLI_VERBS = ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply'] as const
+/** CLI verbs the ACP worker subprocess calls (design 3.5 tool reach, ADR-13); `prompt` is the per-child prompt MCP server's callback (S2). */
+export const CLI_VERBS = ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply', 'prompt'] as const
 export type CliVerb = (typeof CLI_VERBS)[number]
 
 export function cliRoutePath(verb: CliVerb): string {

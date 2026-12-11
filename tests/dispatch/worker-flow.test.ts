@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { after, describe, it } from 'node:test'
 import type { WebRoute, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { CLI_TOKEN_HEADER } from '../../shared/protocol/cli.ts'
+import { CLI_VERBS } from '../../shared/protocol/routes.ts'
 import type { ApiRequest, ApiResponse } from '../../host/api/routes.ts'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
 import { createBackends } from '../../host/backends/index.ts'
@@ -116,7 +117,7 @@ describe('S6 worker flow: dispatch → git worktree → cli-acp worker → CLI p
     const address = server.address()
     const origin = typeof address === 'object' && address !== null ? `http://127.0.0.1:${String(address.port)}` : ''
     childEnv = { DSH_BOT_ROOMS_TOKEN: token, DSH_BOT_ROOMS_CLI_URL: origin, DSH_BOT_ROOMS_CLI: BIN }
-    assert.equal(routes.size, 6)
+    assert.equal(routes.size, CLI_VERBS.length)
     // The CLI is reachable with the token and refused without it.
     const refused = await fetch(`${origin}/dsh-bot-rooms/cli/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispatchId: 'disp-none', text: 'x' }) })
     assert.equal(refused.status, 401)

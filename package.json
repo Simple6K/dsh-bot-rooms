@@ -18,6 +18,7 @@
   "files": [
     "lib/index.js",
     "lib/client.js",
+    "lib/prompt-server.mjs",
     "lib/**/*.js.map",
     "bin/bot-rooms.mjs",
     "cordis.patch.yml"

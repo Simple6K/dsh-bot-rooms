@@ -5,8 +5,10 @@
  * through a callback so this module never imports `host/rooms` (3.2 edge table).
  */
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
+import { CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
-import type { Bot } from '../../shared/domain/types.ts'
+import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
+import type { AgentRef, Bot } from '../../shared/domain/types.ts'
 import type { BotImportPack, BotsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
 import { fitMemoryDelta, toBot, type BotRecord, type Storage } from '../storage/index.ts'
@@ -31,6 +33,37 @@ export function avatarColorFor(name: string): string {
 }
 
 const OPHISTORY_MAX = 64
+
+/**
+ * The one start flag a Claude Code–family kind refuses, if any: a permission-bypassing flag by name, in either spelling
+ * (`--flag value` / `--flag=value`). Such a flag makes the CLI skip the permission prompt tool, so the room would never see
+ * an approval or question card for that bot — the opposite of what the editor and README promise.
+ */
+export function refusedStreamJsonFlag(args: readonly string[]): string | undefined {
+  return args.find((arg) => CLAUDE_STREAM_JSON_REFUSED_FLAGS.includes(arg.includes('=') ? arg.slice(0, arg.indexOf('=')) as string : arg))
+}
+
+/**
+ * The stored form of a binding. Every external kind keeps its own kind, command and a copied `args`
+ * (an unknown kind never collapses into dsh-agent); the Facade is also called without the wire's zod
+ * in front of it, so a blank command is refused here too (`invalidRequest`).
+ */
+export function agentRecordOf(agent: AgentRef): BotRecord['agent'] {
+  if (agent.kind === 'dsh-agent') return { kind: 'dsh-agent' }
+  if (agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
+  const command = agent.command.trim()
+  if (command === '') throw new BotRoomsError('invalidRequest', `agent kind '${agent.kind}' needs a start command`)
+  if (!Array.isArray(agent.args) || agent.args.some((arg) => typeof arg !== 'string')) {
+    throw new BotRoomsError('invalidRequest', `agent kind '${agent.kind}' takes arguments as an array of strings`)
+  }
+  if (agent.kind === 'claude-code' || agent.kind === 'ccb-dev') {
+    const refused = refusedStreamJsonFlag(agent.args)
+    if (refused !== undefined) {
+      throw new BotRoomsError('invalidRequest', `agent kind '${agent.kind}' does not take ${refused}: it would bypass the room's approval cards (refused: ${CLAUDE_STREAM_JSON_REFUSED_FLAGS.join(', ')})`)
+    }
+  }
+  return { kind: agent.kind, command, args: [...agent.args] }
+}
 
 export function createBots(deps: BotsDeps): BotsFacade {
   const table = deps.storage.bots
@@ -109,9 +142,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
       if (nameTaken(name)) throw new BotRoomsError('NameTaken', name)
       if (table.size >= LIMITS.botsMax) throw new BotRoomsError('TooManyBots', `${table.size} >= ${LIMITS.botsMax}`)
       const id = newId('bot')
-      const agent: BotRecord['agent'] = input.agent?.kind === 'cli-acp'
-        ? { kind: 'cli-acp', command: input.agent.command, args: [...input.agent.args] }
-        : { kind: 'dsh-agent' }
+      const agent: BotRecord['agent'] = input.agent === undefined ? { kind: 'dsh-agent' } : agentRecordOf(input.agent)
       const record: BotRecord = {
         id,
         name,
@@ -137,7 +168,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
         ...(patch.avatarColor === undefined ? {} : { avatarColor: patch.avatarColor }),
         ...(patch.workingDirs === undefined ? {} : { workingDirs: [...patch.workingDirs] }),
         ...(patch.paused === undefined ? {} : { paused: patch.paused }),
-        ...(patch.agent === undefined ? {} : { agent: patch.agent.kind === 'cli-acp' ? { kind: 'cli-acp' as const, command: patch.agent.command, args: [...patch.agent.args] } : { kind: 'dsh-agent' as const } }),
+        ...(patch.agent === undefined ? {} : { agent: agentRecordOf(patch.agent) }),
       })), retryOptions)
       deps.onEvent?.('bot.saved', botId)
       return requireBot(botId)

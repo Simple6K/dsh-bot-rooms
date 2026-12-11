@@ -3,6 +3,7 @@
  * Shared by the main panel and both tab bodies; the typed registration rejects a missing key.
  */
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { AgentKind } from '../shared/protocol/enums.ts'
 
 /** Keys of namespace `botRooms`; zh / en list exactly these. */
 export type BotRoomsLocaleKey =
@@ -21,9 +22,10 @@ export type BotRoomsLocaleKey =
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
-  | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.workerTitle'
+  | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle'
   | 'editor.paused' | 'editor.workingDirs' | 'editor.homeDir' | 'editor.saveProfile' | 'editor.soul' | 'editor.soulCount' | 'editor.saveSoul'
-  | 'editor.backend' | 'editor.backend.dsh-agent' | 'editor.backend.cli-acp' | 'editor.backendUnavailable' | 'editor.command' | 'editor.args' | 'editor.needCommand'
+  | 'editor.backend' | `editor.backend.${AgentKind}` | `editor.backendHint.${AgentKind}` | 'editor.backendUnavailable' | 'editor.command' | 'editor.args' | 'editor.argsRefused' | 'editor.needCommand'
+  | `agent.${AgentKind}`
   | 'editor.memory' | 'editor.memoryHint' | 'editor.replaceMemory' | 'editor.skillImport' | 'editor.skillName' | 'editor.importSkill' | 'editor.openHint'
   | 'items.overviewHint' | 'items.doneMeans' | 'items.answerInStream' | 'items.answered' | 'items.postNotLoaded'
   | 'items.status.planned' | 'items.status.working' | 'items.status.waiting' | 'items.status.needs_you' | 'items.status.done' | 'items.status.canceled'
@@ -133,15 +135,27 @@ export const DICTIONARY = {
     'card.noAnswer': '未回答',
     'card.answer': '提交回答',
     'card.answerAll': '每道题都选至少一项后才能提交',
+    'card.dismiss': '拒绝回答',
     'card.workerTitle': 'Worker 进度',
     'editor.paused': '暂停（不进受众、不交接）',
     'editor.backend': '后端（只绑 agent，不选模型）',
-    'editor.backend.dsh-agent': '内置 agent（dsh-agent）',
-    'editor.backend.cli-acp': '外部 CLI agent（ACP）',
-    'editor.backendUnavailable': '这个 Bot 的后端不可用：cli-acp 已关闭，或本机没有子进程服务',
+    'editor.backend.dsh-agent': 'DSH 自带 agent',
+    'editor.backend.claude-code': 'Claude Code（本地 claude CLI，stream-json）',
+    'editor.backend.ccb-dev': 'CCB Dev（本地 ccb-dev CLI，stream-json）',
+    'editor.backend.cli-acp': 'ACP CLI（外部 CLI agent）',
+    'editor.backendHint.dsh-agent': 'DSH 自带 agent：dsh 的 agent loop（dsh-agent）',
+    'editor.backendHint.claude-code': 'Claude Code：本地 claude CLI，stream-json',
+    'editor.backendHint.ccb-dev': 'CCB Dev：本地 ccb-dev CLI，stream-json',
+    'editor.backendHint.cli-acp': 'ACP CLI：任一支持 ACP 的外部 CLI agent（cli-acp）；启动命令自己填',
+    'editor.backendUnavailable': '这个 Bot 的后端不可用：外部 CLI 后端已关闭，或本机没有子进程服务',
     'editor.command': '启动命令（绝对路径或 PATH 里的命令）',
     'editor.args': '启动参数（每行一个）',
+    'editor.argsRefused': 'Claude Code / CCB Dev 拒绝这些参数（它们会让 CLI 绕过房间的审批卡 / 提问卡）：{flags}',
     'editor.needCommand': '外部 agent 需要一个启动命令',
+    'agent.dsh-agent': 'DSH 自带',
+    'agent.claude-code': 'Claude Code',
+    'agent.ccb-dev': 'CCB Dev',
+    'agent.cli-acp': 'ACP CLI',
     'editor.workingDirs': '工作目录（每行一个绝对路径）',
     'editor.homeDir': '家目录：{path}',
     'editor.saveProfile': '保存资料',
@@ -283,15 +297,27 @@ export const DICTIONARY = {
     'card.noAnswer': 'No answer',
     'card.answer': 'Submit answer',
     'card.answerAll': 'Pick at least one option for every question before submitting',
+    'card.dismiss': 'Decline to answer',
     'card.workerTitle': 'Worker progress',
     'editor.paused': 'Paused (never in an audience, never handed off to)',
     'editor.backend': 'Backend (an agent binding, never a model)',
-    'editor.backend.dsh-agent': 'Built-in agent (dsh-agent)',
-    'editor.backend.cli-acp': 'External CLI agent (ACP)',
-    'editor.backendUnavailable': 'This bot\'s backend is unavailable: cli-acp is disabled, or there is no subprocess service',
+    'editor.backend.dsh-agent': 'DSH built-in agent',
+    'editor.backend.claude-code': 'Claude Code (local claude CLI, stream-json)',
+    'editor.backend.ccb-dev': 'CCB Dev (local ccb-dev CLI, stream-json)',
+    'editor.backend.cli-acp': 'ACP CLI (external CLI agent)',
+    'editor.backendHint.dsh-agent': 'DSH built-in agent: the dsh agent loop (dsh-agent)',
+    'editor.backendHint.claude-code': 'Claude Code: the local claude CLI over stream-json',
+    'editor.backendHint.ccb-dev': 'CCB Dev: the local ccb-dev CLI over stream-json',
+    'editor.backendHint.cli-acp': 'ACP CLI: any external CLI agent that speaks ACP (cli-acp); type its start command',
+    'editor.backendUnavailable': 'This bot\'s backend is unavailable: external CLI backends are disabled, or there is no subprocess service',
     'editor.command': 'Start command (absolute path or a command on PATH)',
     'editor.args': 'Start arguments (one per line)',
+    'editor.argsRefused': 'Claude Code / CCB Dev refuse these arguments (they would make the CLI bypass the room\'s approval / question cards): {flags}',
     'editor.needCommand': 'An external agent needs a start command',
+    'agent.dsh-agent': 'DSH built-in',
+    'agent.claude-code': 'Claude Code',
+    'agent.ccb-dev': 'CCB Dev',
+    'agent.cli-acp': 'ACP CLI',
     'editor.workingDirs': 'Working directories (one absolute path per line)',
     'editor.homeDir': 'Home: {path}',
     'editor.saveProfile': 'Save profile',

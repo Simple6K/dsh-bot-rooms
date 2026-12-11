@@ -9,6 +9,7 @@ import {
   DISPATCH_STATES, ITEM_EVENT_KINDS, ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS,
   QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES, WORKER_CARD_STATES,
 } from './enums.ts'
+import { EXTERNAL_AGENT_KINDS, type ExternalAgentKind } from './enums.ts'
 import { LIMITS } from './limits.ts'
 
 const id = z.string().min(1)
@@ -23,9 +24,11 @@ export type AuthorDto = z.infer<typeof AuthorDtoSchema>
 
 export const AgentRefDtoSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('dsh-agent') }),
-  z.object({ kind: z.literal('cli-acp'), command: z.string().min(1), args: z.array(z.string()).default([]) }),
+  // Every external kind has the same shape; each stays its own union member so it is a kind, not a mode.
+  ...EXTERNAL_AGENT_KINDS.map((kind) => z.object({ kind: z.literal(kind), command: z.string().min(1), args: z.array(z.string()).default([]) })),
 ])
 export type AgentRefDto = z.infer<typeof AgentRefDtoSchema>
+export type ExternalAgentRefDto = Extract<AgentRefDto, { kind: ExternalAgentKind }>
 
 export const BotDtoSchema = z.object({
   id,
@@ -37,7 +40,7 @@ export const BotDtoSchema = z.object({
   workingDirs: z.array(z.string()),
   agent: AgentRefDtoSchema,
   paused: z.boolean(),
-  /** Host-only: the bot's agent kind has no backend in this installation (cli-acp disabled / no subprocess). */
+  /** Host-only: the bot's agent kind has no backend in this installation (external CLI kinds disabled / no subprocess). */
   backendUnavailable: z.boolean().optional(),
 })
 export type BotDto = z.infer<typeof BotDtoSchema>
@@ -79,11 +82,15 @@ export const QuestionCardDtoSchema = z.object({
   type: z.literal('question'),
   state: z.enum(QUESTION_CARD_STATES),
   title: z.string(),
+  /** S2: a turn question card (no item) names its pending question here; `item.answer` with `postId` answers it. */
+  callId: id.optional(),
   questions: z.array(z.object({
     prompt: z.string(),
     options: z.array(z.string()),
     multi: z.boolean().optional(),
     recommended: z.number().int().nonnegative().optional(),
+    descriptions: z.array(z.string()).optional(),
+    header: z.string().optional(),
   })).min(1).max(LIMITS.askQuestionsMax),
   answer: z.array(z.string()).optional(),
 })

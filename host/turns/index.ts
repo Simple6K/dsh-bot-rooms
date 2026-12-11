@@ -18,7 +18,7 @@ import type { BotsFacade, ReserveOptions, TurnsFacade, TurnSettlement } from '..
 import { newId } from '../ids.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type HistoryReader, type TurnInput,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type HistoryReader, type QuestionOutcome, type TurnInput,
 } from '../ports.ts'
 import { toTurn, turnKey, type Storage, type TurnRecord } from '../storage/index.ts'
 import { withStorageRetry, type Sleeper, type RetryOptions } from '../storage/retry.ts'
@@ -85,6 +85,11 @@ export interface TurnsModule extends TurnsFacade {
   dispose(): Promise<void>
   /** A turn that never reached `delivered` gives its global reservation back here — the one settlement entry (I17). */
   settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<void>
+  /**
+   * S2: the human answered / dismissed a turn question card. Throws UnknownQuestion; calls the
+   * resolver exactly once with the picks (or the denial) and resumes the turn timer.
+   */
+  resolveQuestion(callId: string, outcome: QuestionOutcome): Promise<void>
 }
 
 interface Runtime {
@@ -102,6 +107,16 @@ interface ResolverEntry {
   readonly promise: Promise<ApprovalOutcome>
 }
 
+/** S2: the question twin of `ResolverEntry` — one entry per turn question card. */
+interface QuestionResolverEntry {
+  readonly resolve: (outcome: QuestionOutcome) => void
+  readonly turnOpId: string
+  readonly promise: Promise<QuestionOutcome>
+}
+
+/** What an unfinished turn leaves its open questions with (F9 / I19 for questions): the agent is told, never left waiting. */
+const QUESTION_TURN_ENDED: QuestionOutcome = { kind: 'denied', message: 'the turn ended before the question was answered' }
+
 const TERMINAL: readonly TurnState[] = ['done', 'failed', 'cancelled', 'unknown']
 
 export function createTurns(deps: TurnsDeps): TurnsModule {
@@ -117,6 +132,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const slots = new Map<string, string>()
   const fifo = new Map<string, Turn[]>()
   const resolvers = new Map<string, ResolverEntry>()
+  const questions = new Map<string, QuestionResolverEntry>()
   const listeners = new Set<(turnOpId: string, state: TurnState) => void>()
   const sessions = new Map<string, { readonly session: BackendSession }>()
   const runtime = new Map<string, Runtime>()
@@ -274,6 +290,39 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
             resolvers.delete(callId)
             entry.resolve('unavailable')
           }
+          // No card came out of the pause, so the turn's clock must run again (otherwise the rest of the turn has no timer).
+          resumeTimer(target.operationId)
+        })
+        return promise
+      },
+      onQuestion: (request) => {
+        // S2: the same ownership rule as an approval — the slot is the truth, the request's turnOpId only counts when it is this bot's.
+        const owner = slots.get(botId)
+        const ownerRecord = owner === undefined ? undefined : recordOf(owner)
+        const named = request.turnOpId.length > 0 ? recordOf(request.turnOpId) : undefined
+        const target = ownerRecord ?? (named !== undefined && named.botId === botId ? named : undefined)
+        // Fail closed: no live turn owns the question → the agent is denied, never answered by a default.
+        if (target === undefined) return Promise.resolve({ kind: 'denied', message: 'no live turn of this bot can take the question' } as const)
+        const callId = request.callId.length > 0 ? `${target.operationId}#${request.callId}` : newId('ask')
+        const standing = questions.get(callId)
+        // The same tool call of the same turn asking again waits on the first card (one card per call).
+        if (standing !== undefined && standing.turnOpId === target.operationId) return standing.promise
+        let decide: (outcome: QuestionOutcome) => void = () => undefined
+        const promise = new Promise<QuestionOutcome>((resolve) => { decide = resolve })
+        questions.set(callId, { resolve: decide, turnOpId: target.operationId, promise })
+        pauseTimer(target.operationId)
+        void deps.enqueueSystem(target.roomId, {
+          type: 'question-requested', roomId: target.roomId, callId, turnOpId: target.operationId, botId,
+          title: request.title, questions: request.questions,
+        }).catch((error: unknown) => {
+          console.error(`bot-rooms.turns: question-requested enqueue failed: ${String(error)}`)
+          const entry = questions.get(callId)
+          if (entry !== undefined) {
+            questions.delete(callId)
+            entry.resolve({ kind: 'denied', message: 'the question card could not be written' })
+          }
+          // Same as an approval: the card never came out, so the pause ends here.
+          resumeTimer(target.operationId)
         })
         return promise
       },
@@ -447,6 +496,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       resolvers.delete(callId)
       entry.resolve('cancelled')
     }
+    // S2: the same for the turn's open questions — the agent gets a deny, never a wait.
+    for (const [callId, entry] of [...questions]) {
+      if (entry.turnOpId !== operationId) continue
+      questions.delete(callId)
+      entry.resolve(QUESTION_TURN_ENDED)
+    }
     if (slots.get(record.botId) === operationId) slots.delete(record.botId)
     notify(operationId, settlement.kind)
     // F17: a replayed turn that ended frees its replay slot for the next one.
@@ -569,6 +624,14 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       entry.resolve(outcome)
     },
 
+    async resolveQuestion(callId, outcome) {
+      const entry = questions.get(callId)
+      if (entry === undefined) throw new BotRoomsError('UnknownQuestion', callId)
+      questions.delete(callId)
+      resumeTimer(entry.turnOpId)
+      entry.resolve(outcome)
+    },
+
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -682,6 +745,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       for (const [callId, entry] of [...resolvers]) {
         resolvers.delete(callId)
         entry.resolve('cancelled')
+      }
+      for (const [callId, entry] of [...questions]) {
+        questions.delete(callId)
+        entry.resolve({ kind: 'denied', message: 'the plugin was unloaded before the question was answered' })
       }
       for (const [, cached] of sessions) await cached.session.cancel('plugin disposed').catch(() => undefined)
       sessions.clear()

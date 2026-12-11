@@ -5,11 +5,12 @@
  * from `domain/changed` + the Facade and runs the startup recovery — all inside one async
  * `ctx.effect` so unloading tears it down in reverse.
  *
- * S7: the cli-acp backend spawns through `ctx.subprocess` when that service is present (read
- * optionally, like `ctx.agents` in the dsh-agent adapter — a profile without it only loses
- * cli-acp bots, not the plugin). The global CLI token is minted here and written to the private
- * file the `bot-rooms` script reads at a terminal; an ACP child never sees it — each spawn gets its
- * own token from `createCliIdentityRegistry`, bound to that bot / dispatch and never logged.
+ * S7: the external CLI backends (cli-acp over ACP; claude-code / ccb-dev over stream-json) spawn
+ * through `ctx.subprocess` when that service is present (read optionally, like `ctx.agents` in the
+ * dsh-agent adapter — a profile without it only loses those bots, not the plugin). The global CLI
+ * token is minted here and written to the private file the `bot-rooms` script reads at a terminal;
+ * a child never sees it — each spawn gets its own token from `createCliIdentityRegistry`, bound to
+ * that bot / dispatch and never logged.
  */
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -17,6 +18,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import z from '@deepseek-ai/schemastery'
 import { LOG_PREFIX, PACKAGE_NAME } from '../shared/protocol/constants.ts'
 import { CLI_ENV } from '../shared/protocol/cli.ts'
+import type { BackendKind } from '../shared/protocol/enums.ts'
 import { createApp, openAppStorage, type BotRoomsApp, type Log } from './app/index.ts'
 import { EventBus } from './api/eventBus.ts'
 import { registerFacadeRoutes } from './api/routes.ts'
@@ -34,7 +36,7 @@ export const name = PACKAGE_NAME
 export const inject = ['storageDomain', 'webServer'] as const
 
 export interface Config {
-  /** `false` → cli-acp bots have no backend: turns fail `BackendUnavailable`, the bot shows「后端不可用」. */
+  /** `false` → external CLI bots (cli-acp, claude-code, ccb-dev) have no backend: turns fail `BackendUnavailable`, the bot shows「后端不可用」. */
   readonly cliAcp: { readonly enabled: boolean }
 }
 
@@ -88,7 +90,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
     }
     let app: BotRoomsApp | undefined
 
-    /* ---- S7: local CLI token + cli-acp backend ---- */
+    /* ---- S7: local CLI token + the external CLI backends (cli-acp; claude-code / ccb-dev over stream-json) ---- */
     const cliEnabled = config.cliAcp?.enabled !== false
     const cliToken = generateToken()
     const cliTokenPath = tokenFilePath()
@@ -109,7 +111,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
     // Optional service: a plain property read throws "cannot get property without inject" (`vendor/cordis/src/reflect.ts:196`); `ctx.get` is the sanctioned read (`reflect.ts:280`).
     const subprocess = ctx.get('subprocess') as SubprocessRuntimeLike | undefined
     /**
-     * What an ACP subprocess learns about the CLI: the URL and the script. Neither the global token
+     * What an external child learns about the CLI: the URL and the script. Neither the global token
      * nor the path of `cli.json` is passed — each process gets its own token at spawn
      * (`cliIdentities`), bound to the bot / dispatch it was spawned for, so it can only speak for itself.
      */
@@ -121,17 +123,26 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       }
     }
     const cliIdentities = createCliIdentityRegistry()
+    /** The bot's current binding; a stored session is reused only when its row has this kind (a rebound bot starts over). */
+    const storedKind = (botId: string): string | undefined => app?.facade.bots.get(botId)?.agent.kind
+    const recordSession = (kind: BackendKind, botId: string, sessionId: string): void => {
+      void app?.storage.backends.replace(botId, { botId, kind, sessionId, workers: [] })
+        .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
+    }
+    const knownSessionOf = (kind: BackendKind) => (botId: string): string | undefined => {
+      const record = app?.storage.backends.get(botId)
+      // The row's kind must be this backend's kind AND the bot's current binding.
+      return record !== undefined && record.kind === kind && storedKind(botId) === kind ? record.sessionId : undefined
+    }
 
     const backends = createBackends({
       ctx,
       log,
       readSoul: async (botId) => app?.facade.bots.readSoul(botId) ?? '',
       readMemory: async (botId) => app?.facade.bots.readMemory(botId) ?? '',
-      knownSession: (botId) => app?.storage.backends.get(botId)?.sessionId,
-      onSession: (botId, sessionId) => {
-        void app?.storage.backends.replace(botId, { botId, kind: 'dsh-agent', sessionId, workers: [] })
-          .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
-      },
+      // Same rule as the external kinds: a bot rebound from an external kind must not hand its old CLI session id to the dsh agent loop.
+      knownSession: knownSessionOf('dsh-agent'),
+      onSession: (botId, sessionId) => recordSession('dsh-agent', botId, sessionId),
       isAllowed: (botId, toolName) => app?.facade.approval.isAllowed(botId, toolName) ?? false,
       // 3.5 工具触达: the dsh-agent adapter calls this after create / resume; `app` exists by the first turn.
       registrar: {
@@ -156,13 +167,29 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
         spawn: subprocess === undefined ? undefined : (spec) => subprocess.spawn(spec),
         env: cliEnv,
         cliPath: CLI_SCRIPT_PATH,
+        knownSession: knownSessionOf('cli-acp'),
+        onSession: (botId, sessionId) => recordSession('cli-acp', botId, sessionId),
+        issueToken: (identity) => cliIdentities.issue(identity),
+        revokeToken: (token) => cliIdentities.revoke(token),
+      },
+      claudeStreamJson: {
+        // One switch for every external-process backend; a profile that forbids spawning forbids all of them.
+        enabled: cliEnabled,
+        spawn: subprocess === undefined ? undefined : (spec) => subprocess.spawn(spec),
+        env: cliEnv,
+        cliPath: CLI_SCRIPT_PATH,
+        // One backend serves two kinds: a stored session is reused only when both the row and the bot are that kind.
         knownSession: (botId) => {
-          const record = app?.storage.backends.get(botId)
-          return record?.kind === 'cli-acp' ? record.sessionId : undefined
+          const kind = storedKind(botId)
+          return kind === 'claude-code' || kind === 'ccb-dev' ? knownSessionOf(kind)(botId) : undefined
         },
         onSession: (botId, sessionId) => {
-          void app?.storage.backends.replace(botId, { botId, kind: 'cli-acp', sessionId, workers: [] })
-            .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
+          const kind = storedKind(botId)
+          if (kind !== 'claude-code' && kind !== 'ccb-dev') {
+            logger.error(`${LOG_PREFIX}backend.sessionKindMismatch`, { botId, kind: String(kind) })
+            return
+          }
+          recordSession(kind, botId, sessionId)
         },
         issueToken: (identity) => cliIdentities.issue(identity),
         revokeToken: (token) => cliIdentities.revoke(token),
@@ -185,7 +212,12 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       else logger.info(event, data)
     }
     log('effect.beforeCliRoutes', {})
-    const disposeCli = registerCliRoutes(ctx.webServer, { token: cliToken, resolveIdentity: cliIdentities.resolve, dispatch: createCliDispatcher({ app }), log: cliLog })
+    const disposeCli = registerCliRoutes(ctx.webServer, {
+      token: cliToken, resolveIdentity: cliIdentities.resolve,
+      // S2: the per-child prompt MCP server posts `prompt`; the token names the bot, the backend its running turn.
+      dispatch: createCliDispatcher({ app, ...(backends.prompt === undefined ? {} : { prompt: backends.prompt }) }),
+      log: cliLog,
+    })
     log('effect.routes', {})
     const disposeDomain = subscribeDomain(ctx as unknown as Parameters<typeof subscribeDomain>[0], bus)
     const disposeFacadeEvents = app === undefined ? () => undefined : subscribeFacade(app.facade, bus)
@@ -201,6 +233,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       storage: app !== undefined,
       routes: app === undefined ? ['ping', 'events', 'cli/*'] : ['ping', 'events', 'cmd', 'state', 'resource', 'cli/*'],
       cliAcp: cliEnabled && subprocess !== undefined,
+      claudeStreamJson: cliEnabled && subprocess !== undefined,
     })
     return async () => {
       disposeFacadeEvents()

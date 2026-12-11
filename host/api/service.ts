@@ -96,9 +96,24 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
         return { type: 'item', id: item.id }
       }
       case 'item.answer': {
-        const record = app.items.recordOf(command.itemId)
-        if (record === undefined) throw new BotRoomsError('ItemNotFound', command.itemId)
-        await rooms.enqueue({ type: 'item-answer', roomId: record.roomId, itemId: command.itemId, answers: command.answers }, 'user')
+        if (command.postId !== undefined) {
+          // S2: a turn question card (no item) — the post names the room and the pending question.
+          const post = facade.posts.get(command.postId)
+          if (post === undefined) throw new BotRoomsError('PostNotFound', command.postId)
+          if (post.card?.type !== 'question' || post.card.callId === undefined) throw new BotRoomsError('invalidRequest', `${command.postId} is not a turn question card`)
+          const callId = post.card.callId
+          await rooms.enqueue({
+            type: 'question-answer', roomId: post.roomId, postId: post.id, callId, answers: command.answers,
+            // An older client sends only the joined entries: split them back on the 「、」 the card joined them with.
+            choices: command.choices ?? command.answers.map((entry) => entry.split('→').at(-1)?.trim().split('、') ?? [entry]),
+            reject: command.reject === true, ...(command.reason === undefined ? {} : { reason: command.reason }),
+          }, 'user')
+          return { type: 'void' }
+        }
+        const itemId = command.itemId as string
+        const record = app.items.recordOf(itemId)
+        if (record === undefined) throw new BotRoomsError('ItemNotFound', itemId)
+        await rooms.enqueue({ type: 'item-answer', roomId: record.roomId, itemId, answers: command.answers }, 'user')
         return { type: 'void' }
       }
       case 'item.resend':

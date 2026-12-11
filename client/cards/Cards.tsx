@@ -4,6 +4,11 @@
  * another option replaces it — a multi-choice question toggles, bounded by its own options; the
  * submit is one entry per question through `answerEntries`) and worker progress (steps). Every
  * decision is one command; the card's state changes arrive through the post's SSE invalidation.
+ *
+ * S2: a question card with a `callId` and no item belongs to a turn (a ccb-dev / claude-code
+ * AskUserQuestion): it answers through `item.answer {postId, choices}` — the raw picks per question,
+ * so the agent gets the labels unmunged — and it can be dismissed (`reject`), which denies the ask.
+ * Option descriptions and the header are shown when the agent sent them; everything is text, never HTML.
  */
 import { useState, type ReactNode } from 'react'
 import { answerEntries } from '../../shared/domain/index.ts'
@@ -52,6 +57,8 @@ export function QuestionCard(props: { readonly post: PostDto; readonly t: BotRoo
   const { notify } = useToast()
   const [choices, setChoices] = useState<ChoicesByQuestion>({})
   if (card === undefined || card.type !== 'question') return null
+  // S2: a turn question card (a ccb-dev / claude-code AskUserQuestion) has a `callId` and no item; it can also be dismissed.
+  const turnCard = props.post.itemId === undefined && card.callId !== undefined
   const toggle = (index: number, option: string): void => {
     const multi = card.questions[index]?.multi === true
     setChoices((current) => {
@@ -63,21 +70,32 @@ export function QuestionCard(props: { readonly post: PostDto; readonly t: BotRoo
   // One entry per question, in question order; a question without a choice keeps the submit disabled.
   const answer = answerEntries(card.questions, card.questions.map((_, index) => choices[index]))
   const submit = async (): Promise<void> => {
-    if (props.post.itemId === undefined || !answer.ok) return
-    await runCommand(store, notify, { type: 'item.answer', itemId: props.post.itemId, answers: [...answer.entries] }, props.t, props.t('toast.answerSent'))
+    if (!answer.ok) return
+    if (props.post.itemId !== undefined) {
+      await runCommand(store, notify, { type: 'item.answer', itemId: props.post.itemId, answers: [...answer.entries] }, props.t, props.t('toast.answerSent'))
+      return
+    }
+    if (turnCard) {
+      await runCommand(store, notify, { type: 'item.answer', postId: props.post.id, answers: [...answer.entries], choices: card.questions.map((_, index) => [...(choices[index] ?? [])]) }, props.t, props.t('toast.answerSent'))
+    }
+  }
+  const dismiss = async (): Promise<void> => {
+    if (!turnCard) return
+    await runCommand(store, notify, { type: 'item.answer', postId: props.post.id, answers: [], reject: true }, props.t, props.t('toast.answerSent'))
   }
   return (
-    <section className="br-card br-card--question" data-bot-rooms-card="question" data-state={card.state}>
-      <header className="br-card__head"><b>{props.t('card.questionTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{card.state}</span></header>
+    <section className="br-card br-card--question" data-bot-rooms-card="question" data-state={card.state} data-bot-rooms-question-kind={turnCard ? 'turn' : 'item'}>
+      <header className="br-card__head"><b>{props.t('card.questionTitle')}</b>{turnCard && card.title.length > 0 ? <span className="br-dim">{card.title}</span> : null}<span className={`br-badge br-badge--${card.state}`}>{card.state}</span></header>
       {card.questions.map((question, index) => (
         <div key={`${String(index)}-${question.prompt}`} className="br-card__q" data-bot-rooms-question={index}>
+          {question.header !== undefined && question.header.length > 0 ? <div className="br-card__qhead br-dim" data-bot-rooms-question-header={index}>{question.header}</div> : null}
           <div>{card.questions.length > 1 ? `${String(index + 1)}. ` : ''}{question.prompt}</div>
           {card.state === 'open' ? (
             <div className="br-checks">
               {question.options.map((option, at) => (
                 <label key={option} className="br-check">
                   <input type={question.multi === true ? 'checkbox' : 'radio'} name={`br-q-${props.post.id}-${String(index)}`} checked={(choices[index] ?? []).includes(option)} onChange={() => { toggle(index, option) }} />
-                  <span>{option}{question.recommended === at ? props.t('card.recommended') : ''}</span>
+                  <span>{option}{question.recommended === at ? props.t('card.recommended') : ''}{question.descriptions?.[at] !== undefined && question.descriptions[at]!.length > 0 ? <span className="br-dim"> — {question.descriptions[at]}</span> : null}</span>
                 </label>
               ))}
             </div>
@@ -90,7 +108,10 @@ export function QuestionCard(props: { readonly post: PostDto; readonly t: BotRoo
       {card.state === 'open' ? (
         <>
           {answer.ok ? null : <div className="br-hint br-hint--warn" data-bot-rooms-question-reason={answer.code}>{props.t('card.answerAll')}</div>}
-          <button type="button" className="br-btn br-btn--primary br-btn--sm" disabled={!answer.ok} onClick={() => { void submit() }}>{props.t('card.answer')}</button>
+          <div className="br-card__actions">
+            <button type="button" className="br-btn br-btn--primary br-btn--sm" disabled={!answer.ok} onClick={() => { void submit() }}>{props.t('card.answer')}</button>
+            {turnCard ? <button type="button" className="br-btn br-btn--sm" data-bot-rooms-question-dismiss onClick={() => { void dismiss() }}>{props.t('card.dismiss')}</button> : null}
+          </div>
         </>
       ) : null}
     </section>

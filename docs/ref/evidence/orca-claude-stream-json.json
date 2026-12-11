@@ -1,0 +1,324 @@
+{
+ "subsystem": "Orca Claude Code stream-json 驱动（供 dsh-bot-rooms 的 claude-code / ccb-dev 共用 stream-json 后端照抄）",
+ "summary": "Orca 不自己拼 CLI argv 的主体，而是调用 @anthropic-ai/claude-agent-sdk 的 query({prompt, options})，把用户 CLI 路径、cwd、env、spawn 钩子（用于接管子进程所有权）与一组 Options 传给 SDK，由 SDK 生成 `--print --input-format stream-json --output-format stream-json --verbose` 这类传输自有旗标；Orca 只通过 `extraArgs` 与 `resume`/`sessionId`/`forkSession`/`systemPrompt(preset+append)`/`permissionMode`/`mcpServers` 等类型化选项注参。stdin 上的 user 消息是一条 NDJSON：{type:'user', uuid, message:{role:'user',content}, parent_tool_use_id:null, session_id}（steer 时加 priority:'now'）。stdout NDJSON 的种类枚举在 CLAUDE_STREAM_JSON_FRAME_KINDS（assistant/user/result/system:init/stream_event:*/system:status 等）。session_id 取自首条 system/init 帧；会话进程常驻，多轮复用同一 stdin，仅重启后重开时用 --resume <session_id>（有 transcript 才 resume，否则 --session-id）。回合以根帧（parent_tool_use_id 非字符串）result 结束：terminal_reason 为 aborted_* 视为取消；is_error!==true 为成功；subtype 已知集合 success/error_during_execution/error_max_turns/error_max_budget_usd/error_max_structured_output_retries 直接结算，未知 subtype 落兜底行。权限用 SDK 的 canUseTool 回调（can_use_tool control_request），Full access 时同步回 {behavior:'allow',updatedInput}。取消用 interrupt 控制（30s 默认超时；initialize 不限时）；人设用 systemPrompt:{type:'preset',preset:'claude_code',append:instructions}，落地为 --append-system-prompt。",
+ "facts": [
+  {
+   "fact": "Orca 通过 SDK 的 query({prompt: AsyncIterable<SDKUserMessage>, options}) 建立连接：options 里有 cwd、env、pathToClaudeCodeExecutable、spawnClaudeCodeProcess（Orca 的进程接管钩子）、可选 canUseTool/onUserDialog，再摊开 ClaudeStructuredSdkOptions",
+   "evidence": "orca/src/main/claude/claude-stream-json-connection.ts:118-130",
+   "kind": "wire-protocol"
+  },
+  {
+   "fact": "传输自有旗标（SDK/传输层拥有、禁止用户 extraArgs 覆盖）集合 OWNED_FLAGS 含：print、input-format、output-format、verbose、resume、continue、session-id、fork-session、resume-session-at、permission-mode、dangerously-skip-permissions、permission-prompt-tool、allowedTools、disallowedTools、replay-user-messages、include-partial-messages、system-prompt、append-system-prompt、append-system-prompt-file 等",
+   "evidence": "orca/src/main/claude/structured/launch/claude-structured-launch-args.ts:4-33",
+   "kind": "argv"
+  },
+  {
+   "fact": "Orca 的结构化基座选项固定为：includePartialMessages:true、systemPrompt:{type:'preset',preset:'claude_code'}、settingSources:取 CLAUDE_DEFAULT_SETTING_SOURCES、supportedDialogKinds:[]、extraArgs:{'replay-user-messages':null}",
+   "evidence": "orca/src/main/claude/structured/launch/claude-structured-launch-resolution.ts:77-84",
+   "kind": "options"
+  },
+  {
+   "fact": "resume 与否在 launch 时二选一：有可恢复 transcript 用 options.resume=providerSessionId，否则 options.sessionId=providerSessionId（rewind fork 再加 resumeSessionAt/forkSession）",
+   "evidence": "orca/src/main/claude/structured/launch/claude-structured-launch-resolution.ts:306-308, 334-340",
+   "kind": "multi-turn"
+  },
+  {
+   "fact": "stdin 上写出的 user 消息形状固定为 {type:'user', uuid:sentUuid, message:{role:'user',content}, parent_tool_use_id:null, session_id:providerSessionId}；steer（插入进行中的回合）时追加 priority:'now'",
+   "evidence": "orca/src/main/claude/structured/dispatch/claude-structured-dispatch.ts:178-192",
+   "kind": "stdin-message"
+  },
+  {
+   "fact": "session_id 从 stdout 的 system/init 帧读取（type==='system' && subtype==='init' 的 session_id 字段），startup 用 init proof 等待它；SessionStart hook 帧也可作证明",
+   "evidence": "orca/src/main/claude/structured/startup/claude-structured-init-proof.ts:29-48",
+   "kind": "handshake"
+  },
+  {
+   "fact": "assistant 回复文本只取 content 里的 {type:'text',text} 块（及 url 型 image），thinking 块单独提取（part.thinking），tool_use 块单独记账（id/name/input）；根帧判定是 parent_tool_use_id 不是字符串",
+   "evidence": "orca/src/main/claude/structured/journal/claude-structured-item-translation.ts:40-62, 90-106, 123-132, 176-183; orca/src/main/claude/structured/turns/claude-turn-opening.ts:44-46",
+   "kind": "stdout-parsing"
+  },
+  {
+   "fact": "result 帧已知 subtype 集合：success、error_during_execution、error_max_turns、error_max_budget_usd、error_max_structured_output_retries（对应 Claude Agent SDK 0.3.251 / Claude Code 2.1.258）；已知 kind 直接结算回合，未知 subtype 落兜底展示行",
+   "evidence": "orca/src/main/native-chat/agent-session-wire/providers/claude-stream-json-frame-schema.ts:2-54; orca/src/main/claude/structured/launch/claude-structured-provider-fallback.ts:69-76",
+   "kind": "result"
+  },
+  {
+   "fact": "回合结局判定：terminal_reason∈{aborted_streaming,aborted_tools}→cancellation；is_error!==true→success；is_error===true→failure（用户主动 Stop 时改判 undefined 交给 Stop 规则）。回合结束的另一条路是 system/session_state_changed(state='idle') 帧（无 result 也能收尾）",
+   "evidence": "orca/src/main/claude/structured/turns/claude-result-outcome.ts:5-25; orca/src/main/claude/structured/turns/claude-session-state-turn-over.ts:10-12",
+   "kind": "result"
+  },
+  {
+   "fact": "resume 游标（providerSessionId + leafUuid）只在根帧 result 时持久化（claudeTurnResumePointWriter），持久化失败不使回合失败，下轮重试",
+   "evidence": "orca/src/main/claude/structured/turns/claude-structured-resume-point.ts:8-28, 81-92",
+   "kind": "persistence"
+  },
+  {
+   "fact": "can_use_tool 权限请求在 stdout 上的形状是 {type:'control_request', request_id, request:{subtype:'can_use_tool',...}}；应答是 {type:'control_response', request_id, response:{subtype:'success'|'error', response:...}}，Orca 解析 stdout 时按 response.subtype==='success' 且有 request_id 提取应答",
+   "evidence": "orca/src/main/claude/structured/permissions/claude-full-access-policy.ts:51-90; orca/src/main/claude/sdk-transport/claude-control-responses.ts:9-39",
+   "kind": "permission"
+  },
+  {
+   "fact": "无需人审时经 SDK 的 canUseTool 回调同步应答：Full access 且非需用户作答的工具（AskUserQuestion/ExitPlanMode 或 requiresUserInteraction）直接 resolve {behavior:'allow',updatedInput,toolUseID}；解码失败回 {behavior:'deny',message,...}；权限取消时 resolve(null)（SDK 不写应答）",
+   "evidence": "orca/src/main/claude/structured/permissions/claude-structured-inbound-control.ts:34-50, 57-111",
+   "kind": "permission"
+  },
+  {
+   "fact": "多轮是常驻进程：同一连接的 stdin 上每轮 push 一条 user 消息，result/idle 结束本回合，进程不退出；仅进程死后重开时才带 --resume（launch-resolution 的 resumesTranscript 分支）；活跃派发等待器上限 64",
+   "evidence": "orca/src/main/claude/structured/dispatch/claude-structured-dispatch.ts:52, 148-150, 178-207; orca/src/main/claude/structured/launch/claude-structured-launch-resolution.ts:229-243",
+   "kind": "multi-turn"
+  },
+  {
+   "fact": "进程/退出错误统一经 claudeStreamJsonExitError 汇报：消息为 'claude stream-json exited <退出状态>: <stderr尾>'，stderr tail 截断到 STDERR_TAIL_MAX_CHARS；类型化启动拒绝用正则识别：root+--dangerously-skip-permissions、No conversation found with session ID、后台占用（提示加 --fork-session）",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-stream-json-exit-error.ts:13-29, 50-81",
+   "kind": "errors"
+  },
+  {
+   "fact": "启动失败的回答分类基于 SDK errorClass 标签：process_exited_nonzero/process_killed_by_signal→'reported'（可重试），executable_launch_failed/spawn_failed/process_error 等→'final'",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-startup-failure.ts:12-36",
+   "kind": "errors"
+  },
+  {
+   "fact": "超时只用于控制请求（默认 30_000ms，Promise.race + unref 定时器，超时=结果未知）；initialize 的 initializationResult 不限时（timeoutMs 传 null）；连接层退出后还有 2s 的输出排水窗口（CLAUDE_READER_DRAIN_AFTER_EXIT_MS）",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-agent-sdk-control-requests.ts:23, 103-135, 309; orca/src/main/claude/claude-stream-json-connection.ts:30, 210, 298",
+   "kind": "errors"
+  },
+  {
+   "fact": "坏帧判定：SDK 迭代器给出的非对象消息抛 'claude stream-json yielded a non-object message' 并走 transport failure；控制应答解析失败的行静默跳过（'Diagnostics and incomplete frames establish no control facts'）；未知 wire kind 落兜底行而非丢弃",
+   "evidence": "orca/src/main/claude/claude-stream-json-connection.ts:227-229, 238-241; orca/src/main/claude/sdk-transport/claude-control-responses.ts:33-36; orca/src/main/claude/structured/launch/claude-structured-provider-fallback.ts:205-253",
+   "kind": "errors"
+  },
+  {
+   "fact": "人设注入：ClaudeStructuredSdkOptions.systemPrompt = {type:'preset', preset:'claude_code', append: instructions}（bot 的 instructions 文本追加到 Claude Code 预设 system prompt 后），SDK 将其落为 --append-system-prompt；用户自己在 agent 参数里写的 --append-system-prompt/--append-system-prompt-file 也作为 extraArgs 透传（属 OWNED_FLAGS，二者去重）",
+   "evidence": "orca/src/main/claude/structured/launch/claude-bot-session-options.ts:31-44; orca/src/main/claude/structured/launch/claude-structured-launch-args.ts:31-32; orca/src/main/claude/structured/launch/claude-structured-spawn-options.ts:14-24",
+   "kind": "persona"
+  },
+  {
+   "fact": "取消有三级：控制面 interrupt({cancelQueued})（control_request subtype 'interrupt'）；权限请求经 options.signal abort → settle(null) 不写应答；连接 close() = 停收 + inbox.end()（stdin EOF）+ 关写端 + 收割子进程树",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-agent-sdk-control-requests.ts:264-283; orca/src/main/claude/structured/permissions/claude-structured-inbound-control.ts:93-110; orca/src/main/claude/claude-stream-json-connection.ts:278-309",
+   "kind": "cancel"
+  },
+  {
+   "fact": "argv 的两段拼接：SDK 自产旗标 + Orca 的 extraArgs/类型化选项；Orca 的 spawn 钩子在 SDK 给出的 args 前面插入 prefixArgs（脚本型可执行文件插在 argv[1]，普通 CLI 插在 argv[0]），命令与 env 来自 SDK 传入的 spawn options",
+   "evidence": "orca/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts:99-109",
+   "kind": "argv"
+  },
+  {
+   "fact": "手工拼 argv 的独立证据（model 列表探针，非 SDK 路径）：['-p','--input-format','stream-json','--output-format','stream-json','--verbose', ...]；注释明确 '--print stream-json requires --verbose'",
+   "evidence": "orca/src/shared/agent-session/options/model-catalog/claude-model-list-probe.ts:5-26",
+   "kind": "argv"
+  },
+  {
+   "fact": "发送侧队列把「写结果」分两级：proven-unwritten（可安全拒绝重发）与 write-outcome-unknown（可能已写入，只能留待 replay 结算，绝不重发）——这是幂等/不重复执行的关键设计",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-agent-sdk-user-message-queue.ts:10-32, 72-118; orca/src/main/claude/structured/dispatch/claude-structured-dispatch.ts:100-114, 254-268",
+   "kind": "reliability"
+  },
+  {
+   "fact": "result 帧上的 user_message_uuid / user_message_uuids[] 用于把 result 关联回具体某次发送（显式关联优先于队列顺序）；resume 场景 result 还有 resume_reason 字段",
+   "evidence": "orca/src/main/claude/structured/turns/claude-replay-turn-resolution.ts:54-107, 186-191; orca/src/main/claude/structured/journal/claude-result-journaling.ts:44-53",
+   "kind": "result"
+  }
+ ],
+ "api_signatures": [
+  {
+   "name": "openClaudeStreamJsonConnection",
+   "signature": "(launch: ClaudeStreamJsonLaunch, handlers: ClaudeStreamJsonConnectionHandlers = {}, spawnImpl: ProviderProcessSpawner = spawnProcess, queryImpl?: typeof ClaudeAgentSdk.query): Promise<ClaudeStreamJsonConnection>",
+   "notes": "ClaudeStreamJsonLaunch = {pathToClaudeCodeExecutable, prefixArgs?, options: ClaudeStructuredSdkOptions, cwd, env?, envToDelete?, relayChatKey?}；handlers = {onMessage?(Record<string,unknown>), onStdout?(Buffer|string), onReattach?, canUseTool?, onUserDialog?, onFault?(Error), onExit?(Error, {expected}?)}",
+   "evidence": "orca/src/main/claude/claude-stream-json-connection.ts:45-107"
+  },
+  {
+   "name": "ClaudeStreamJsonConnection.send",
+   "signature": "send(message: Record<string, unknown>, beforeDispatch?: () => Promise<void>): Promise<void>",
+   "notes": "写 stdin 前可插入 beforeDispatch（授权/准入）；连接已关或终止时 reject claudeUnwrittenUserMessageError",
+   "evidence": "orca/src/main/claude/claude-stream-json-connection.ts:97, 257-274"
+  },
+  {
+   "name": "dispatchClaudeTurn（user 消息构造）",
+   "signature": "message: Record<string, unknown> = { type: 'user', uuid: sentUuid, message: { role: 'user', content }, parent_tool_use_id: null, session_id: session.providerSessionId }  // steer 追加 message.priority = 'now'",
+   "notes": "content 由 claudeDispatchMessageContent 从消息体映射；sentUuid 可由 claudePromptUuidForSubmission(sessionId, submissionKey) 确定性生成或 randomUUID()",
+   "evidence": "orca/src/main/claude/structured/dispatch/claude-structured-dispatch.ts:129-184"
+  },
+  {
+   "name": "ClaudeUserMessageQueue",
+   "signature": "{ messages: AsyncIterable<SDKUserMessage>; push: (message: SDKUserMessage, beforeDispatch?: () => Promise<void>) => Promise<void>; fail: (error: Error) => void; end: () => void; writeEach: (write: (m: SDKUserMessage) => Promise<void>, unwritten: (e: Error) => boolean) => Promise<void> }",
+   "notes": "messages 作为 SDK query 的 prompt（流式输入，end 前 保持开放）；push 在「SDK 已把整帧写完」后才 resolve",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-agent-sdk-user-message-queue.ts:34-50, 143-171"
+  },
+  {
+   "name": "claudeStructuredLaunchArgs",
+   "signature": "(args: readonly string[]) => { extraArgs: Record<string, string | null>; additionalDirectories: string[] }",
+   "notes": "把用户写的 CLI 参数解析成 extraArgs（OWNED_FLAGS 丢弃，--add-dir 单独收集，遇 -- 停止）；null 值表示布尔旗标",
+   "evidence": "orca/src/main/claude/structured/launch/claude-structured-launch-args.ts:46-85"
+  },
+  {
+   "name": "CLAUDE_STRUCTURED_BASE_OPTIONS",
+   "signature": "{ includePartialMessages: true; systemPrompt: { type: 'preset', preset: 'claude_code' }; settingSources: [...CLAUDE_DEFAULT_SETTING_SOURCES]; supportedDialogKinds: []; extraArgs: { 'replay-user-messages': null } }",
+   "notes": "ClaudeStructuredSdkOptions = Pick<Options,'includePartialMessages'|'systemPrompt'|'settingSources'|'supportedDialogKinds'|'additionalDirectories'|'plugins'|'model'|'effort'|'allowDangerouslySkipPermissions'|'settings'|'sessionId'|'resume'|'resumeSessionAt'|'forkSession'> & ClaudePermissionOptions & {promptSuggestions?} & claudeBotSessionOptions()",
+   "evidence": "orca/src/main/claude/structured/launch/claude-structured-launch-resolution.ts:55-84"
+  },
+  {
+   "name": "claudeStructuredPermissionOptions",
+   "signature": "(mode: AgentChatPermissionChoice) => ClaudePermissionOptions  // 'own'→{}；'full-access'→{extraArgs:{'dangerously-skip-permissions':null}}；其余→{permissionMode:'default'|'acceptEdits'|'auto'}",
+   "notes": "注释说明：Full access 用自有 CLI 旗标而非 SDK 类型化 bypass，因旧版二进制会拒绝 SDK 生成的旗标",
+   "evidence": "orca/src/main/claude/structured/launch/claude-structured-permission-options.ts:12-35"
+  },
+  {
+   "name": "claudeBotSessionOptions（人设）",
+   "signature": "(basis: {instructions(linkedSkills?): Promise<string|null>; readOnly?}, linked, tools, refused) => Promise<Pick<Options,'systemPrompt'|'mcpServers'|'mcpServersDelivery'> & ClaudeReadOnlyOptions>  // systemPrompt: {type:'preset',preset:'claude_code',append:instructions}",
+   "evidence": "orca/src/main/claude/structured/launch/claude-bot-session-options.ts:18-51"
+  },
+  {
+   "name": "createClaudeControlSurface",
+   "signature": "(query: ClaudeControlQuery) => { interrupt(options?: {timeoutMs?; cancelQueued?}): Promise<SDKControlInterruptResponse|undefined>; setModel(m, o?): Promise<void>; setPermissionMode(mode, o?): Promise<void>; applyFlagSettings(s, o?): Promise<void>; initializationResult(): Promise<unknown>; getSettings(o?): Promise<unknown>; ... }",
+   "notes": "每个控制都是 stdout/stdin 上的 control_request/control_response，subtype 字符串如 'interrupt'/'set_model'/'initialize'；CLAUDE_DEFAULT_REQUEST_TIMEOUT_MS = 30_000；QUERY_CLOSED_MESSAGE = 'Query closed before response received'",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-agent-sdk-control-requests.ts:23-34, 100-135, 228-256, 264-351"
+  },
+  {
+   "name": "buildClaudePermissionCallbacks（canUseTool 应答）",
+   "signature": "(deps: ClaudePermissionCallbackDeps) => { canUseTool: (toolName: string, input: unknown, options: {requestId; toolUseID?; signal: AbortSignal; suggestions?; agentID?; requiresUserInteraction?}) => Promise<PermissionResult|null>; onUserDialog: OnUserDialog }",
+   "notes": "PermissionResult allow = {behavior:'allow', updatedInput, toolUseID?}；deny = {behavior:'deny', message, toolUseID?}；null = 不写应答（请求已被取消）",
+   "evidence": "orca/src/main/claude/structured/permissions/claude-structured-inbound-control.ts:23-117"
+  },
+  {
+   "name": "buildClaudeModelListArgs（手工 argv 参考）",
+   "signature": "(strictMcp = true, userArgs: readonly string[] = []) => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...claudeBackgroundArgs(strictMcp, userArgs)]",
+   "notes": "无 SDK 场景下 stream-json 模式 argv 的最小形状；控制请求可直接写 stdin：{type:'control_request', request_id:'orca-model-discovery', request:{subtype:'list_models'}}",
+   "evidence": "orca/src/shared/agent-session/options/model-catalog/claude-model-list-probe.ts:5-26"
+  },
+  {
+   "name": "claudeStreamJsonExitError",
+   "signature": "(stderrTail: string, status: ProviderProcessExit | null, cause?: Error): Error  // message = `claude stream-json exited${how ? ` ${how}` : ''}${detail ? `: ${detail}` : ''}`",
+   "notes": "配套 claudeStartupResultError(message)：CLI 以 result 帧报告启动失败（errors[] 字符串数组 + result 文本）时不证明退出，只有类型化拒绝才是 final",
+   "evidence": "orca/src/main/claude/sdk-transport/claude-stream-json-exit-error.ts:32-81"
+  },
+  {
+   "name": "readClaudeInit",
+   "signature": "(message: Record<string, unknown>) => { providerSessionId: string; uuid: string|null; model: string|null; message } | null  // 识别 system/init 与 SessionStart hook 帧",
+   "evidence": "orca/src/main/claude/structured/startup/claude-structured-init-proof.ts:12-48"
+  },
+  {
+   "name": "claudeResultOutcome",
+   "signature": "(message: Record<string, unknown>, leftToStop = false): 'cancellation'|'success'|'failure'|undefined",
+   "evidence": "orca/src/main/claude/structured/turns/claude-result-outcome.ts:14-25"
+  }
+ ],
+ "algorithms": [
+  {
+   "name": "启动 stream-json 会话（Orca 流程，可照抄为 dsh 后端伪代码）",
+   "steps": [
+    "解析用户 agent 参数 → claudeStructuredLaunchArgs(args)：丢 OWNED_FLAGS 与 help/version，收集 extraArgs 与 additionalDirectories（遇到 '--' 停止）",
+    "组装 SDK options = BASE_OPTIONS{includePartialMessages:true, systemPrompt:{preset claude_code, append: 人设文本}, settingSources, extraArgs:{'replay-user-messages':null}} + 权限选项 + resume/sessionId（有 transcript→resume: id，否则 sessionId: id）+ model/effort/mcpServers/settings",
+    "query({prompt: inbox.messages, options: {...options, cwd, env(清洗后), pathToClaudeCodeExecutable, spawnClaudeCodeProcess, canUseTool?, onUserDialog?}})",
+    "SDK 生成 argv：自有旗标（--print/--input-format stream-json/--output-format stream-json/--verbose/--resume <id>/--session-id <id>/--fork-session/--append-system-prompt <text>/--permission-mode/--include-partial-messages 等）+ extraArgs；Orca 的 spawn 钩子在 args 头部插 prefixArgs 后用自有 spawner 起子进程",
+    "等 spawn 落定（bound）；起一个读取循环：for await (msg of session) → handlers.onMessage(msg)，非对象消息视为传输失败",
+    "startup 阶段：等待 system/init（readClaudeInit 取 session_id）与 initializationResult() 竞速；收到 init 即证明会话归属；exit / query-closed 即启动失败"
+   ],
+   "evidence": [
+    "orca/src/main/claude/claude-stream-json-connection.ts:102-243",
+    "orca/src/main/claude/structured/launch/claude-structured-launch-resolution.ts:286-324",
+    "orca/src/main/claude/structured/startup/claude-structured-session-startup.ts:69-134",
+    "orca/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts:99-109"
+   ]
+  },
+  {
+   "name": "发送一轮（写 stdin user 帧 + 等回声/结果）",
+   "steps": [
+    "映射消息体为 content 块数组（claudeDispatchMessageContent）",
+    "生成 sentUuid（确定性：claudePromptUuidForSubmission(sessionId, submissionKey) 或 randomUUID()）",
+    "构造帧：{type:'user', uuid:sentUuid, message:{role:'user', content}, parent_tool_use_id:null, session_id:providerSessionId}；steer 时加 priority:'now'",
+    "先 arm replay 等待器（内容键 + uuid），再 connection.send(message, beforeDispatch?) → 入队 → SDK 逐帧整写 stdin；写完 push 才 resolve（proven-unwritten 则 reject 可安全拒绝；写入结果不明则标 unknown 并留待 stdout 回声结算）",
+    "stdout 侧：user 回声帧（role=user 且 parent_tool_use_id===null 且有非 tool_result 内容）确认送达并开启回合；assistant 帧（text 块）作为回复文本流式/整块写入；result 根帧结算回合并按 user_message_uuid(s) 关联回发送"
+   ],
+   "evidence": [
+    "orca/src/main/claude/structured/dispatch/claude-structured-dispatch.ts:142-207",
+    "orca/src/main/claude/sdk-transport/claude-agent-sdk-user-message-queue.ts:72-118",
+    "orca/src/main/claude/structured/turns/claude-turn-opening.ts:14-41",
+    "orca/src/main/claude/structured/turns/claude-replay-turn-resolution.ts:29-107"
+   ]
+  },
+  {
+   "name": "处理 stdout 帧（回合生命周期）",
+   "steps": [
+    "system/init（或 SessionStart hook 帧）：取 session_id、uuid、model、permissionMode、models、capabilities → 启动证明",
+    "user 回声（根帧）：startsTurn 时开启新回合（turnId=帧 uuid）",
+    "assistant 帧（根帧）：开/续回合；content 取 type:'text'（回复文本）、type:'thinking'（思考文本）、type:'tool_use'（工具调用 id/name/input）；stream_event 帧（includePartialMessages 开启时出现，event.type 为 message_start/content_block_delta/...）用于增量渲染，message_start 也开启回合",
+    "result 帧（根帧才结算回合）：terminal_reason∈aborted_*→cancellation；is_error!==true→success；is_error===true→failure（或 leftToStop 时交 Stop 规则）；已知 subtype（success/error_during_execution/error_max_turns/error_max_budget_usd/error_max_structured_output_retries）直接结算，未知 subtype 落兜底行；随后持久化 resume 游标（session_id+leafUuid）",
+    "system/session_state_changed(state='idle')：无 result 也能收尾回合（结算为 completed，不给结局判定）",
+    "错误类 result：错误文本取 message.errors[]（逐行 join）或 message.result 文本；配额/登录等专用帧再单独识别"
+   ],
+   "evidence": [
+    "orca/src/main/claude/structured/journal/claude-structured-journal-translation.ts:162-240",
+    "orca/src/main/claude/structured/journal/claude-result-journaling.ts:55-232",
+    "orca/src/main/claude/structured/journal/claude-structured-item-translation.ts:90-183",
+    "orca/src/main/claude/structured/turns/claude-result-outcome.ts:5-25",
+    "orca/src/main/claude/structured/launch/claude-structured-provider-fallback.ts:86-107",
+    "orca/src/main/native-chat/agent-session-wire/providers/claude-stream-json-frame-schema.ts:2-54"
+   ]
+  },
+  {
+   "name": "权限请求（can_use_tool）应答",
+   "steps": [
+    "CLI 在 stdout 发 {type:'control_request', request_id, request:{subtype:'can_use_tool', tool_name, input, ...}}（Orca 另在原始 stdout 上并行观察 permissionMode/can_use_tool 以做 Full access 判定）",
+    "SDK 把它转成 canUseTool(toolName, input, options{requestId, toolUseID, signal, suggestions, agentID, requiresUserInteraction}) 回调",
+    "无需人审（Full access 且非 AskUserQuestion/ExitPlanMode/requiresUserInteraction）：resolve {behavior:'allow', updatedInput: input, toolUseID?}",
+    "需要人审：注册提示并挂 options.signal abort；abort→resolve(null)（不写应答）；用户选择→resolve {behavior:'allow',updatedInput,toolUseID} 或 {behavior:'deny',message,toolUseID}",
+    "解码失败/无法登记提示：resolve {behavior:'deny', message:'Orca could not decode this permission request.', toolUseID?}",
+    "应答经 SDK 写回 stdin 的 {type:'control_response', request_id, response:{subtype:'success'|'error', response:...}}"
+   ],
+   "evidence": [
+    "orca/src/main/claude/structured/permissions/claude-full-access-policy.ts:51-90",
+    "orca/src/main/claude/structured/permissions/claude-structured-inbound-control.ts:34-117",
+    "orca/src/main/claude/sdk-transport/claude-control-responses.ts:9-39"
+   ]
+  },
+  {
+   "name": "失败 / 取消",
+   "steps": [
+    "启动失败：spawn 抛错或 SDK errorClass 标签（executable_launch_failed/spawn_failed/process_error→final；process_exited_nonzero/process_killed_by_signal→reported 可重试）；CLI 以 result 帧报告的启动失败用 errors[]/result 文本构造，root+bypass、找不到会话、后台占用三类映射为类型化拒绝",
+    "运行中退出：managed.onExit/close → claudeStreamJsonExitError(stderrTail, exitStatus, cause)，消息含退出状态与 stderr 尾部；inbox.fail 终止所有待写帧；onFault + onExit({expected: closing}) 上报一次",
+    "控制超时：Promise.race(请求, deadline 30s) → ClaudeControlRequestTimeoutError（结果未知，CLI 可能仍生效）；initialize 不限时",
+    "坏帧：非对象消息抛错走 transport failure；控制应答解析失败静默跳过；未知 frame kind 落兜底展示行",
+    "取消：interrupt 控制（可 cancelQueued 撤销已排队帧）；权限请求经 signal abort 回 null；关连接：resumeReading → 树证据采集 → inbox.end()（stdin EOF）→ 关写端 → 等根+树退出，2s 排水兜底"
+   ],
+   "evidence": [
+    "orca/src/main/claude/sdk-transport/claude-startup-failure.ts:12-45",
+    "orca/src/main/claude/sdk-transport/claude-stream-json-exit-error.ts:13-81",
+    "orca/src/main/claude/claude-stream-json-connection.ts:178-243, 278-309",
+    "orca/src/main/claude/sdk-transport/claude-agent-sdk-control-requests.ts:103-135"
+   ]
+  }
+ ],
+ "gaps": [
+  {
+   "need": "SDK 在 query() 内部生成 argv 的确切顺序（--print/--input-format/--output-format/--verbose 与 --resume/--session-id 等的相对位置）",
+   "why_missing": "Orca 把这交给 @anthropic-ai/claude-agent-sdk 黑盒完成，仓库内只有手工探针的 argv（-p --input-format stream-json --output-format stream-json --verbose）与 OWNED_FLAGS 清单，没有 SDK 源码级 argv 顺序证据",
+   "suggestion": "对 ccb-dev/claude-code 适配器直接自拼 argv（照抄 model-list-probe 形状 + 需要的旗标），或在 DECISIONS.md 记录以实测 CLI --help/试跑为准"
+  },
+  {
+   "need": "claudeDispatchMessageContent 的 content 块完整映射（文本/附件→MessageParam 块的具体形状）",
+   "why_missing": "本轮未读 claude-structured-dispatch-content.ts 正文，只确认入口签名与 content: unknown[] 的用途",
+   "suggestion": "实现 dsh 适配器前补读 orca/src/main/claude/structured/dispatch/claude-structured-dispatch-content.ts"
+  },
+  {
+   "need": "ccb-dev 是否 100% 兼容 stream-json 全部帧（尤其 result subtype 与 user_message_uuids、session_state_changed）",
+   "why_missing": "Orca 只针对 Claude Code CLI 验证；ccb-dev 未在 Orca 出现",
+   "suggestion": "按任务决定用真实 ccb-dev 短提示实测，未知 kind 走兜底行不吞错"
+  },
+  {
+   "need": "与 dsh-bot-rooms 规则的冲突：Orca 的发送队列无界（queued 数组不设上限，仅活跃 waiter 限 64），而 dsh 要求队列有界",
+   "why_missing": "Orca 架构允许内存排队，dsh 插件约束不同",
+   "suggestion": "照抄两级写结果语义（unwritten / outcome-unknown）但给队列加上界，满时直接拒绝并上报（对应 dispatch 的 queueFull 路径 claude-structured-dispatch.ts:148-150）"
+  },
+  {
+   "need": "不干扰工具的落地方式：Orca 大量使用 permissionMode/dangerously-skip-permissions/mcpServers 等工具相关选项，而本轮产品决定禁止向 agent 传工具限制",
+   "why_missing": "产品决定与 Orca 做法有意分歧",
+   "suggestion": "dsh 适配器只保留传输必需旗标（--print/--input-format/--output-format/--verbose/--resume/--session-id）+ --append-system-prompt（人设与 bot-rooms CLI 用法说明），完全不加 --tools/--allowedTools/--permission-mode"
+  }
+ ],
+ "open_questions": [
+  "SDK 生成的完整 argv 里传输旗标与 extraArgs 的确切先后顺序未在 Orca 源码中可见（SDK 内部实现），只能在实现时以实际 spawn 的 argv 打印验证",
+  "system/init 帧的完整字段表（除 session_id/uuid/model/permissionMode/models/capabilities/current_permission_mode 外）未系统性枚举，Orca 按需读取",
+  "result 帧上 user_message_uuids 与单条 user_message_uuid 的取舍规则（何时 CLI 给列表、何时单值）未见 Orca 侧文档化，只有解析逻辑",
+  "priority:'now' 的 steer 语义在旧版 CLI 上是否可用（版本门槛）未见版本检查证据",
+  "claudeDispatchMessageContent 具体把附件/图片映射成哪些 content 块未读正文，未确认"
+ ]
+}

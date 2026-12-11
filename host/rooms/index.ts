@@ -17,9 +17,10 @@ import type { PostsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
 import { toRoom, type RoomRecord, type Storage } from '../storage/index.ts'
 import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
+import type { TurnsModule } from '../turns/index.ts'
 
 export interface RoomServices {
-  readonly turns: TurnsFacade & { readonly snapshotOf: (roomId: string, botId: string) => string }
+  readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion'>
   readonly handoff: Pick<HandoffFacade, 'plan' | 'commit'>
   readonly items: Pick<ItemsModule, 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo'>
   readonly approval: ApprovalModule
@@ -79,6 +80,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   const listeners = new Set<(summary: RoomSummary) => void>()
   /** Bot reply posts by turn: `handoff.plan` reads the reply text of a finished turn. */
   const replyOf = new Map<string, string>()
+  /** S2: open turn question cards by callId (process memory like the approval table; a restart cancels the cards). */
+  const questionCards = new Map<string, { readonly postId: string; readonly roomId: string; readonly turnOpId: string }>()
   let viewing: string | undefined
   let services: RoomServices | undefined
   let disposed = false
@@ -291,6 +294,32 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         await items.append(cmd.itemId, { kind: 'commented', data: { answers: [...cmd.answers], note: answerNote(cmd.answers) }, mail: true }, actor)
         return undefined
       }
+      case 'question-requested': {
+        // S2: a turn question card — authored by the bot like an approval card, attached to the turn, no item.
+        const questions = cmd.questions.map((question) => ({
+          prompt: question.prompt, options: [...question.options], multi: question.multi, recommended: question.recommended,
+          ...(question.descriptions === undefined ? {} : { descriptions: [...question.descriptions] }), ...(question.header === undefined ? {} : { header: question.header }),
+        }))
+        const post = await deps.posts.append(cmd.roomId, {
+          id: newId('p'), roomId: cmd.roomId, author: { kind: 'bot', botId: cmd.botId, name: deps.bots.get(cmd.botId)?.name ?? cmd.botId },
+          kind: 'card', text: askText(cmd.title, questions), createdAt: now(), commandId: undefined,
+          card: { type: 'question', state: 'open', title: cmd.title, callId: cmd.callId, questions },
+          itemId: undefined, dispatchId: undefined, turnOpId: cmd.turnOpId,
+        })
+        questionCards.set(cmd.callId, { postId: post.id, roomId: cmd.roomId, turnOpId: cmd.turnOpId })
+        return post.id
+      }
+      case 'question-answer': {
+        // S2: the resolver goes first (the card then follows the decision), like `approval-resolved`.
+        const meta = questionCards.get(cmd.callId)
+        if (meta === undefined || meta.postId !== cmd.postId) throw new BotRoomsError('UnknownQuestion', cmd.callId)
+        questionCards.delete(cmd.callId)
+        await services_().turns.resolveQuestion(cmd.callId, cmd.reject
+          ? { kind: 'denied', message: cmd.reason ?? 'the human dismissed the question' }
+          : { kind: 'answered', choices: cmd.choices.map((labels) => [...labels]) })
+        await deps.posts.mutateCard(cmd.postId, cmd.reject ? { state: 'cancelled' } : { state: 'answered', answer: [...cmd.answers] })
+        return undefined
+      }
     }
   }
 
@@ -351,6 +380,12 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const svc = services_()
     for (const meta of svc.approval.pending().filter((entry) => entry.turnOpId === turnOpId)) {
       svc.approval.take(meta.callId)
+      await deps.posts.mutateCard(meta.postId, { state: 'cancelled' })
+    }
+    // S2: the turn's open question cards follow (turns.settle already denied their resolvers).
+    for (const [callId, meta] of [...questionCards]) {
+      if (meta.turnOpId !== turnOpId) continue
+      questionCards.delete(callId)
       await deps.posts.mutateCard(meta.postId, { state: 'cancelled' })
     }
   }
@@ -590,6 +625,11 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
           if (post.card?.type === 'approval' && post.card.state === 'pending') {
             await enqueue({ type: 'card-patch', roomId: record.id, postId: post.id, patch: { state: 'cancelled' } }, 'system')
               .catch((error: unknown) => { console.error(`bot-rooms.rooms: cancelling a stale approval card ${post.id} failed: ${String(error)}`) })
+          }
+          // S2: the same for a turn question card (`callId` set): its resolver died with the process. An item question card is the items module's.
+          if (post.card?.type === 'question' && post.card.state === 'open' && post.card.callId !== undefined) {
+            await enqueue({ type: 'card-patch', roomId: record.id, postId: post.id, patch: { state: 'cancelled' } }, 'system')
+              .catch((error: unknown) => { console.error(`bot-rooms.rooms: cancelling a stale question card ${post.id} failed: ${String(error)}`) })
           }
         }
       }

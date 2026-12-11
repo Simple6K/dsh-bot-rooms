@@ -1,12 +1,13 @@
 /**
  * Test double for `ctx.subprocess.spawn`: `node:child_process.spawn` shaped as the structural
- * `SubprocessHandleLike` the cli-acp adapter accepts (`stdin` / `stdout` pipes, `done`, idempotent
- * `terminate`, `waitForExit(signal)` over the child's exit). Records every spec and every
- * terminate call so tests can assert on env, cwd and the F5 ladder.
+ * `SubprocessHandleLike` the CLI adapters accept (`stdin` / `stdout` pipes, `stderr` piped or
+ * inherited as the spec asks, `done`, idempotent `terminate`, `waitForExit(signal)` over the
+ * child's exit). Records every spec and every terminate call so tests can assert on env, cwd and
+ * the F5 ladder.
  */
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import type { SubprocessHandleLike, SubprocessSpecLike } from '../../../host/backends/cli-acp/index.ts'
+import type { SubprocessHandleLike, SubprocessSpecLike } from '../../../host/backends/process.ts'
 
 export interface RecordedSpawn {
   readonly spec: SubprocessSpecLike
@@ -24,17 +25,19 @@ export function createNodeSpawn(): NodeSpawn {
   const calls: RecordedSpawn[] = []
   const spawn = (spec: SubprocessSpecLike): SubprocessHandleLike => {
     const child = nodeSpawn(spec.argv[0] as string, [...spec.argv.slice(1)], {
-      cwd: spec.cwd, stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...(spec.env ?? {}) },
+      cwd: spec.cwd, stdio: ['pipe', 'pipe', spec.stdio.stderr], env: { ...process.env, ...(spec.env ?? {}) },
     })
-    const exit = new Promise<{ readonly exitCode: number | null; readonly signal: string | null }>((resolve) => {
+    // Like the real seam (`types.ts:169-196`): `done` resolves with exit facts, and rejects for a spawn failure (ENOENT ...).
+    const exit = new Promise<{ readonly exitCode: number | null; readonly signal: string | null }>((resolve, reject) => {
       child.once('exit', (exitCode, signal) => { resolve({ exitCode, signal: signal ?? null }) })
-      child.once('error', () => { resolve({ exitCode: null, signal: null }) })
+      child.once('error', (error) => { reject(error) })
     })
     const record: RecordedSpawn = {
       spec, child, terminates: 0,
       handle: {
         stdin: child.stdin ?? undefined,
         stdout: child.stdout ?? undefined,
+        stderr: child.stderr ?? undefined,
         done: exit,
         terminate: () => { record.terminates += 1; if (child.exitCode === null) child.kill('SIGTERM') },
         waitForExit: async (signal) => {

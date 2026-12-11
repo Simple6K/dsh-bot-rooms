@@ -84,3 +84,62 @@ Frozen contracts changed by the host pass of the final review (`docs/ref/review-
 ## Applied by V · final acceptance (2026-12-11)
 
 No frozen contract was changed in this pass: V added tests (`tests/app/final-review.test.ts`: the bounded system-queue wait list, H-21; I21) and one CSS rule (`client/styles.css` `.br-member`, V-2), and re-verified the client fixes on a real dsh. `item.create` / `item.transition` stay as registered under「Applied by C」(kept in the protocol, no sender in `client/`); V-8 confirms that decision — the final-acceptance smoke used `POST /api/cmd item.create` to seed the read-only overview. The changes V declined (worktree orphan scan, isolating the global CLI token, an `answered` ask state) are in `DECISIONS.md`「终审处理 · V」with their reasons.
+
+## Applied by I1 / I2 · agent kinds and the stream-json backend (2026-12-12)
+
+The agent-kind slice (I1) and the `backends/claude-stream-json` slice (I2) changed these frozen contracts themselves; every change is additive (new enum members, new union members, optional wiring) and an old record / DTO / command still parses byte for byte. Recorded in `DECISIONS.md` (I1-1 … I1-13, I2-1 … I2-11).
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `shared/protocol/enums.ts` | `BACKEND_KINDS` = `['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev']` (was two); new `EXTERNAL_AGENT_KINDS`, `CLAUDE_STREAM_JSON_KINDS`, `AGENT_KINDS`, `AGENT_DEFAULT_COMMANDS` + their types | `claude-code` and `ccb-dev` are two independent agent kinds next to `dsh-agent` / `cli-acp`; one table is the only enum source | I1-1 |
+| `shared/protocol/dto.ts` | `AgentRefDtoSchema` += one member per external kind (`{ kind, command: min(1), args: default([]) }`); `BotDto.agent` is that union; new `ExternalAgentRefDto` | the binding crosses the wire as its own kind, never as a mode of `cli-acp` | I1-2 |
+| `shared/protocol/commands.ts` | doc only: `UpdateBotCommandSchema.patch.agent` names the external kinds; the schema is unchanged (it references `AgentRefDtoSchema`) | — | I1-2 |
+| `shared/domain/types.ts` | `AgentRef` = `{kind:'dsh-agent'}` ∪ `ExternalAgentRef { kind: 'cli-acp' \| 'claude-code' \| 'ccb-dev'; command; args }` (new exported type) | three external kinds share one shape | I1-3 |
+| `host/storage/records.ts` | `AgentRefRecordSchema` += one member per external kind (no default on `args`, no version bump); `BackendRecordSchema.kind` admits the four kinds | old rows read unchanged (ADR-3) | I1-4 |
+| `host/index.ts` | the three external backends are wired through `knownSessionOf(kind)` / `recordSession(kind, …)` (a stored session is reused only when the `backends` row and the bot's current binding are both that kind — dsh-agent included); `createBackends` += `claudeStreamJson: { enabled, spawn, env, cliPath, knownSession, onSession, issueToken, revokeToken }`; `routes.registered` += `claudeStreamJson` | one backend serves two kinds, a session belongs to exactly one kind | I1-8, I1-9 |
+| `host/backends/cli-acp/index.ts` (module surface) | the process seam moved to `host/backends/process.ts` (`SpawnLike`, `SubprocessHandleLike`, `Log`, `EnvSource`, `spawnEnvOf` …) and `cliSection` to `host/backends/cli-prompt.ts`; the old names are re-exported from `cli-acp/index.ts`, so no importer changed | two CLI backends share one spawn seam | I2 |
+
+## Applied by S2 · the prompt channel (2026-12-12)
+
+The prompt-channel slice (`docs/ref/evidence/ccb-dev-prompt-channel.md`, `DECISIONS.md` S2-1 … S2-10) changed these frozen contracts itself; every change is additive (new optional members, a new verb, a new error code) and an old record / DTO / command still parses byte for byte (`tests/protocol/question-card-compat.test.ts`).
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `shared/protocol/routes.ts` | `CLI_VERBS` += `'prompt'` | the seventh local-token route: the per-child prompt MCP server's callback | S2-3 |
+| `shared/protocol/cli.ts` | `CLI_REQUEST_SCHEMAS.prompt = {tool_name, input, tool_use_id?}`; new `CliPromptReplySchema` (the CLI's allow / deny shape) and `PROMPT_ENV` | the verb's body is exactly what Claude Code sends its permission prompt tool; its result is the text the CLI parses | S2-3, S2-4 |
+| `shared/protocol/errors.ts` | `ERROR_CODES` += `'UnknownQuestion'` (404) | a turn question card answered twice / after its turn | S2-6 |
+| `shared/protocol/commands.ts` | `AnswerQuestionCommandSchema` (`item.answer`): `itemId` now optional, += `postId?`, `choices?`, `reject?`, `reason?`, `answers` default `[]` with refinements (exactly one of itemId / postId; reject / choices / reason only with postId; answers ≥ 1 unless reject); `RoomCommand` += `question-requested`, `question-answer`; `QuestionInfo` += `descriptions?`, `header?` | a turn question card has no item to answer through; raw picks per question so the agent gets the labels unmunged; a dismissal | S2-6, S2-7 |
+| `shared/protocol/dto.ts` | `QuestionCardDtoSchema` += `callId?`; its question += `descriptions?`, `header?` | the card names its pending question; the agent's own labels | S2-7 |
+| `shared/domain/types.ts` | `Card.question` += `callId?`; `Question` += `descriptions?`, `header?` | mirrors the DTO / record | S2-7 |
+| `host/storage/records.ts` | `QuestionRecordSchema` and the question `CardRecordSchema` += the same optional fields (no default, no version bump) | persistence of the above (ADR-3) | S2-7 |
+| `host/ports.ts` | new `QuestionRequest` / `QuestionOutcome`; `BackendSink.onQuestion?` (optional, so every existing sink literal still satisfies the interface) | a backend raises a structured question for a running turn; a sink without it gets a deny | S2-4, S2-6 |
+| `host/facade.ts` | unchanged (`resolveQuestion` lives on the `TurnsModule` surface, like `settle(operationId, settlement, opts)`) | the browser never resolves a question through the Facade; the executor does | S2-6 |
+| `host/index.ts` | the CLI dispatcher is built with `prompt: backends.prompt` | the verb's route into the stream-json backend | S2-3 |
+| `host/app/index.ts` | `BackendRegistry.prompt?` | the registry hands the verb to the one backend that runs the prompt server | S2-3 |
+| `package.json` | `files` += `lib/prompt-server.mjs` | the zero-dependency MCP server ships beside the bundle | S2-9 |
+| `tsdown.config.ts` | host face `copy: 'host/backends/claude-stream-json/prompt-server.mjs'` | same | S2-9 |
+
+## Applied by S3 · integration + real CLI tests (2026-12-12)
+
+No frozen contract was changed by this pass. `tests/real/` (`ccb-dev.test.ts`, `ws-acp.test.ts`, `helpers/real-cli.ts`) is new and only *reads* the contracts: it drives the two external backends the way `host/index.ts` wires them (`createClaudeStreamJsonBackend` with `knownSession` / `onSession` / `issueToken` / `env[DSH_BOT_ROOMS_CLI_URL]`; `createCliAcpBackend` with `knownSession` / `onSession`), and the `prompt` verb through the same `registerCliRoutes` + `createCliIdentityRegistry` the S2 tests use. `pnpm test` already discovers it (`node --test tests/` recurses), so `package.json` is untouched.
+
+Module-surface changes (not in the frozen list, recorded here for the same reason the H pass listed its own):
+
+| Module surface | Change | Why | DECISIONS |
+|---|---|---|---|
+| `host/backends/cli-acp/index.ts` | new exported `agentErrorDetail(data)` + `AGENT_ERROR_DETAIL_MAX_CHARS`; `openError` appends the agent's explanation from a JSON-RPC error's `data` (`data.details` / `data.message` / a string) to the `BackendOpenError('config')` message as ` (<detail>)` | A real `ws acp` answers `authenticate` with `-32603 "Internal error"` and the only useful text in `data.details: "Authentication not implemented"`; the room used to learn just "Internal error" | S3-5 |
+
+Two contracts this pass *would* have needed and did not request (recorded as open issues in `DECISIONS.md` S3 instead): a user-visible Config key for `promptChannel`, and a split of `cliAcp.enabled` per external kind — both already listed as open by I1-10 / S2.
+
+## Applied by S6 · review fixes of the external-agent slice (2026-12-12)
+
+The S6 pass (`DECISIONS.md`「外部 agent：claude-code / ccb-dev / ws 与提问通道 · S6 审查修复」) changed these frozen contracts itself; every change is additive (a new exported constant, a new optional member) and an old record / DTO / command still parses byte for byte.
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `shared/protocol/enums.ts` | new `CLAUDE_STREAM_JSON_REFUSED_FLAGS: readonly string[]` (frozen) | one table for the start flags `host/bots` refuses for `claude-code` / `ccb-dev` and for the line the editor shows under the args box — the client bundles from `shared/` only | S6-3 |
+| `host/backends/ndjson.ts` (module surface) | `NdjsonReaderOptions.onBuffered?: (codeUnits: number) => void` | observability of the bound itself: a test proves the dropped oversize line is really dropped while the child keeps writing | S6-1 |
+| `host/backends/index.ts` (module surface) | `ClaudeStreamJsonOptions.isAllowed?`; `CliAcpOptions.isAllowed?` (default `BackendsOptions.isAllowed` for both) | the allowlist behind 「总是允许此工具」 reaches the stream-json backend, so the checkbox on its approval cards is real | S6-2 |
+| `host/bots/index.ts` (module surface) | new exported `refusedStreamJsonFlag(args)`; `agentRecordOf` throws `invalidRequest` for a refused flag on a stream-json kind | a permission-bypassing start flag would silence every approval / question card of that bot | S6-3 |
+
+Not a contract change: `ClaudeStreamJsonLimits.askCardMaxBytes` (module-internal limit, `host/backends/claude-stream-json`), `host/backends/process.ts` `stripInvisible` (the shared seam), the `editor.argsRefused` locale key (`client/locale.ts`).

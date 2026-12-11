@@ -10,6 +10,7 @@ import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { selectWorkerRunning } from '../store/reducer.ts'
 import { BotEditor } from '../editor/BotEditor.tsx'
+import { agentNameOf, isExternalAgentKind } from '../panel/agentDraft.ts'
 import { Composer } from '../panel/Composer.tsx'
 import { NewBotForm, NewRoomForm } from '../panel/CreateForms.tsx'
 import { RoomHeader } from '../panel/RoomHeader.tsx'
@@ -136,6 +137,8 @@ function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (b
           <button key={bot.id} type="button" className="br-bot" onClick={() => { props.onEditBot(bot.id) }} title={props.t('editor.openHint')}>
             <span className="br-ava" style={{ background: bot.avatarColor }}>{bot.name.slice(0, 1)}</span>
             <span>{bot.name}</span>
+            {/* Only external kinds are tagged: the default binding needs no label, Claude Code and CCB Dev must read apart. */}
+            {isExternalAgentKind(bot.agent.kind) ? <small className="br-bot__agent br-dim" data-bot-rooms-bot-agent={bot.agent.kind}>{agentNameOf(bot.agent, props.t)}</small> : null}
             <BotLight botId={bot.id} turns={turns} />
           </button>
         ))}

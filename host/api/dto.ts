@@ -6,17 +6,25 @@ import type { BotLight } from '../../shared/protocol/enums.ts'
 import type {
   BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnDto, TurnBoardEntryDto,
 } from '../../shared/protocol/dto.ts'
-import type { Bot, Dispatch, Room } from '../../shared/domain/types.ts'
+import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
+import type { AgentRef, Bot, Dispatch, Room } from '../../shared/domain/types.ts'
 import type { RoomSummary } from '../facade.ts'
 import type { DispatchRecord, ItemRecord, PostRecord, TurnRecord } from '../storage/records.ts'
 
 export function botToDto(bot: Bot, extra: { readonly backendUnavailable?: boolean } = {}): BotDto {
   return {
     id: bot.id, name: bot.name, avatarColor: bot.avatarColor, homeDir: bot.homeDir, workingDirs: [...bot.workingDirs],
-    agent: bot.agent.kind === 'cli-acp' ? { kind: 'cli-acp', command: bot.agent.command, args: [...bot.agent.args] } : { kind: 'dsh-agent' },
+    agent: agentRefToDto(bot.agent),
     paused: bot.paused,
     ...(extra.backendUnavailable === true ? { backendUnavailable: true } : {}),
   }
+}
+
+/** The binding crosses unchanged: an external kind keeps its own kind (never reported as another kind). */
+export function agentRefToDto(agent: AgentRef): BotDto['agent'] {
+  if (agent.kind === 'dsh-agent') return { kind: 'dsh-agent' }
+  if (agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
+  return { kind: agent.kind, command: agent.command, args: [...agent.args] }
 }
 
 export function roomToDto(room: Room): RoomDto {

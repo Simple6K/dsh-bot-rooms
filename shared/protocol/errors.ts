@@ -35,6 +35,8 @@ export const ERROR_CODES = [
   'AlreadyResolved',
   'DuplicateApproval',
   'AlreadyDecided',
+  // Turn question cards (S2)
+  'UnknownQuestion',
   // Items
   'ItemNotFound',
   'ItemClosed',
@@ -73,6 +75,7 @@ const STATUS: Partial<Record<ErrorCode, number>> = {
   ItemNotFound: 404,
   UnknownDispatch: 404,
   UnknownApproval: 404,
+  UnknownQuestion: 404,
   TextTooLong: 413,
   PostTooLarge: 413,
   SoulTooLong: 413,

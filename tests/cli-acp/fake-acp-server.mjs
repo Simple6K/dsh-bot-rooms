@@ -19,7 +19,9 @@
  *                  `bin/bot-rooms.mjs` (two progress steps, then `worker-done --outcome succeeded`),
  *                  reply `worker reported`; any other prompt behaves like `echo`
  *
- * Options: --auth (require `authenticate` before any session method), --cwd-out (print the session
+ * Options: --auth (require `authenticate` before any session method), --mode auth-reject (with --auth:
+ *                  answer every `authenticate` with -32603 "Internal error" + data.details "Authentication
+ *                  not implemented", like a real `ws acp` with no login), --cwd-out (print the session
  * cwd in every reply), --env-out <NAME> (print that env var in every reply), --echo-full (echo the
  * whole prompt instead of its last line).
  */
@@ -42,7 +44,7 @@ process.stdout.on('error', (error) => {
   process.exit(0)
 })
 const reply = (id, result) => send({ id, result })
-const fail = (id, code, message) => send({ id, error: { code, message } })
+const fail = (id, code, message, data) => send({ id, error: { code, message, ...(data === undefined ? {} : { data }) } })
 
 let authenticated = !has('--auth')
 let sessionId
@@ -138,6 +140,8 @@ async function handle(message) {
       })
       return
     case 'authenticate':
+      // `auth-reject` (with --auth): refuse any method like a real `ws acp` with no login — -32603, the explanation only in data.details.
+      if (mode === 'auth-reject') return fail(id, -32603, 'Internal error', { details: 'Authentication not implemented' })
       authenticated = params?.methodId === 'agent-login'
       if (authenticated) reply(id, {})
       else fail(id, -32000, 'authentication failed')

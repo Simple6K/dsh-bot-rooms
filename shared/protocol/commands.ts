@@ -31,7 +31,7 @@ export const UpdateBotCommandSchema = envelope('bot.update', {
     avatarColor: z.string().optional(),
     workingDirs: z.array(z.string()).optional(),
     paused: z.boolean().optional(),
-    /** The backend binding (decision 4): the built-in dsh agent loop, or an external CLI agent over ACP. */
+    /** The backend binding (decision 4): the built-in dsh agent loop, or an external CLI kind (`cli-acp` over ACP; `claude-code` / `ccb-dev` over stream-json). */
     agent: AgentRefDtoSchema.optional(),
   }),
 })
@@ -83,11 +83,25 @@ export const CreateItemCommandSchema = envelope('item.create', {
  * labels joined by 「、」; with more than one question each entry is `prompt → choices`
  * (`quickReplyText`, `answerEntries` in `shared/domain/items.ts`). The card's `answer` and the
  * item's `commented` event carry the same list.
+ *
+ * S2 (backward compatible): `itemId` names an item question card; `postId` names a turn question
+ * card (a ccb-dev / claude-code AskUserQuestion, no item behind it). Exactly one of them. A turn
+ * card also carries `choices` (the raw picks per question, so the agent gets the labels unmunged)
+ * and may be dismissed (`reject`) instead of answered.
  */
 export const AnswerQuestionCommandSchema = envelope('item.answer', {
-  itemId: id,
-  answers: z.array(z.string().min(1)).min(1).max(LIMITS.askQuestionsMax),
-})
+  itemId: id.optional(),
+  postId: id.optional(),
+  answers: z.array(z.string().min(1)).max(LIMITS.askQuestionsMax).default([]),
+  /** Raw picks per question, in question order (same shape as the card's choices); a multi-choice answer is an array of labels. */
+  choices: z.array(z.array(z.string().min(1)).min(1).max(LIMITS.askOptionsMax)).max(LIMITS.askQuestionsMax).optional(),
+  /** The human dismissed a turn question card: the agent is denied, with `reason` when given. */
+  reject: z.boolean().optional(),
+  reason: z.string().max(LIMITS.itemTextMax).optional(),
+}).refine((value) => (value.itemId === undefined) !== (value.postId === undefined), { message: 'exactly one of itemId / postId', path: ['postId'] })
+  .refine((value) => value.itemId === undefined || (value.reject !== true && value.choices === undefined && value.reason === undefined), { message: 'reject / choices / reason name a turn question card (postId)', path: ['reject'] })
+  .refine((value) => value.reject === true || value.answers.length > 0, { message: 'answers must hold one entry per question', path: ['answers'] })
+  .refine((value) => value.reject === true || value.reason === undefined, { message: 'reason goes with reject', path: ['reason'] })
 /**
  * F26 / F32 「重发」: a wake the pump gave up on (`mail.state === 'failed'`) is owed again with
  * `attempts = 0`, so the pump retries it up to `mailRetryMax` more times. Only a failed mail can be
@@ -166,6 +180,13 @@ export type RoomCommand =
   | { readonly type: 'worker-card'; readonly roomId: string; readonly dispatchId: string; readonly task: string; readonly branch: string; readonly botId: string }
   /** Browser answer: `items.answer` → patch the card → append a mailed event so the pump wakes the owner. */
   | { readonly type: 'item-answer'; readonly roomId: string; readonly itemId: string; readonly answers: readonly string[] }
+  /**
+   * S2: a backend raised `sink.onQuestion` for a running turn (ccb-dev / claude-code AskUserQuestion through
+   * the prompt channel) — the executor appends a question card attached to that turn, no item needed. Resolves to the post id.
+   */
+  | { readonly type: 'question-requested'; readonly roomId: string; readonly callId: string; readonly turnOpId: string; readonly botId: string; readonly title: string; readonly questions: readonly QuestionInfo[] }
+  /** Browser answer / dismissal of a turn question card: resolve the question in turns, then patch the card. */
+  | { readonly type: 'question-answer'; readonly roomId: string; readonly postId: string; readonly callId: string; readonly answers: readonly string[]; readonly choices: readonly (readonly string[])[]; readonly reject: boolean; readonly reason?: string | undefined }
 
 export type RoomCommandType = RoomCommand['type']
 
@@ -177,6 +198,10 @@ export interface QuestionInfo {
   readonly options: readonly string[]
   readonly multi?: boolean | undefined
   readonly recommended?: number | undefined
+  /** Per-option descriptions in `options` order (an AskUserQuestion carries them); absent when none. */
+  readonly descriptions?: readonly string[] | undefined
+  /** Short chip label above the prompt (AskUserQuestion `header`). */
+  readonly header?: string | undefined
 }
 
 /** Mutable card fields per design 2.4 / 4.5; validated by `domain.cardTransition`. */

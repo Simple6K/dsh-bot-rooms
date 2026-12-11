@@ -1,17 +1,22 @@
 /**
  * Backend registry for the composition root: which adapter serves which `AgentRef.kind`, plus the
  * shared `GitWorktree` and the home-skills mount. `dsh-agent` serves `kind:'dsh-agent'`; `cli-acp`
- * (S7) serves `kind:'cli-acp'` unless the `cliAcp.enabled` switch is off — then such bots have no
- * backend and turns fail with `BackendUnavailable` (the bot DTO carries `backendUnavailable` for
- * the UI). Workers run on the bot's own adapter: cli-acp spawns a process (design 3.5), dsh-agent
- * starts an independent agent session with the worker tools in its scope (S6).
+ * (S7) serves `kind:'cli-acp'`; `backends/claude-stream-json` serves both `kind:'claude-code'` and
+ * `kind:'ccb-dev'` (it reads the kind off the bot — two kinds, one protocol). An external backend
+ * whose switch is off gives no backend: turns fail with `BackendUnavailable` (the bot DTO carries
+ * `backendUnavailable` for the UI). Workers run on the bot's own adapter: the external backends
+ * spawn a process (design 3.5), dsh-agent starts an independent agent session with the worker tools
+ * in its scope (S6).
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { CliPromptReply } from '../../shared/protocol/cli.ts'
+import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
 import { BackendOpenError, type BotBackend, type BotBackendInput, type DisposableBackend, type WorkerInput, type WorkerSession } from '../ports.ts'
 import { dataPath } from '../storage/dsh-home.ts'
 import type { SkillFile } from '../storage/home.ts'
-import { createDshAgentBackend, type DshAgentBackendOptions } from './dsh-agent/index.ts'
+import { createClaudeStreamJsonBackend, type ClaudeStreamJsonLimits, type PromptRequestInfo } from './claude-stream-json/index.ts'
 import { createCliAcpBackend, type CliAcpLimits, type EnvSource, type Log as CliAcpLog, type SpawnLike } from './cli-acp/index.ts'
+import { createDshAgentBackend, type DshAgentBackendOptions } from './dsh-agent/index.ts'
 import { createGitWorktree } from './git/index.ts'
 import { createSkillsHome, type SkillsHome } from './skills-home/index.ts'
 import type { BackendRegistry, Log } from '../app/index.ts'
@@ -36,6 +41,29 @@ export interface CliAcpOptions {
   /** Per-spawn CLI tokens bound to the bot / dispatch (`host/cli` `CliIdentityRegistry`). */
   readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
   readonly revokeToken?: ((token: string) => void) | undefined
+  /** The room's allowlist; default `BackendsOptions.isAllowed` (the Facade's approval module). */
+  readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
+}
+
+/** The same seam for the stream-json backend (`claude-code` + `ccb-dev`); it holds no kind — the bot does. */
+export interface ClaudeStreamJsonOptions {
+  /** Off → such bots have no backend (`BackendUnavailable`, the bot shows「后端不可用」); default on. */
+  readonly enabled?: boolean | undefined
+  readonly spawn?: SpawnLike | undefined
+  readonly env?: EnvSource | undefined
+  readonly cliPath?: string | undefined
+  /** Last session id of the bot (`backends` table row whose kind is the bot's). */
+  readonly knownSession?: ((botId: string) => string | undefined) | undefined
+  readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
+  readonly limits?: Partial<ClaudeStreamJsonLimits> | undefined
+  readonly fallbackCwd?: ((bot: BotBackendInput['bot']) => string) | undefined
+  readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
+  readonly revokeToken?: ((token: string) => void) | undefined
+  /** S6: the room's allowlist (`facade.approval.isAllowed`), read by the backend itself before an approval card is raised; default from `BackendsOptions.isAllowed`. */
+  readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
+  /** S2: the prompt channel switch of the stream-json backend (default on). */
+  readonly promptChannel?: boolean | undefined
+  readonly promptServerPath?: string | undefined
 }
 
 export interface SkillsHomeCallbacks {
@@ -50,6 +78,7 @@ export interface BackendsOptions extends Omit<DshAgentBackendOptions, 'ctx' | 'l
   readonly log?: Log | undefined
   readonly worktree?: Parameters<typeof createGitWorktree>[0] | undefined
   readonly cliAcp?: CliAcpOptions | undefined
+  readonly claudeStreamJson?: ClaudeStreamJsonOptions | undefined
   /** Home skills mount (`backends/skills-home`); absent → the dsh-agent adapter mounts nothing. */
   readonly skillsHome?: SkillsHomeCallbacks | undefined
 }
@@ -58,11 +87,15 @@ export function createBackends(options: BackendsOptions): BackendRegistry {
   const log = options.log ?? (() => undefined)
   let dshAgent: BotBackend | undefined
   const cliEnabled = options.cliAcp?.enabled !== false
+  const streamJsonEnabled = options.claudeStreamJson?.enabled !== false
   let hasPending: (botId: string) => boolean = () => false
   let cliAcp: ReturnType<typeof createCliAcpBackend> | undefined
+  let streamJson: ReturnType<typeof createClaudeStreamJsonBackend> | undefined
   const skills: SkillsHome | undefined = options.skillsHome === undefined
     ? undefined
     : createSkillsHome({ ...options.skillsHome, log })
+  // Decision 13: plugin data lives under `$DSH_HOME/data/dsh-bot-rooms/`, never a new top-level directory in the home.
+  const defaultFallbackCwd = (bot: BotBackendInput['bot']): string => dataPath('dsh-bot-rooms', 'cwd', bot.id)
   const cliAcpBackend = (): ReturnType<typeof createCliAcpBackend> => {
     cliAcp ??= createCliAcpBackend({
       spawn: options.cliAcp?.spawn,
@@ -75,25 +108,59 @@ export function createBackends(options: BackendsOptions): BackendRegistry {
       onSession: options.cliAcp?.onSession,
       isAllowed: options.isAllowed,
       hasPending: (botId) => hasPending(botId),
-      // Decision 13: plugin data lives under `$DSH_HOME/data/dsh-bot-rooms/`, never a new top-level directory in the home.
-      fallbackCwd: options.cliAcp?.fallbackCwd ?? ((bot: BotBackendInput['bot']) => dataPath('dsh-bot-rooms', 'cwd', bot.id)),
+      fallbackCwd: options.cliAcp?.fallbackCwd ?? defaultFallbackCwd,
       issueToken: options.cliAcp?.issueToken,
       revokeToken: options.cliAcp?.revokeToken,
       log: log as CliAcpLog,
     })
     return cliAcp
   }
+  const streamJsonBackend = (): ReturnType<typeof createClaudeStreamJsonBackend> => {
+    streamJson ??= createClaudeStreamJsonBackend({
+      spawn: options.claudeStreamJson?.spawn,
+      env: options.claudeStreamJson?.env,
+      cliPath: options.claudeStreamJson?.cliPath,
+      limits: options.claudeStreamJson?.limits,
+      readSoul: options.readSoul,
+      readMemory: options.readMemory,
+      knownSession: options.claudeStreamJson?.knownSession,
+      onSession: options.claudeStreamJson?.onSession,
+      hasPending: (botId) => hasPending(botId),
+      fallbackCwd: options.claudeStreamJson?.fallbackCwd ?? defaultFallbackCwd,
+      issueToken: options.claudeStreamJson?.issueToken,
+      revokeToken: options.claudeStreamJson?.revokeToken,
+      // S6: the allowlist behind 「总是允许此工具」 reaches the stream-json backend too, so the checkbox on its approval cards is real.
+      isAllowed: options.cliAcp?.isAllowed ?? options.isAllowed,
+      log: log as CliAcpLog,
+      ...(options.claudeStreamJson?.promptChannel === undefined ? {} : { promptChannel: options.claudeStreamJson.promptChannel }),
+      ...(options.claudeStreamJson?.promptServerPath === undefined ? {} : { promptServerPath: options.claudeStreamJson.promptServerPath }),
+    })
+    return streamJson
+  }
   const backendFor = (bot: BotBackendInput['bot']): BotBackend | undefined => {
-    if (bot.agent.kind === 'dsh-agent') {
+    const kind = bot.agent.kind
+    if (kind === 'dsh-agent') {
       dshAgent ??= createDshAgentBackend({ ...options, ...(skills === undefined ? {} : { skills }), log })
       return dshAgent
     }
-    if (cliEnabled) return cliAcpBackend()
-    log('backend.disabled', { botId: bot.id, kind: bot.agent.kind })
+    // One branch per kind: a new kind must be routed here on purpose, never fall through to another backend.
+    if (kind === 'cli-acp') {
+      if (cliEnabled) return cliAcpBackend()
+    } else if (kind === 'claude-code' || kind === 'ccb-dev') {
+      if (streamJsonEnabled) return streamJsonBackend()
+    } else {
+      exhaustive(kind)
+    }
+    log('backend.disabled', { botId: bot.id, kind })
     return undefined
   }
+  const denyPrompt = (reason: string): CliPromptReply => ({ behavior: 'deny', message: reason })
   return {
     backendFor,
+    // S2: the `prompt` verb reaches the stream-json backend only (the one kind of child that runs the prompt MCP server); disabled → denied.
+    prompt: streamJsonEnabled
+      ? (botId: string, request: PromptRequestInfo) => streamJsonBackend().prompt(botId, request)
+      : async () => denyPrompt('the external CLI backends are disabled'),
     // Each adapter runs its own workers (design 3.5); the adapter is built lazily per bot kind.
     openWorker: async (input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession> => {
       const backend = backendFor(input.bot)
@@ -109,6 +176,7 @@ export function createBackends(options: BackendsOptions): BackendRegistry {
       const failures: unknown[] = []
       await (dshAgent as (BotBackend & Partial<DisposableBackend>) | undefined)?.dispose?.().catch((error: unknown) => { failures.push(error) })
       await cliAcp?.dispose().catch((error: unknown) => { failures.push(error) })
+      await (streamJson as (BotBackend & Partial<DisposableBackend>) | undefined)?.dispose?.().catch((error: unknown) => { failures.push(error) })
       if (failures.length === 1) throw failures[0]
       if (failures.length > 1) throw new AggregateError(failures, 'backends teardown failed')
     },

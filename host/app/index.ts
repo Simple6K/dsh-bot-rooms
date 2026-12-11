@@ -4,10 +4,12 @@
  * (rooms → leaves synchronous; leaves → `rooms.enqueue`), runs the startup recovery in order and
  * owns `dispose()`. `host/index.ts` only hands in the dsh services and backends.
  */
+import type { CliPromptReply } from '../../shared/protocol/cli.ts'
 import { isOpenItem } from '../../shared/domain/index.ts'
 import type { RoomMessage } from '../../shared/domain/types.ts'
 import type { Facade } from '../facade.ts'
 import { createApproval, type ApprovalModule } from '../approval/index.ts'
+import type { PromptRequestInfo } from '../backends/claude-stream-json/index.ts'
 import { createBots } from '../bots/index.ts'
 import { createDispatch, type DispatchModule } from '../dispatch/index.ts'
 import { createHandoff, type HandoffModule } from '../handoff/index.ts'
@@ -34,6 +36,8 @@ export interface BackendRegistry {
   readonly backendFor: TurnsDeps['backendFor']
   /** `BotBackend.openWorker` of that adapter; undefined when it cannot run workers. */
   readonly openWorker: ((input: BotBackendInput, worker: WorkerInput) => Promise<WorkerSession>) | undefined
+  /** S2: the `prompt` CLI verb into the stream-json backend (a child's permission-prompt MCP server calls it); absent → the verb answers `BackendUnavailable`. */
+  readonly prompt?: ((botId: string, request: PromptRequestInfo) => Promise<CliPromptReply>) | undefined
   /** Home `skills/` mount (`backends/skills-home`); its catalog cache is invalidated after an import. */
   readonly skills?: (SkillMount & { invalidate(botId: string): void }) | undefined
   readonly worktree: GitWorktree | undefined

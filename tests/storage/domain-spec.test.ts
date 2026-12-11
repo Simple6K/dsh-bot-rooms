@@ -8,7 +8,7 @@ import { STORAGE_DOMAIN, STORAGE_DOMAIN_VERSION } from '../../shared/protocol/co
 import { UNIT_NAME_RE, defineStorageDomain, storageTable } from '../../host/storage/kv-adapter.ts'
 import {
   AllowlistRecordSchema, BackendRecordSchema, BotRecordSchema, CommandRecordSchema, DispatchRecordSchema, ItemRecordSchema,
-  MailRecordSchema, PostChunkRecordSchema, RoomRecordSchema, TurnRecordSchema, assertSafeKey, chunkKey, parseChunkKey, toPost,
+  MailRecordSchema, PostChunkRecordSchema, RoomRecordSchema, TurnRecordSchema, assertSafeKey, chunkKey, parseChunkKey, toBot, toPost,
   toRoom, turnKey,
 } from '../../host/storage/records.ts'
 import { STORAGE_DOMAIN_NAME, STORAGE_TABLES, botRoomsSpec } from '../../host/storage/spec.ts'
@@ -102,6 +102,37 @@ test('turn, mail, item, dispatch, allowlist, command and backend records validat
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'cli-acp', pid: 7, workers: [] }).success, true)
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'acp', workers: [] }).success, false)
   assert.equal(ItemRecordSchema.safeParse({ ...item, status: 'archived' }).success, false)
+})
+
+test('I1 · agent bindings: a record written before claude-code / ccb-dev existed reads back byte for byte, the new kinds parse without any default, and nothing else does', () => {
+  // Backward compatible (ADR-3, no version bump): the two old shapes get no default and no new key.
+  const oldBuiltIn = { id: 'b0', name: 'Ada', avatarColor: '#123456', homeDir: '/tmp/home/b0', workingDirs: [], agent: { kind: 'dsh-agent' }, paused: false }
+  assert.deepEqual(BotRecordSchema.parse(oldBuiltIn), oldBuiltIn)
+  const oldAcp = { ...oldBuiltIn, agent: { kind: 'cli-acp', command: 'ws', args: ['acp'] } }
+  assert.deepEqual(BotRecordSchema.parse(oldAcp), oldAcp)
+  assert.deepEqual(BotRecordSchema.parse({ ...oldAcp, agent: { kind: 'cli-acp', command: 'ws', args: [] } }).agent, { kind: 'cli-acp', command: 'ws', args: [] })
+  // The two new kinds are their own members: each keeps its kind, command and args as written.
+  for (const [kind, command] of [['claude-code', 'claude'], ['ccb-dev', 'ccb-dev']] as const) {
+    const record = { ...oldBuiltIn, agent: { kind, command, args: ['--verbose'] } }
+    assert.deepEqual(BotRecordSchema.parse(record), record)
+    const mapped = toBot(BotRecordSchema.parse(record))
+    assert.equal(mapped.agent.kind, kind)
+    assert.deepEqual(mapped.agent, { kind, command, args: ['--verbose'] })
+  }
+  // No defaults are invented for a kind: args is required and the command must be non-empty.
+  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev'] as const) {
+    assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, command: 'x' } }).success, false, `${kind}: a record without args does not parse (no default on the read side)`)
+    assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, command: '', args: [] } }).success, false, `${kind}: blank command`)
+    assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, args: [] } }).success, false, `${kind}: missing command`)
+  }
+  assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'codex', command: 'codex', args: [] } }).success, false, 'an unknown kind is refused, never read as another kind')
+  assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'claude-code', command: 'claude', args: 'not-a-list' } }).success, false)
+  // Session rows: the kind enum admits all four and nothing else; an old row is unchanged.
+  for (const kind of ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev'] as const) {
+    assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind, sessionId: 's1', workers: [] }).success, true, kind)
+  }
+  assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'cli-acp', sessionId: 's1', pid: 7, workers: [] }), { botId: 'b1', kind: 'cli-acp', sessionId: 's1', pid: 7, workers: [] })
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'codex', workers: [] }).success, false)
 })
 
 test('record keys are path segments: chunk keys round-trip, operation ids lose their colons', () => {

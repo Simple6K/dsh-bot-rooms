@@ -60,7 +60,34 @@ export type MailState = (typeof MAIL_STATES)[number]
 export const PEER_MAIL_TYPES = ['handoff', 'handoff_result'] as const
 export type PeerMailType = (typeof PEER_MAIL_TYPES)[number]
 
-export const BACKEND_KINDS = ['dsh-agent', 'cli-acp'] as const
+/** Agent kinds that run as a local child process (one spawn spec: command + args); each is its own row everywhere. */
+export const EXTERNAL_AGENT_KINDS = ['cli-acp', 'claude-code', 'ccb-dev'] as const
+export type ExternalAgentKind = (typeof EXTERNAL_AGENT_KINDS)[number]
+
+/** Claude Code–family kinds (stream-json protocol): one backend serves both, `kind` is only a parameter. */
+export const CLAUDE_STREAM_JSON_KINDS = ['claude-code', 'ccb-dev'] as const
+export type ClaudeStreamJsonKind = (typeof CLAUDE_STREAM_JSON_KINDS)[number]
+
+/**
+ * S6: start flags a Claude Code–family kind refuses (both `--flag value` and `--flag=value`): each one would make the CLI skip
+ * the permission prompt tool, so the room would never see an approval or question card for that bot again. The transport never
+ * adds them (I2-8); a person who writes one in 「启动参数」 is refused at save time, in the open.
+ */
+export const CLAUDE_STREAM_JSON_REFUSED_FLAGS: readonly string[] = Object.freeze([
+  '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--permission-mode', '--allowedTools', '--allowed-tools', '--settings',
+])
+
+export const AGENT_KINDS = ['dsh-agent', ...EXTERNAL_AGENT_KINDS] as const
+export type AgentKind = (typeof AGENT_KINDS)[number]
+
+/** Default start command of an external kind; the editor pre-fills it and a person may override it. */
+export const AGENT_DEFAULT_COMMANDS: Readonly<Record<ExternalAgentKind, string>> = Object.freeze({
+  'cli-acp': '',
+  'claude-code': 'claude',
+  'ccb-dev': 'ccb-dev',
+})
+
+export const BACKEND_KINDS = ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev'] as const
 export type BackendKind = (typeof BACKEND_KINDS)[number]
 
 /** dsh's closed four-value outcome (dsh/docs/subsystems/approval.md:21). */
