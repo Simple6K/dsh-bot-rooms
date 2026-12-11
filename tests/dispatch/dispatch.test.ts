@@ -212,7 +212,8 @@ describe('host/dispatch', () => {
     assert.equal(delivery.input.trigger.kind, 'wake')
     assert.ok(delivery.input.body.includes('ship it'), 'the wake body names the item')
     assert.ok(delivery.input.body.includes('worker succeeded: fixed'), 'and the worker note')
-    assert.equal(app.facade.items.events(item.id).find((event) => event.kind === 'commented')?.mail?.state, 'sent')
+    // The pump marks the mail `sent` only after the wake command has resolved, i.e. after the reservation that starts this delivery: the flag trails it by a beat (same ordering F-9 met).
+    await waitFor(() => app.facade.items.events(item.id).find((event) => event.kind === 'commented')?.mail?.state, (state) => state === 'sent', 'the mailed event is marked sent')
   })
 
   it('A closed item is not woken by its worker (I6 forced close); a failing item note surfaces as a system post', async (t) => {
@@ -238,7 +239,8 @@ describe('host/dispatch', () => {
     workers.sink(0).onStatus({ kind: 'idle' })
     await waitFor(() => app.facade.dispatch.get(idle.id)?.state, (state) => state === 'unknown', 'unknown after idle')
     assert.match(app.facade.dispatch.get(idle.id)?.reason ?? '', /without worker_done/)
-    assert.equal((await workerCard(app, roomId, idle.id))?.card?.state, 'unknown')
+    // Same ordering as F12: the record is settled before the card patch reaches the executor.
+    await waitFor(async () => (await workerCard(app, roomId, idle.id))?.card?.state, (state) => state === 'unknown', 'unknown card')
     const crashed = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't2' })
     workers.sink(1).onStatus({ kind: 'error', reason: 'exit 3' })
     await waitFor(() => app.facade.dispatch.get(crashed.id)?.state, (state) => state === 'unknown', 'unknown after crash')
@@ -275,7 +277,8 @@ describe('host/dispatch', () => {
     const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' })
     await waitFor(() => app.facade.dispatch.get(dispatch.id)?.state, (state) => state === 'failed', 'budget')
     assert.match(app.facade.dispatch.get(dispatch.id)?.reason ?? '', /exceeded 40 ms/)
-    assert.equal((await workerCard(app, roomId, dispatch.id))?.card?.state, 'terminated')
+    // The record is settled first; the card patch goes through the room executor a beat later (I8 ordering, F-9).
+    await waitFor(async () => (await workerCard(app, roomId, dispatch.id))?.card?.state, (state) => state === 'terminated', 'terminated card')
     assert.deepEqual(workers.opened[0]?.cancels, ['timeout'])
   })
 

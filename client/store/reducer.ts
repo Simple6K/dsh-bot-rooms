@@ -5,9 +5,9 @@
 import { EVENT_BUS_RING } from '../../shared/protocol/constants.ts'
 import type { SseEventDto } from '../../shared/protocol/events.ts'
 import type {
-  ItemDto, PostDto, ResourcePage, RoomDto, RoomSummaryDto, StateDto, TurnBoardEntryDto, TurnDto,
+  DispatchDto, ItemDto, PostDto, ResourcePage, RoomDto, RoomSummaryDto, StateDto, TurnBoardEntryDto, TurnDto,
 } from '../../shared/protocol/dto.ts'
-import { dirtyKey, initialClientState, type ClientState } from './state.ts'
+import { dirtyKey, initialClientState, NO_DISPATCHES, type ClientState } from './state.ts'
 
 function upsert<T>(list: readonly T[], item: T, key: (entry: T) => string): readonly T[] {
   const index = list.findIndex((entry) => key(entry) === key(item))
@@ -61,6 +61,8 @@ export function applySnapshot(state: ClientState, snapshot: StateDto, roomId?: s
     posts,
     items,
     turns,
+    // The selected room's dispatches replace the previous room's; a snapshot without them (no room) keeps the list.
+    ...(roomId !== undefined && snapshot.dispatches !== undefined ? { dispatches: snapshot.dispatches } : {}),
     pending: [],
     error: undefined,
   }
@@ -111,8 +113,9 @@ function applyChange(state: ClientState, event: Extract<SseEventDto, { type: 'ch
       dirty.add(dirtyKey('item', event.id ?? ''))
       return { ...state, dirty }
     case 'dispatch':
-      // Progress / state lives on the worker card post; nothing else to refetch here.
-      return state
+      // State / progress live on the worker card post; the dispatch record itself is refetched for BotLight `workerRunning`.
+      dirty.add(dirtyKey('dispatch', event.id ?? ''))
+      return { ...state, dirty }
     case 'bot':
       dirty.add(dirtyKey('bot', event.id ?? ''))
       return { ...state, dirty }
@@ -193,8 +196,12 @@ export function applyResource(state: ClientState, page: ResourcePage): ClientSta
       const rooms = upsert(state.rooms, summaryOf(page.room, state.rooms.find((room) => room.id === page.room.id)), (room) => room.id)
       return { ...state, dirty, rooms, room: state.currentRoomId === page.room.id ? page.room : state.room }
     }
-    case 'dispatch':
-      return state
+    case 'dispatch': {
+      dirty.delete(dirtyKey('dispatch', page.dispatch.id))
+      // Only the selected room's dispatches are held (the snapshot rule); another room's page just clears its mark.
+      if (page.dispatch.roomId !== state.currentRoomId) return { ...state, dirty }
+      return { ...state, dirty, dispatches: upsert(state.dispatches, page.dispatch, (dispatch: DispatchDto) => dispatch.id) }
+    }
   }
 }
 
@@ -216,6 +223,11 @@ export function selectPendingApprovals(state: ClientState, roomId: string | unde
 export function selectThinkingBots(state: ClientState, roomId: string | undefined): readonly string[] {
   if (roomId === undefined) return []
   return [...state.turns.values()].filter((entry) => entry.roomId === roomId && (entry.state === 'reserved' || entry.state === 'delivered')).map((entry) => entry.botId)
+}
+
+/** BotLight `workerRunning` (design 4.3): one of the bot's dispatches is still `running` in the selected room. */
+export function selectWorkerRunning(state: ClientState, botId: string): boolean {
+  return (state.dispatches ?? NO_DISPATCHES).some((dispatch) => dispatch.botId === botId && dispatch.state === 'running')
 }
 
 export { initialClientState }

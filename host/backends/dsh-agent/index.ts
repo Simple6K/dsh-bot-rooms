@@ -117,6 +117,8 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
       const text = assistantText(event)
       if (text !== undefined) {
         state.output = text
+        // Bounded: only the newest `globalPendingTurnsMax` replies stay readable for F18's startup probe.
+        if (outputs.size >= LIMITS.globalPendingTurnsMax) outputs.delete(outputs.keys().next().value as string)
         outputs.set(state.turnOpId, text)
       }
     }

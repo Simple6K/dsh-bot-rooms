@@ -95,10 +95,14 @@ describe('approval card loop with a cli-acp bot', () => {
     assert.equal(first.audience.length, 1)
     const card1 = await approvalCard(app, roomId, first.post.seq)
     assert.equal(card1.card?.state, 'pending')
-    assert.equal(card1.card?.type === 'approval' ? card1.card.callId : undefined, 'call-1')
+    // The card id is minted by the host (turn-scoped); the agent's tool call id only names the call inside it (I19).
+    const callId1 = card1.card?.type === 'approval' ? card1.card.callId : undefined
+    assert.equal(typeof callId1, 'string')
+    assert.ok(callId1!.startsWith(`${first.turns[0]!.operationId}#`), callId1)
+    assert.ok(callId1!.endsWith('call-1'), callId1)
     assert.equal(card1.card?.type === 'approval' ? card1.card.toolName : undefined, 'bash')
-    assert.deepEqual(facade.approval.pending().map((meta) => meta.callId), ['call-1'])
-    await facade.approval.decide('call-1', 'allow')
+    assert.deepEqual(facade.approval.pending().map((meta) => meta.callId), [callId1])
+    await facade.approval.decide(callId1!, 'allow')
     await waitFor(() => facade.posts.page(roomId), (posts) => posts.some((post) => post.author.kind === 'bot' && post.text.startsWith('permission:selected:opt-allow ')), 'allowed reply')
     // The approval card is authored by the bot too; the reply is the bot's message post.
     const reply = (await facade.posts.page(roomId)).find((post) => post.author.kind === 'bot' && post.kind === 'message')!
@@ -116,7 +120,7 @@ describe('approval card loop with a cli-acp bot', () => {
     const second = await facade.rooms.post({ roomId, authorId: 'human', text: '@Ada again', commandId: commandId() })
     void second
     const card2 = await approvalCard(app, roomId, seq)
-    await facade.approval.decide('call-2', 'reject')
+    await facade.approval.decide(card2.card?.type === 'approval' ? card2.card.callId! : '', 'reject')
     await waitFor(() => facade.posts.page(roomId), (posts) => posts.some((post) => post.author.kind === 'bot' && post.text.startsWith('permission:selected:opt-reject ')), 'rejected reply')
     assert.equal(facade.posts.get(card2.id)?.card?.state, 'rejected')
     assert.equal(spawn.calls.length, 1, 'one process serves every turn of the bot')

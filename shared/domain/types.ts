@@ -107,6 +107,14 @@ export interface RoomMessage {
 
 export type PostKind = 'message' | 'system' | 'card'
 
+/**
+ * A system post that names the one command its human reader can click (F31 「重试交接」, F26 / F32
+ * 「重发」). The kind — never the prose — selects the button, so the client does not parse `text`.
+ */
+export type SystemNotice =
+  | { readonly kind: 'handoff-incomplete'; readonly turnOpId: string }
+  | { readonly kind: 'mail-failed'; readonly itemId: string; readonly eventId: string }
+
 /** A room-stream entry. After it is written only `card` may change, and only via `posts.mutateCard` (I14). */
 export interface Post {
   readonly id: string
@@ -121,6 +129,8 @@ export interface Post {
   readonly itemId: string | undefined
   readonly dispatchId: string | undefined
   readonly turnOpId: string | undefined
+  /** Only on system posts that offer a retry (F31 / F26); absent everywhere else. */
+  readonly notice?: SystemNotice | undefined
 }
 
 export type TurnTrigger =

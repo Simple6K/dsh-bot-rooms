@@ -39,8 +39,18 @@ export interface ItemsModule extends ItemsFacade {
   questionsOf(itemId: string): readonly ItemQuestion[] | undefined
   /** One pump round: posts every due owed mail (≤ 50); returns how many were posted. */
   pumpOnce(): Promise<number>
-  /** `markOwed` with its result: true when the mail gave up (`failed`) and a system post was written. */
-  owe(itemId: string, eventId: string, mail: Parameters<ItemsFacade['markOwed']>[2]): Promise<boolean>
+  /**
+   * `markOwed` with its result: true when the mail gave up (`failed`) and its system post (the one
+   * that carries the 「重发」 button) was requested on the room's system queue. `postText` replaces
+   * the generic give-up notice when the caller knows the real reason (F32).
+   */
+  owe(itemId: string, eventId: string, mail: Parameters<ItemsFacade['markOwed']>[2], postText?: string): Promise<boolean>
+  /**
+   * F26 「重发」: a mail the pump gave up on is owed again from attempt 0 and the pump is kicked, so
+   * one click buys one more bounded round (≤ `mailRetryMax`). Only a `failed` mail of an item whose
+   * owner is still in the room qualifies; anything else is refused, never silently re-owed.
+   */
+  resend(itemId: string, eventId: string): Promise<void>
   /** 30 s timer + an immediate signal after each append. */
   start(): void
   stop(): void
@@ -82,8 +92,9 @@ export function createItems(deps: ItemsDeps): ItemsModule {
   /** `ItemTransition` codes the error table does not name (design I6 `InvalidTransition`). */
   const codeOf = (code: string): BotRoomsError['code'] => (code === 'InvalidTransition' ? 'invalidRequest' : code as BotRoomsError['code'])
 
-  async function systemPost(roomId: string, text: string): Promise<void> {
-    await deps.enqueueSystem(roomId, { type: 'system-post', roomId, text }).catch((error: unknown) => {
+  /** `notice` marks the system posts that offer the 「重发」 button (F26); the kind, not the prose, selects it. */
+  async function systemPost(roomId: string, text: string, notice?: Extract<RoomCommand, { type: 'system-post' }>['notice']): Promise<void> {
+    await deps.enqueueSystem(roomId, { type: 'system-post', roomId, text, ...(notice === undefined ? {} : { notice }) }).catch((error: unknown) => {
       console.error(`bot-rooms.items: system post failed: ${String(error)}`)
     })
   }
@@ -102,17 +113,19 @@ export function createItems(deps: ItemsDeps): ItemsModule {
           continue
         }
         try {
-          await deps.rooms.enqueue({ type: 'wake', roomId: item.roomId, itemId: item.id, eventId: event.id, botId: item.ownerId }, 'user')
+          const outcome = await deps.rooms.enqueue({ type: 'wake', roomId: item.roomId, itemId: item.id, eventId: event.id, botId: item.ownerId }, 'user') as { readonly sent?: boolean } | undefined
+          // F32: the wake handler settled the mail itself (owner gone) → `sent: false`; its mark stays.
+          if (outcome?.sent === false) continue
           await markSent(item.id, event.id)
           posted += 1
           log('mail.sent', { itemId: item.id, eventId: event.id })
         } catch (error) {
           // F26: the queue is full (or the room refused) → back off, give up after 5 attempts.
           if (!(error instanceof BotRoomsError)) throw error
-          const next = nextMailAttempt(
-            event.mail === null ? { state: 'owed', attempts: 0, nextAt: 0 } : { state: event.mail.state, attempts: event.mail.attempts, nextAt: event.mail.nextAt },
-            now(),
-          )
+          const current = recordOf(item.id)?.events.find((entry) => entry.id === event.id)?.mail
+          // The handler may have given the mail up already (F32): its verdict stands, the backoff never overwrites it.
+          if (current === null || current === undefined || current.state !== 'owed') continue
+          const next = nextMailAttempt({ state: 'owed', attempts: current.attempts, nextAt: current.nextAt }, now())
           await markOwed(item.id, event.id, next.state === 'failed' ? 'failed' : { attempts: next.attempts, nextAt: next.nextAt ?? now() })
         }
       }
@@ -120,17 +133,21 @@ export function createItems(deps: ItemsDeps): ItemsModule {
     return posted
   }
 
-  /** enqueue succeeded → `sent` (design 4.1 工单唤醒链). */
+  /** enqueue succeeded → `sent` (design 4.1 工单唤醒链); only a mail still `owed` becomes `sent`. */
   async function markSent(itemId: string, eventId: string): Promise<void> {
     const record = requireRecord(itemId)
     const event = record.events.find((entry) => entry.id === eventId)
-    const attempts = event?.mail === null || event?.mail === undefined ? 0 : event.mail.attempts
+    const mail = event?.mail
+    if (mail === null || mail === undefined || mail.state !== 'owed') {
+      log('mail.sentSkipped', { itemId, eventId, state: mail === null ? 'unmailed' : mail?.state })
+      return
+    }
     await withStorageRetry(() => table.update(itemId, (current) => ({
-      ...current, events: patchEvent(current.events, eventId, { state: 'sent', attempts }), updatedAt: now(),
+      ...current, events: patchEvent(current.events, eventId, { state: 'sent', attempts: mail.attempts }), updatedAt: now(),
     })), retry)
   }
 
-  async function markOwed(itemId: string, eventId: string, mail: Parameters<ItemsFacade['markOwed']>[2]): Promise<boolean> {
+  async function markOwed(itemId: string, eventId: string, mail: Parameters<ItemsFacade['markOwed']>[2], postText?: string): Promise<boolean> {
     requireRecord(itemId)
     const next: ItemEventRecord['mail'] = mail === 'failed'
       ? { state: 'failed', attempts: LIMITS.mailRetryMax }
@@ -142,7 +159,9 @@ export function createItems(deps: ItemsDeps): ItemsModule {
     if (event === undefined) throw new BotRoomsError('InternalError', `${itemId} has no event ${eventId}`)
     if (next.state === 'failed') {
       log('mail.failed', { itemId, eventId })
-      await systemPost(updated.roomId, `工单 #${String(updated.number)} 的事件唤醒已重试 ${String(LIMITS.mailRetryMax)} 次仍失败，请手动「重发」或重新 @ 成员`)
+      // Requested, never awaited: the wake handler gives a mail up from *inside* the room executor (F32), and
+      // only that executor can run the system-post command — awaiting it here deadlocks the room (I18).
+      void systemPost(updated.roomId, postText ?? `工单 #${String(updated.number)} 的事件唤醒已重试 ${String(LIMITS.mailRetryMax)} 次仍失败，请手动「重发」或重新 @ 成员`, { kind: 'mail-failed', itemId, eventId })
       return true
     }
     return false
@@ -288,23 +307,7 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       await withStorageRetry(() => table.update(itemId, (current) => ({
         ...current, ask: { state: 'opening', questions: normalized }, updatedAt: now(),
       })), retry)
-      // C10: 30 s open timeout, 3 card retries (5 / 15 / 45 s), then `failed` + system post.
-      const delays = LIMITS.askWriteRetryDelaysMs
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          const postId = await withTimeout(deps.enqueueSystem(record.roomId, { type: 'item-ask', roomId: record.roomId, itemId, questions: normalized }), LIMITS.askOpenTimeoutMs)
-          await module.attachQuestion(itemId, String(postId))
-          return String(postId)
-        } catch (error) {
-          if (attempt >= delays.length) {
-            await withStorageRetry(() => table.update(itemId, (current) => ({ ...current, ask: { state: 'failed' }, updatedAt: now() })), retry)
-            await systemPost(record.roomId, `工单 #${String(record.number)} 的提问卡写入失败：${String(error)}`)
-            throw new BotRoomsError('InternalError', `ask card not written: ${String(error)}`)
-          }
-          log('ask.retry', { itemId, attempt: attempt + 1, reason: String(error) })
-          await sleep(delays[attempt] ?? delays[delays.length - 1] ?? 0)
-        }
-      }
+      return writeQuestionCard(itemId, record.roomId, record.number, normalized)
     },
 
     async answer(itemId, answers, _actor) {
@@ -316,9 +319,16 @@ export function createItems(deps: ItemsDeps): ItemsModule {
     },
 
     async attachQuestion(itemId, postId) {
-      await withStorageRetry(() => table.update(itemId, (current) => ({
+      const updated = await withStorageRetry(() => table.update(itemId, (current) => ({
         ...current, ask: { state: 'open', questionPostId: postId, questions: current.ask?.questions }, questionPostId: postId, updatedAt: now(),
       })), retry)
+      // C10: a card write that timed out may land later than the retry that succeeded; that stray card
+      // belongs to no ask any more and is cancelled, never left `open` with nothing to answer.
+      for (const post of deps.storage.posts.all(updated.roomId)) {
+        if (post.id === postId || post.itemId !== itemId || post.card?.type !== 'question' || post.card.state !== 'open') continue
+        void deps.enqueueSystem(updated.roomId, { type: 'card-patch', roomId: updated.roomId, postId: post.id, patch: { state: 'cancelled' } })
+          .catch((error: unknown) => { console.error(`bot-rooms.items: cancelling a stray question card ${post.id} failed: ${String(error)}`) })
+      }
     },
 
     questionsOf: (itemId) => recordOf(itemId)?.ask?.questions?.map((question) => ({
@@ -327,6 +337,19 @@ export function createItems(deps: ItemsDeps): ItemsModule {
 
     markOwed: async (itemId, eventId, mail) => {
       await markOwed(itemId, eventId, mail)
+    },
+
+    async resend(itemId, eventId) {
+      const record = requireRecord(itemId)
+      const event = record.events.find((entry) => entry.id === eventId)
+      if (event === undefined) throw new BotRoomsError('invalidRequest', `${itemId} has no event ${eventId}`)
+      if (event.mail?.state !== 'failed') throw new BotRoomsError('invalidRequest', `${itemId} ${eventId} is ${event.mail?.state ?? 'unmailed'}; only a failed wake can be resent`)
+      const room = deps.rooms.get(record.roomId)
+      if (room === undefined) throw new BotRoomsError('RoomNotFound', record.roomId)
+      if (!room.memberIds.includes(record.ownerId)) throw new BotRoomsError('NotMember', `${record.ownerId} left ${record.roomId}; add the member again before resending`)
+      await markOwed(itemId, eventId, { attempts: 0, nextAt: now() })
+      log('mail.resent', { itemId, eventId })
+      module.kick()
     },
 
     async pumpOnce() {
@@ -362,9 +385,10 @@ export function createItems(deps: ItemsDeps): ItemsModule {
     async recover() {
       const at = now()
       for (const record of table.list()) {
+        // 5.3: an `opening` ask older than its open timeout was interrupted; its card is written through the
+        // same bounded retry loop as a live ask (C10), not a single best-effort post.
         if (record.ask?.state === 'opening' && record.ask.questions !== undefined && at - record.updatedAt >= LIMITS.askOpenTimeoutMs) {
-          void deps.enqueueSystem(record.roomId, { type: 'item-ask', roomId: record.roomId, itemId: record.id, questions: record.ask.questions })
-            .then((postId) => module.attachQuestion(record.id, String(postId)))
+          void writeQuestionCard(record.id, record.roomId, record.number, record.ask.questions)
             .catch((error: unknown) => { console.error(`bot-rooms.items: re-running ask card failed: ${String(error)}`) })
         }
       }
@@ -379,14 +403,55 @@ export function createItems(deps: ItemsDeps): ItemsModule {
         return {
           itemTitle: record.title,
           itemStatus: record.status,
-          note: typeof data.note === 'string' ? data.note : typeof data.to === 'string' ? `status → ${data.to}` : event.kind,
+          // A human answer (design 1.5 ask row) reaches the owner's turn body as the answers themselves.
+          note: typeof data.note === 'string'
+            ? data.note
+            : answerNoteOf(data) ?? (typeof data.to === 'string' ? `status → ${data.to}` : event.kind),
         }
       }
       return undefined
     },
   }
 
+  /**
+   * C10: the question card goes through the executor with a 30 s open timeout and 3 card retries
+   * (5 / 15 / 45 s); when every try failed the ask is `failed` and the room sees a system post.
+   */
+  async function writeQuestionCard(itemId: string, roomId: string, number: number, questions: readonly (Pick<ItemQuestion, 'prompt' | 'options'> & { readonly multi?: boolean | undefined; readonly recommended?: number | undefined })[]): Promise<string> {
+    const normalized = questions.map((question) => ({ prompt: question.prompt, options: [...question.options], multi: question.multi, recommended: question.recommended }))
+    const delays = LIMITS.askWriteRetryDelaysMs
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const postId = await withTimeout(deps.enqueueSystem(roomId, { type: 'item-ask', roomId, itemId, questions: normalized }), LIMITS.askOpenTimeoutMs)
+        await module.attachQuestion(itemId, String(postId))
+        return String(postId)
+      } catch (error) {
+        if (attempt >= delays.length) {
+          await withStorageRetry(() => table.update(itemId, (current) => ({ ...current, ask: { state: 'failed' }, updatedAt: now() })), retry)
+          await systemPost(roomId, `工单 #${String(number)} 的提问卡写入失败：${String(error)}`)
+          throw new BotRoomsError('InternalError', `ask card not written: ${String(error)}`)
+        }
+        log('ask.retry', { itemId, attempt: attempt + 1, reason: String(error) })
+        await sleep(delays[attempt] ?? delays[delays.length - 1] ?? 0)
+      }
+    }
+  }
+
   return module
+}
+
+/**
+ * The note a human answer leaves on the item's `commented` event (and so in the owner's wake body):
+ * the answer entries as the card submitted them — a label, or `prompt → labels` with several questions.
+ */
+export function answerNote(answers: readonly string[]): string {
+  return `人已回答：${answers.join('；')}`
+}
+
+function answerNoteOf(data: Readonly<Record<string, unknown>>): string | undefined {
+  return Array.isArray(data.answers) && data.answers.every((entry) => typeof entry === 'string')
+    ? answerNote(data.answers as readonly string[])
+    : undefined
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {

@@ -56,7 +56,11 @@ export interface JsonRpcConnectionOptions {
   readonly maxConsecutiveBadFrames?: number | undefined
   /** Notification (`method`, no `id`). Errors thrown propagate to `onHandlerError`. */
   readonly onNotification?: ((method: string, params: unknown) => void | Promise<void>) | undefined
-  /** Request (`method` + `id`): the resolved value becomes `result`, a thrown value a `-32603` error. */
+  /**
+   * Request (`method` + `id`): the resolved value becomes `result`, a thrown value a `-32603` error.
+   * Answered off the read loop (≤ `maxPending` at once), so a request that waits for a human never
+   * stalls the frames behind it.
+   */
   readonly onRequest?: ((method: string, params: unknown) => Promise<unknown> | unknown) | undefined
   readonly onBadFrame?: ((error: BadFrame) => void) | undefined
   readonly onHandlerError?: ((error: unknown) => void) | undefined
@@ -102,6 +106,8 @@ export class JsonRpcConnection {
   private resolveClosed: () => void = () => undefined
   private consecutiveBadFrames = 0
   private badFrames = 0
+  /** Peer requests being answered right now (bounded by `maxPending`, like our own in-flight requests). */
+  private handling = 0
   private readonly decoder = new TextDecoder()
   private buffer = ''
   /** Bytes of an oversize frame being skipped up to its newline; never dispatched. */
@@ -240,13 +246,35 @@ export class JsonRpcConnection {
     }
     const id = message.id
     if (typeof id !== 'number' && typeof id !== 'string') throw new BadFrame(`request id must be number|string, got ${JSON.stringify(id)}`)
-    try {
-      const result = await this.options.onRequest?.(message.method, message.params)
-      await this.write({ jsonrpc: JSONRPC_VERSION, id, result: result ?? {} })
-    } catch (error) {
-      const detail = isErrorShape(error) ? error : { code: -32603, message: error instanceof Error ? error.message : String(error) }
-      await this.write({ jsonrpc: JSONRPC_VERSION, id, error: { code: detail.code, message: detail.message, ...(Object.hasOwn(detail, 'data') ? { data: detail.data } : {}) } })
+    // A peer request is answered on its own timeline — `session/request_permission` waits for a
+    // human — so it never holds the read loop: later frames (progress, a second permission request,
+    // the response to our own `session/prompt`) keep flowing while it is pending (design 4.4).
+    if (this.handling >= this.maxPending) {
+      await this.write({ jsonrpc: JSONRPC_VERSION, id, error: { code: -32603, message: `too many concurrent peer requests (${String(this.maxPending)})` } })
+      return
     }
+    this.handling += 1
+    const method = message.method
+    const params = message.params
+    void (async () => {
+      const answer = async (): Promise<void> => {
+        try {
+          const result = await this.options.onRequest?.(method, params)
+          await this.write({ jsonrpc: JSONRPC_VERSION, id, result: result ?? {} })
+        } catch (error) {
+          const detail = isErrorShape(error) ? error : { code: -32603, message: error instanceof Error ? error.message : String(error) }
+          await this.write({ jsonrpc: JSONRPC_VERSION, id, error: { code: detail.code, message: detail.message, ...(Object.hasOwn(detail, 'data') ? { data: detail.data } : {}) } })
+        }
+      }
+      try {
+        await answer()
+      } catch (writeError) {
+        // The peer went away while the request was pending: nothing to answer to any more.
+        if (!(writeError instanceof ConnectionClosed)) this.options.onHandlerError?.(writeError)
+      } finally {
+        this.handling -= 1
+      }
+    })()
   }
 
   private countBadFrame(error: BadFrame): void {

@@ -7,8 +7,9 @@
  *
  * S7: the cli-acp backend spawns through `ctx.subprocess` when that service is present (read
  * optionally, like `ctx.agents` in the dsh-agent adapter — a profile without it only loses
- * cli-acp bots, not the plugin). The CLI token is minted here, written to the private file the
- * `bot-rooms` script reads, injected into ACP children through the explicit env, never logged.
+ * cli-acp bots, not the plugin). The global CLI token is minted here and written to the private
+ * file the `bot-rooms` script reads at a terminal; an ACP child never sees it — each spawn gets its
+ * own token from `createCliIdentityRegistry`, bound to that bot / dispatch and never logged.
  */
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -24,7 +25,7 @@ import { registerApiRoutes } from './api/sse.ts'
 import { subscribeDomain, subscribeFacade, STORAGE_DOMAIN_NAME } from './api/subscribe.ts'
 import { createBackends } from './backends/index.ts'
 import type { SpawnLike } from './backends/cli-acp/index.ts'
-import { createCliDispatcher, generateToken, registerCliRoutes, removeTokenFile, tokenFilePath, writeTokenFile } from './cli/index.ts'
+import { createCliDispatcher, createCliIdentityRegistry, generateToken, registerCliRoutes, removeTokenFile, tokenFilePath, writeTokenFile } from './cli/index.ts'
 import { ToolRegisterError } from './ports.ts'
 import { storageUnavailableReason, type StorageHost } from './storage/index.ts'
 
@@ -107,15 +108,19 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
     ctx.on('webserver/entry-url', () => { void writeCliTokenFile() })
     // Optional service: a plain property read throws "cannot get property without inject" (`vendor/cordis/src/reflect.ts:196`); `ctx.get` is the sanctioned read (`reflect.ts:280`).
     const subprocess = ctx.get('subprocess') as SubprocessRuntimeLike | undefined
+    /**
+     * What an ACP subprocess learns about the CLI: the URL and the script. Neither the global token
+     * nor the path of `cli.json` is passed — each process gets its own token at spawn
+     * (`cliIdentities`), bound to the bot / dispatch it was spawned for, so it can only speak for itself.
+     */
     const cliEnv = (): Record<string, string> => {
       const url = origin()
       return {
-        [CLI_ENV.token]: cliToken,
         ...(url === '' ? {} : { [CLI_ENV.url]: url }),
         [CLI_ENV.script]: CLI_SCRIPT_PATH,
-        DSH_BOT_ROOMS_CLI_CONFIG: cliTokenPath,
       }
     }
+    const cliIdentities = createCliIdentityRegistry()
 
     const backends = createBackends({
       ctx,
@@ -159,6 +164,8 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
           void app?.storage.backends.replace(botId, { botId, kind: 'cli-acp', sessionId, workers: [] })
             .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
         },
+        issueToken: (identity) => cliIdentities.issue(identity),
+        revokeToken: (token) => cliIdentities.revoke(token),
       },
     })
     app = storage === undefined ? undefined : createApp(storage, backends, {
@@ -178,7 +185,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       else logger.info(event, data)
     }
     log('effect.beforeCliRoutes', {})
-    const disposeCli = registerCliRoutes(ctx.webServer, { token: cliToken, dispatch: createCliDispatcher({ app }), log: cliLog })
+    const disposeCli = registerCliRoutes(ctx.webServer, { token: cliToken, resolveIdentity: cliIdentities.resolve, dispatch: createCliDispatcher({ app }), log: cliLog })
     log('effect.routes', {})
     const disposeDomain = subscribeDomain(ctx as unknown as Parameters<typeof subscribeDomain>[0], bus)
     const disposeFacadeEvents = app === undefined ? () => undefined : subscribeFacade(app.facade, bus)

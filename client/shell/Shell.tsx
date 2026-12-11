@@ -8,6 +8,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
+import { selectWorkerRunning } from '../store/reducer.ts'
 import { BotEditor } from '../editor/BotEditor.tsx'
 import { Composer } from '../panel/Composer.tsx'
 import { NewBotForm, NewRoomForm } from '../panel/CreateForms.tsx'
@@ -143,13 +144,21 @@ function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (b
   )
 }
 
-/** BotLight (design 4.3, priority left to right): waiting (pending approval) > thinking > error > idle. */
+/**
+ * BotLight (design 4.3 "BotLight 映射", priority left to right): waiting (an approval or question
+ * card of this bot waits for a person) > workerRunning (a dispatch of this bot is `running`, by the
+ * selected room) > thinking (a reserved / delivered turn) > error > idle. Each selector returns a
+ * boolean, so `useSyncExternalStore` reads a stable value.
+ */
 function BotLight(props: { readonly botId: string; readonly turns: ReadonlyMap<string, { readonly botId: string; readonly state: string }> }): ReactNode {
-  const pendingApproval = useClientState((state) => [...state.posts.values()].some((posts) => posts.some((post) => post.card?.type === 'approval' && post.card.state === 'pending' && post.author.kind === 'bot' && post.author.botId === props.botId)))
-  const states = [...props.turns.values()].filter((entry) => entry.botId === props.botId).map((entry) => entry.state)
-  const light = pendingApproval ? 'waiting'
-    : states.some((state) => state === 'reserved' || state === 'delivered') ? 'thinking'
-      : states.some((state) => state === 'failed' || state === 'unknown') ? 'error' : 'idle'
+  const botId = props.botId
+  const waiting = useClientState((state) => [...state.posts.values()].some((posts) => posts.some((post) => post.author.kind === 'bot' && post.author.botId === botId && post.card !== undefined && ((post.card.type === 'approval' && post.card.state === 'pending') || (post.card.type === 'question' && post.card.state === 'open')))))
+  const workerRunning = useClientState((state) => selectWorkerRunning(state, botId))
+  const states = [...props.turns.values()].filter((entry) => entry.botId === botId).map((entry) => entry.state)
+  const light = waiting ? 'waiting'
+    : workerRunning ? 'workerRunning'
+      : states.some((state) => state === 'reserved' || state === 'delivered') ? 'thinking'
+        : states.some((state) => state === 'failed' || state === 'unknown') ? 'error' : 'idle'
   return <i className={`br-st br-st--${light}`} aria-label={light} data-bot-rooms-light={light} />
 }
 

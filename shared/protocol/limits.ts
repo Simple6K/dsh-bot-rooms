@@ -37,9 +37,10 @@ export const LIMITS = {
   mailBackoffMs: [30_000, 60_000, 120_000] as const,
   itemsPumpBatchMax: 50,
   storageRetryDelaysMs: [100, 300, 900] as const,
+  /** F3 / F4: retries of a retryable backend open (also what a startup replay waits between tries). */
   backendOpenRetryDelaysMs: [2_000, 6_000] as const,
+  /** F17: startup replays in flight at once (design 5.2). The replay's own retry delays are `backendOpenRetryDelaysMs`. */
   replayConcurrencyMax: 8,
-  replayRetryDelaysMs: [2_000, 6_000] as const,
   progressCoalesceMs: 1_000,
   sinkStatusErrorMaxPerMinute: 5,
   commandsEvictCount: 1_000,

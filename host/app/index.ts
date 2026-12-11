@@ -51,6 +51,8 @@ export interface AppOptions {
   readonly shell?: ShellRunner | undefined
   /** F12 worker budget override (tests); default `LIMITS.workerRunMaxMs`. */
   readonly workerRunMaxMs?: number | undefined
+  /** F2 turn budget override (tests); default `LIMITS.turnRunMaxMs`. */
+  readonly turnRunMaxMs?: number | undefined
   /** Facade event taps for the L4 adapters (`skills.imported` → `backends.skills.invalidate`). */
   readonly onBotEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
 }
@@ -148,6 +150,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     now,
     sleep: options.sleep,
     log,
+    ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
   })
 
   const handoff = createHandoff({ storage, bots, rooms, turns, now, retry, log })
@@ -217,8 +220,11 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     backends,
     tools,
     async recover() {
+      // Index + I10 + stale approval cards first; the pending count is rebuilt by turns before any
+      // handoff-eval reserves a turn (I17); the F34 handoff scan runs after the replay is queued.
       await rooms.recover()
       await turns.recover()
+      await rooms.recoverHandoffs()
       await handoff.recover()
       await dispatch.recover()
       await items.recover()

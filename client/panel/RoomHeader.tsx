@@ -1,8 +1,9 @@
 /**
  * Room header (design 4.3 "房间头「回复模式」标签"): name, member count, the three-way reply mode
- * (a click is `room.setReplyMode`; 「指定成员」 needs a member chosen here — decision 7, no implicit
- * fallback) and the one-shot toast when the host degraded the mode (decision 11, deduped by the
- * system post id).
+ * and the one-shot toast when the host degraded the mode (decision 11, deduped by the system post
+ * id). 「指定成员」 is always picked by hand (decision 7): the picker opens at any member count —
+ * one member included — and nothing is sent until a name is chosen; closing the picker without a
+ * choice says so instead of silently keeping an unchanged mode.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
@@ -27,6 +28,8 @@ export function RoomHeader(props: { readonly roomId: string; readonly t: BotRoom
   const store = useClientStore()
   const { notify } = useToast()
   const [picking, setPicking] = useState(false)
+  /** Whether the open picker ended in a choice; read on blur so a dismissed picker is announced, not ignored. */
+  const picked = useRef(false)
   const seenDegraded = useRef<Set<string>>(new Set())
 
   // The degrade notice is a system post (removeMember writes it once); the header toasts it once per post.
@@ -42,7 +45,7 @@ export function RoomHeader(props: { readonly roomId: string; readonly t: BotRoom
   const members = (detail?.memberIds ?? []).map((botId) => ({ id: botId, name: bots.find((bot) => bot.id === botId)?.name ?? botId }))
   const setMode = async (mode: RoomSummaryDto['replyMode'], designatedBotId?: string): Promise<void> => {
     if (mode === room.replyMode && designatedBotId === room.designatedBotId) return
-    await runCommand(store, notify, { type: 'room.setReplyMode', roomId, mode, designatedBotId })
+    await runCommand(store, notify, { type: 'room.setReplyMode', roomId, mode, designatedBotId }, props.t)
   }
   return (
     <header className="br-roomhd" data-bot-rooms-roomhd={roomId}>
@@ -59,7 +62,8 @@ export function RoomHeader(props: { readonly roomId: string; readonly t: BotRoom
             onClick={() => {
               if (mode === 'bot') {
                 if (room.replyMode === 'bot' && room.designatedBotId !== undefined) return
-                if (members.length === 1) { void setMode('bot', members[0]!.id); return }
+                // Decision 7: never the only member by default — the person picks, whatever the member count.
+                picked.current = false
                 setPicking(true)
                 return
               }
@@ -74,8 +78,9 @@ export function RoomHeader(props: { readonly roomId: string; readonly t: BotRoom
           className="br-input br-input--sm"
           autoFocus
           value=""
-          onChange={(event) => { const id = event.target.value; setPicking(false); if (id !== '') void setMode('bot', id) }}
-          onBlur={() => { setPicking(false) }}
+          data-bot-rooms-designated-picker=""
+          onChange={(event) => { const id = event.target.value; picked.current = true; setPicking(false); if (id !== '') void setMode('bot', id) }}
+          onBlur={() => { if (!picked.current) notify(props.t('form.pickDesignated'), 'error'); setPicking(false) }}
         >
           <option value="">{props.t('form.pickDesignated')}</option>
           {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}

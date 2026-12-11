@@ -8,6 +8,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { BackendOpenError, type BotBackend, type BotBackendInput, type DisposableBackend, type WorkerInput, type WorkerSession } from '../ports.ts'
+import { dataPath } from '../storage/dsh-home.ts'
 import type { SkillFile } from '../storage/home.ts'
 import { createDshAgentBackend, type DshAgentBackendOptions } from './dsh-agent/index.ts'
 import { createCliAcpBackend, type CliAcpLimits, type EnvSource, type Log as CliAcpLog, type SpawnLike } from './cli-acp/index.ts'
@@ -30,6 +31,11 @@ export interface CliAcpOptions {
   readonly knownSession?: ((botId: string) => string | undefined) | undefined
   readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
   readonly limits?: Partial<CliAcpLimits> | undefined
+  /** cwd of a bot without working dirs and without a room default; default: `$DSH_HOME/data/dsh-bot-rooms/cwd/<botId>` (decision 13). */
+  readonly fallbackCwd?: ((bot: BotBackendInput['bot']) => string) | undefined
+  /** Per-spawn CLI tokens bound to the bot / dispatch (`host/cli` `CliIdentityRegistry`). */
+  readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
+  readonly revokeToken?: ((token: string) => void) | undefined
 }
 
 export interface SkillsHomeCallbacks {
@@ -69,6 +75,10 @@ export function createBackends(options: BackendsOptions): BackendRegistry {
       onSession: options.cliAcp?.onSession,
       isAllowed: options.isAllowed,
       hasPending: (botId) => hasPending(botId),
+      // Decision 13: plugin data lives under `$DSH_HOME/data/dsh-bot-rooms/`, never a new top-level directory in the home.
+      fallbackCwd: options.cliAcp?.fallbackCwd ?? ((bot: BotBackendInput['bot']) => dataPath('dsh-bot-rooms', 'cwd', bot.id)),
+      issueToken: options.cliAcp?.issueToken,
+      revokeToken: options.cliAcp?.revokeToken,
       log: log as CliAcpLog,
     })
     return cliAcp

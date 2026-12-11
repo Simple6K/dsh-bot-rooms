@@ -158,4 +158,44 @@ describe('JsonRpcConnection', () => {
     assert.equal(client.pendingCount, 0)
     client.close()
   })
+
+  it('a peer request waiting for its answer never holds the read loop: later frames are dispatched meanwhile', async () => {
+    const notes: string[] = []
+    const decide = Promise.withResolvers<{ outcome: { outcome: 'selected'; optionId: string } }>()
+    const asked: string[] = []
+    const { client, toPeer, fromPeer } = pair({
+      onNotification: (method) => { notes.push(method) },
+      onRequest: (method, params) => {
+        asked.push((params as { toolCall: { toolCallId: string } }).toolCall.toolCallId)
+        return method === 'session/request_permission' ? decide.promise : { ok: true }
+      },
+    })
+    const written = lines(toPeer)
+    fromPeer.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'perm-1', method: 'session/request_permission', params: { toolCall: { toolCallId: 'call-1' } } })}\n`)
+    fromPeer.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk' } } })}\n`)
+    fromPeer.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'perm-2', method: 'session/request_permission', params: { toolCall: { toolCallId: 'call-2' } } })}\n`)
+    fromPeer.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/set_mode', params: {} })}\n`)
+    // The permission requests are still unanswered (nobody decided), yet everything behind them flowed.
+    const mode = JSON.parse(await nextLine(written)) as { id: number; result: unknown }
+    assert.equal(mode.id, 3)
+    assert.deepEqual(asked, ['call-1', 'call-2'])
+    assert.deepEqual(notes, ['session/update'])
+    assert.equal(written.length, 1, 'no answer is written before the human decides')
+    decide.resolve({ outcome: { outcome: 'selected', optionId: 'opt-allow' } })
+    const first = JSON.parse(await nextLine(written, 2)) as { id: string }
+    const second = JSON.parse(await nextLine(written, 3)) as { id: string }
+    assert.deepEqual([first.id, second.id].sort(), ['perm-1', 'perm-2'])
+    client.close()
+  })
+
+  it('bounds concurrent peer requests like its own in-flight ones (a surplus is answered -32603 at once)', async () => {
+    const { client, toPeer, fromPeer } = pair({ maxPending: 2, onRequest: () => new Promise(() => undefined) })
+    const written = lines(toPeer)
+    for (const id of ['a', 'b', 'c']) fromPeer.write(`${JSON.stringify({ jsonrpc: '2.0', id, method: 'session/request_permission', params: {} })}\n`)
+    const refused = JSON.parse(await nextLine(written)) as { id: string; error: { code: number; message: string } }
+    assert.equal(refused.id, 'c')
+    assert.equal(refused.error.code, -32603)
+    assert.match(refused.error.message, /too many concurrent peer requests/u)
+    client.close()
+  })
 })

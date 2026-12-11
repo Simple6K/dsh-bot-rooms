@@ -7,6 +7,8 @@
  * budget, idle dispose with the pending-turn check, workers and the config switch.
  */
 import assert from 'node:assert/strict'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { BackendOpenError, TurnCancelled, TurnFailed, type ApprovalOutcome, type ApprovalRequest, type BackendSink, type BackendStatus, type ProgressStep } from '../../host/ports.ts'
 import type { Bot } from '../../shared/domain/types.ts'
@@ -182,6 +184,21 @@ describe('cli-acp conversation', () => {
     const session = await backend.open({ bot: botFor(['--mode', 'echo', '--cwd-out']), cwd: undefined }, makeSink())
     const output = await session.deliver(turn('op-1', 'q'), new AbortController().signal)
     assert.ok(output.text.startsWith('turn 1: cwd=/tmp/acp-fallback '))
+  })
+
+  it('through the registry the scratch cwd is $DSH_HOME/data/dsh-bot-rooms/cwd/<botId> (decision 13); the bare adapter without one fails config', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const on = createBackends({ ctx: { on: () => () => undefined, get: () => undefined } as never, readSoul: async () => SOUL, readMemory: async () => '', cliAcp: { enabled: true, spawn, limits: LIMITS } })
+    const backend = on.backendFor(botFor(['--mode', 'echo'])) as ReturnType<typeof createCliAcpBackend>
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: undefined }, makeSink())
+    await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    const home = process.env.DSH_HOME !== undefined && process.env.DSH_HOME.trim().length > 0 ? process.env.DSH_HOME : join(homedir(), '.dsh')
+    assert.equal(spawn.calls[0]?.spec.cwd, join(home, 'data', 'dsh-bot-rooms', 'cwd', 'bot-1'))
+    const bare = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => '', limits: LIMITS })
+    t.after(() => bare.dispose())
+    await assert.rejects(bare.open({ bot: botFor(['--mode', 'echo']), cwd: undefined }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /no fallback cwd/u.test(error.message))
+    assert.equal(spawn.calls.length, 1, 'nothing was spawned for the refused open')
   })
 })
 
@@ -440,5 +457,53 @@ describe('cli-acp lifecycle', () => {
     assert.ok(backend !== undefined)
     await assert.rejects(backend.open({ bot: botFor([]), cwd: '/tmp' }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'no-factory')
     assert.notEqual(on.backendFor(botFor([], { agent: { kind: 'dsh-agent' } })), undefined, 'dsh-agent bots are unaffected')
+  })
+
+  it('F4: a handshake the agent never answers times out and the child goes through the teardown ladder (not leaked)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn, { limits: { ...LIMITS, handshakeTimeoutMs: 200, eofGraceMs: 200, terminateGraceMs: 1_000 } })
+    t.after(() => backend.dispose())
+    // A process that reads stdin and never answers `initialize`.
+    const silent = botFor([], { agent: { kind: 'cli-acp', command: process.execPath, args: ['-e', 'process.stdin.on("data", () => {}); setInterval(() => {}, 1000)'] } })
+    await assert.rejects(backend.open({ bot: silent, cwd: '/tmp' }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'protocol' && /initialize timed out/u.test(error.message))
+    const child = spawn.calls[0]
+    assert.ok(child !== undefined)
+    assert.equal(child.child.stdin?.writableEnded, true, 'stdin EOF was sent')
+    // A child that ignores EOF is terminated (then it ends by signal, `exitCode` stays null); one that
+    // honours it exits by itself. Either way it is gone.
+    const gone = (): boolean => child.child.exitCode !== null || child.child.signalCode !== null
+    await until(gone, (ok) => ok, 'handshake-failed child gone', 5_000)
+    assert.ok(child.terminates >= 1 || child.child.exitCode !== null, 'the child of a failed handshake is gone')
+    assert.ok(logs.some((entry) => entry.event === 'backend.closed'))
+  })
+
+  it('each spawn gets its own CLI token bound to the bot / dispatch; the env never carries a shared one; teardown revokes it', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const issued: Array<{ readonly botId: string; readonly dispatchId: string | undefined }> = []
+    const revoked: string[] = []
+    const backend = createCliAcpBackend({
+      spawn, readSoul: async () => SOUL, readMemory: async () => '', limits: LIMITS, cliPath: '/x/bin/bot-rooms.mjs',
+      // The shared env still names a token (as a test double would); the per-spawn one must replace it.
+      env: () => ({ [CLI_ENV.token]: 'shared-token-must-not-reach-the-child', DSH_BOT_ROOMS_CLI_URL: 'http://127.0.0.1:1' }),
+      issueToken: (identity) => { issued.push(identity); return `tok-${String(issued.length)}` },
+      revokeToken: (token) => { revoked.push(token) },
+    })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo', '--env-out', CLI_ENV.token]), cwd: '/tmp' }, makeSink())
+    const output = await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    assert.ok(output.text.includes('env=tok-1 '), 'the child saw its own token, not the shared one')
+    const env = spawn.calls[0]?.spec.env ?? {}
+    assert.equal(env[CLI_ENV.token], 'tok-1')
+    assert.equal(env[CLI_ENV.botId], 'bot-1')
+    assert.equal(env[CLI_ENV.dispatchId], undefined)
+    assert.deepEqual(issued, [{ botId: 'bot-1', dispatchId: undefined }])
+    const workerSink = makeSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'hold']), cwd: '/tmp/wt' }, { worktreePath: '/tmp/wt', task: 't', dispatchId: 'disp-9', sink: workerSink })
+    assert.equal(spawn.calls[1]?.spec.env?.[CLI_ENV.token], 'tok-2')
+    assert.equal(spawn.calls[1]?.spec.env?.[CLI_ENV.dispatchId], 'disp-9')
+    assert.deepEqual(issued[1], { botId: 'bot-1', dispatchId: 'disp-9' })
+    assert.deepEqual(revoked, [], 'nothing is revoked while the processes live')
+    await backend.dispose()
+    assert.deepEqual([...revoked].sort(), ['tok-1', 'tok-2'], 'every process took its token with it')
   })
 })

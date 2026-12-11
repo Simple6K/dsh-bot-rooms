@@ -53,17 +53,17 @@ export function createBots(deps: BotsDeps): BotsFacade {
   const nameTaken = (name: string, exceptId?: string): boolean =>
     table.list().some((record) => record.id !== exceptId && record.name.toLocaleLowerCase() === name.toLocaleLowerCase())
 
-  async function writeMemoryOnce(botId: string, text: string): Promise<void> {
+  async function appendMemoryOnce(botId: string, text: string): Promise<void> {
     const current = await home.readMemory(botId)
     const next = current.length === 0 ? text : `${current}\n\n${text}`
     await home.writeMemory(botId, next)
   }
 
-  async function writeMemoryWithRetry(botId: string, text: string): Promise<void> {
+  async function withMemoryRetry(botId: string, write: () => Promise<void>): Promise<void> {
     let attempt = 0
     for (;;) {
       try {
-        await writeMemoryOnce(botId, text)
+        await write()
         return
       } catch (error) {
         if (attempt >= memoryRetryDelays.length) {
@@ -73,6 +73,29 @@ export function createBots(deps: BotsDeps): BotsFacade {
         attempt += 1
       }
     }
+  }
+
+  /**
+   * The one entry to MEMORY.md per bot (I13): every write — append or a whole-file import — runs
+   * after the previous one settled, under the same bound (`memoryQueueMax`); a full queue refuses
+   * with `MemoryWriteFailed` rather than waiting without limit.
+   */
+  function enqueueMemoryWrite(botId: string, write: () => Promise<void>): Promise<void> {
+    const pendingCount = queued.get(botId) ?? 0
+    if (pendingCount >= LIMITS.memoryQueueMax) {
+      return Promise.reject(new BotRoomsError('MemoryWriteFailed', `${botId}: memory queue full (${pendingCount})`))
+    }
+    const run = (tails.get(botId) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => withMemoryRetry(botId, write))
+    queued.set(botId, pendingCount + 1)
+    tails.set(botId, run)
+    const settle = (): void => {
+      queued.set(botId, Math.max(0, (queued.get(botId) ?? 1) - 1))
+      if (tails.get(botId) === run) tails.set(botId, Promise.resolve())
+    }
+    void run.then(settle, settle)
+    return run
   }
 
   return {
@@ -135,17 +158,9 @@ export function createBots(deps: BotsDeps): BotsFacade {
       requireBot(botId)
       const seen = opHistory.get(botId)?.get(opKey)
       if (seen !== undefined) return seen
-      const pending = queued.get(botId) ?? 0
-      if (pending >= LIMITS.memoryQueueMax) {
-        return Promise.reject(new BotRoomsError('MemoryWriteFailed', `${botId}: memory queue full (${pending})`))
-      }
       const text = fitMemoryDelta(delta).text
-      const run = (tails.get(botId) ?? Promise.resolve())
-        .catch(() => undefined)
-        .then(() => writeMemoryWithRetry(botId, text))
+      const run = enqueueMemoryWrite(botId, () => appendMemoryOnce(botId, text))
         .then(() => { deps.onEvent?.('memory.write', botId) })
-      queued.set(botId, pending + 1)
-      tails.set(botId, run)
       let history = opHistory.get(botId)
       if (history === undefined) {
         history = new Map()
@@ -156,17 +171,14 @@ export function createBots(deps: BotsDeps): BotsFacade {
         const oldest = history.keys().next().value
         if (oldest !== undefined) history.delete(oldest)
       }
-      const settle = (): void => {
-        queued.set(botId, Math.max(0, (queued.get(botId) ?? 1) - 1))
-        if (tails.get(botId) === run) tails.set(botId, Promise.resolve())
-      }
-      void run.then(settle, settle)
       return run
     },
     async importPack(botId, pack: BotImportPack) {
       requireBot(botId)
       if (pack.soul !== undefined) await home.writeSoul(botId, pack.soul)
-      if (pack.memory !== undefined) await home.writeMemory(botId, pack.memory)
+      // I13: the whole-file import goes through the same serial queue as appends, so a read-modify-write
+      // in flight cannot be overwritten (and lose a line) by it.
+      if (pack.memory !== undefined) await enqueueMemoryWrite(botId, () => home.writeMemory(botId, pack.memory as string))
       const skills = pack.skills ?? []
       for (const skill of skills) await home.writeSkill(botId, skill.name, skill.content)
       // The dsh skills registry caches completed catalogs; the L4 mount drops them on this event (design 4.3 skills row).

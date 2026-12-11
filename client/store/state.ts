@@ -6,7 +6,7 @@
  */
 import type { ResourceKind } from '../../shared/protocol/enums.ts'
 import type { SseEventDto } from '../../shared/protocol/events.ts'
-import type { BotDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
+import type { BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'failed'
 
@@ -32,6 +32,8 @@ export interface ClientState {
   readonly posts: ReadonlyMap<string, readonly PostDto[]>
   readonly items: ReadonlyMap<string, readonly ItemDto[]>
   readonly turns: ReadonlyMap<string, TurnBoardEntryDto>
+  /** Worker dispatches of the selected room (BotLight `workerRunning`); empty without a room. */
+  readonly dispatches: readonly DispatchDto[]
   /** `${kind}:${id | roomId}` entries whose resource must be refetched through `/resource`. */
   readonly dirty: ReadonlySet<string>
   /** Wire events received while no snapshot covers them (bounded to the ring size). */
@@ -47,6 +49,9 @@ export interface ClientState {
  * time a room without posts was opened.
  */
 export const NO_POSTS: readonly PostDto[] = Object.freeze([])
+
+/** The same rule for the dispatch list of the selected room: one frozen empty array, never a fresh `[]` per read. */
+export const NO_DISPATCHES: readonly DispatchDto[] = Object.freeze([])
 
 export const initialClientState: ClientState = Object.freeze({
   connection: 'idle',
@@ -64,6 +69,7 @@ export const initialClientState: ClientState = Object.freeze({
   posts: new Map(),
   items: new Map(),
   turns: new Map(),
+  dispatches: NO_DISPATCHES,
   dirty: new Set(),
   pending: [],
   lastPingAt: undefined,

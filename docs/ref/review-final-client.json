@@ -1,0 +1,79 @@
+[
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/ItemsTab.tsx:47-56",
+  "problem": "K1 确认：右栏「Bot 工单」tab 内有新建工单表单（标题输入 :48、owner 下拉 :50、「新建工单」按钮 :54，提交 :35 发 item.create），违反决定 6「右栏只做概览」与原型「概览：新建 / 改状态由 bot 在消息流里完成」。",
+  "evidence": "ItemsTab.tsx:27-37 `const [title, setTitle] = useState('')` / `const [owner, setOwner]` / `runCommand(store, notify, { type: 'item.create', roomId, ownerBotId: owner, title })`；原型 dsh-bots-prototype.html:420 `p.appendChild(el('<div class=\"sub\">概览：新建 / 改状态由 bot 在消息流里完成。</div>'))`；docs/arch/001-architecture.md:41 决定 6。",
+  "fix": "删除 :8 的 useState/FormEvent 导入、:27-37 的 title/owner state 与 create()、:46-56 的 <form data-bot-rooms-form=\"item\">，以及 locale 中 items.title / items.owner / items.create 三条文案；members 列表（:31）随之删除。新建工单只保留 bot 侧 bot-rooms_item_add。",
+  "severity": "major"
+ },
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/ItemsTab.tsx:83-98",
+  "problem": "K1 同类：ItemRow 每行带状态下拉（item.transition，:83-92）与「标完成」「取消工单」按钮（:93-98），人可在右栏直接改工单状态，同样违反「右栏只做概览；改状态由 bot 在消息流完成」。原型的工单卡只有状态徽标 + 完成标准 + 链接 + 「在消息流作答」链接，没有任何写操作。",
+  "evidence": "ItemsTab.tsx:86-89 `onChange={(event) => { const to = event.target.value as ItemDto['status']; void runCommand(store, notify, { type: 'item.transition', itemId: item.id, to, force: closed }, ...) }}`；:95-96 两个 button；原型 itemHTML()（dsh-bots-prototype.html:433-441）只读。",
+  "fix": "删除 :83-98 的 <select> 与两个按钮，状态只以 `br-badge` 徽标显示（:79 已有）；删除 locale 的 items.markDone / items.cancel。若保留人侧强制关闭能力，放到消息流卡片或左栏菜单，不放右栏。",
+  "severity": "major"
+ },
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/panel/RoomHeader.tsx:62",
+  "problem": "房间头切换到「指定成员」时，若房间只有一个成员就自动把该成员选为 designatedBotId（`if (members.length === 1) { void setMode('bot', members[0]!.id); return }`），违反决定 7「『指定成员』必须手选」。CreateForms.tsx:117 对建房间已按手选实现，房间头却开了隐式默认；VERIFICATION.md:155 把「one member → auto-picked Alice」记成了预期行为。",
+  "evidence": "RoomHeader.tsx:59-65；docs/arch/001-architecture.md:42「回复模式三选一。「指定成员」必须手选。房间头可改」；:486「指定成员必须手选（决定 7）」。",
+  "fix": "删掉 :62 的单成员快捷分支，任何成员数下点「指定成员」都 `setPicking(true)` 弹出同一个 <select>（:73-83）由人点选；VERIFICATION.md:155 的预期改为「one member → still shows the picker」。",
+  "severity": "major"
+ },
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/cards/Cards.tsx:49-51",
+  "problem": "提问卡单选题用的是 radio 输入，但选择状态走 toggle 累加：先点 A 再点 B 得到 choices=[A,B]（两颗 radio 的 checked 都为 true），提交的 answers 含两个标签，单选问题被答成多选；多题（1–5 题）共用同一个扁平 choices，答案与题目的对应关系丢失；多选题勾选超过 5 项还会被 `AnswerQuestionCommandSchema` 的 `.max(askQuestionsMax)` 拒成 400。",
+  "evidence": "Cards.tsx:49-51 `setChoices((current) => (current.includes(label) ? current.filter(...) : [...current, label]))`；:66 `<input type={question.multi === true ? 'checkbox' : 'radio'} ... checked={choices.includes(option)} onChange={() => { toggle(option) }} />`；:54 `answers: [...choices]`；shared/protocol/commands.ts:78-81 `answers: z.array(z.string()).min(1).max(LIMITS.askQuestionsMax)`。",
+  "fix": "把 choices 改成按题索引的结构 `Record<questionIndex, string[]>`：单选题赋值 `choices[i] = [option]`，多选题才 toggle；提交时每题至少一个选项，单选传 1 个标签，多选按 `quickReplyText(questions, i, label)`（shared/domain/items.ts:109）或 `题干 → 标签` 形式展平，并把 schema 上限改为 `askQuestionsMax * optionsMax`（或改为 `answers: [{questionIndex, labels}]`）。",
+  "severity": "major"
+ },
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/tabComponents.tsx:15-17",
+  "problem": "better-sidebar tab 里的 ItemsTab / MembersTab 在主面板 React 树之外渲染，wrap() 只包了 StoreProvider 没有 ToastProvider，`useToast()` 落到默认的 `{ notify: () => undefined }`：reveal 失败（F25 要求 toast）、命令被拒、保存成功等提示在右栏 tab 入口全部静默。",
+  "evidence": "tabComponents.tsx:16 `return (props) => <StoreProvider store={store}>{body({ ...props, t })}</StoreProvider>`；toast.tsx:19 `createContext<ToastApi>({ notify: () => undefined })`；Shell.tsx:26 只有主面板包了 `<ToastProvider>`；MembersTab.tsx:29 `notify(props.t('toast.revealFailed'), 'error')`。",
+  "fix": "wrap() 内在 StoreProvider 外再包一层 `<ToastProvider>`（或让 ItemsTab/MembersTab 自带），并确认 `.br-toasts` 在 better-sidebar 容器内有定位样式。",
+  "severity": "minor"
+ },
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/ItemsTab.tsx:57-61",
+  "problem": "工单概览缺原型卡的内容：ItemDto 已带 doneMeans / links / ask（dto.ts:190-193），但 ItemRow 只画编号、标题、状态、owner；原型的卡显示「完成标准：…」、链接徽标和提问状态（「在消息流作答」/「✓ 已答：…」）。右栏改为只读概览后这些是它唯一的信息量。",
+  "evidence": "原型 itemHTML()（dsh-bots-prototype.html:433-441）`<div class=\"dm\">完成标准：${i.dm} · ${botOf(i.owner).name}</div>` + links + ask 行；ItemsTab.tsx:76-82 无对应节点。",
+  "fix": "ItemRow 增加 `<div class=\"br-dim\">{props.t('items.doneMeans')}{item.doneMeans}</div>`、links 列表，以及 ask.state 为 open 时显示「🙋 在消息流作答」（点击滚动到 questionPostId）、answered 时显示已答标签。",
+  "severity": "minor"
+ },
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/panel/CreateForms.tsx:33",
+  "problem": "cli-acp 后端在 UI 不可达：NewBotForm 把 agent 硬编码为 `{ kind: 'dsh-agent' }`，`UpdateBotCommandSchema.patch`（commands.ts:29-34）没有 agent 字段，BotEditor 也没有 agent 绑定项；REPORT §3 所说「bot 的 agent 为 { kind:'cli-acp', command, args }」只能靠裸 POST /cmd 达成。决定 4「bot 只绑 agent」在界面上只剩一种可选。",
+  "evidence": "CreateForms.tsx:33 `agent: { kind: 'dsh-agent' }`；commands.ts:27-35 UpdateBotCommandSchema；bots/index.ts:117 Facade 已支持 `patch.agent`。",
+  "fix": "UpdateBotCommandSchema.patch 增加 `agent: AgentRefDtoSchema.optional()`，BotEditor 增加后端选择（dsh-agent / cli-acp + command/args 输入，不涉及模型），NewBotForm 复用同一选择器。",
+  "severity": "minor"
+ },
+ {
+  "file": "client/tabs/ItemsTab.tsx:47-56（并 83-98）",
+  "problem": "K1 确认并补充：右栏「Bot 工单」含新建工单表单（标题输入 + owner 下拉 + 「新建工单」），且每一行还有状态下拉、「标完成」「取消」按钮——同样是改状态的写入口。违反决定 6「右栏只做概览」；文件头注释自述「A human creates items ... and moves statuses here」与决定相反。",
+  "evidence": "`<form className=\"br-form\" onSubmit={...create(event)} data-bot-rooms-form=\"item\">` … `<button type=\"submit\">{props.t('items.create')}</button>`；ItemRow 的 `<select value={item.status} onChange={... item.transition ...}>` 与 markDone/cancel 按钮。原型 dsh-bots-prototype.html:421：`概览：新建 / 改状态由 bot 在消息流里完成。`；:334「右栏只做概览」。",
+  "fix": "删除表单与 ItemRow 的 select/按钮，只渲染编号、标题、状态徽标、owner、完成标准、链接与提问状态（对应原型 itemHTML）；`item.create`/`item.transition` 命令与 locale 键若再无 UI 使用则一并移除或在 CONTRACT-CHANGE-REQUESTS 登记。",
+  "severity": "major"
+ },
+ {
+  "file": "client/stream/Stream.tsx:90-92 + host/rooms/index.ts:380,412,145",
+  "problem": "F31/F32 的用户可见结果缺「重试」入口：系统帖写着「可点「重试交接」」「请手动「重发」」，但 client 没有任何 `handoff.retry` / 重发按钮（系统帖只渲染纯文本）。交接未完成与工单唤醒失败只能靠重启 dsh 的启动扫描恢复。",
+  "evidence": "`grep handoff client/` 无匹配；Stream.tsx：`if (post.kind === 'system') return <li className=\"br-sys\">{post.text}</li>`；host 已有 `handoff.retry` 命令（service.ts:86-91）但无 UI 调用。设计 F31 用户可见：「系统帖「交接未完成」+ 重试按钮」；F26：「人点「重发」」。",
+  "fix": "系统帖改为结构化（`system-post` 带 `kind:'handoff-incomplete', turnOpId` / `kind:'mail-failed', itemId, eventId`），Stream 对这两类渲染按钮分别发 `handoff.retry` 与新增的 `item.resend` 命令（host 侧 `items.owe(itemId, eventId, owedMail(now))` + `kick()`）。",
+  "severity": "major"
+ },
+ {
+  "file": "client/cards/Cards.tsx:47-56,66",
+  "problem": "提问卡多问题时答案无法对应：`choices` 是跨问题共享的扁平列表，按 option 文本 toggle；单选问题（`multi:false`）的 radio 受控于 `choices.includes(option)`，点第二个选项不会取消第一个，可提交多个「单选」答案；不同问题出现同名选项时互相串选。提交的 `answers` 是无问题归属的扁平数组，bot 侧无法知道哪题答了什么。",
+  "evidence": "`const [choices, setChoices] = useState<readonly string[]>([])`；`toggle = (label) => setChoices((current) => current.includes(label) ? current.filter(...) : [...current, label])`；`checked={choices.includes(option)}`；`type={question.multi === true ? 'checkbox' : 'radio'}`。LIMITS.askQuestionsMax = 5。",
+  "fix": "状态改为 `Record<questionIndex, string[]>`；单选 toggle 时替换该题的唯一答案，多选才追加；提交时按题序列化为 `[{questionIndex, answers}]`（需在 CONTRACT-CHANGE-REQUESTS 登记 `item.answer` 载荷变更），或至少按题顺序展开为 `prompt → label` 文本。",
+  "severity": "major"
+ },
+ {
+  "file": "client/shell/Shell.tsx:146-153",
+  "problem": "BotLight 缺 `workerRunning`：设计优先级 waiting > workerRunning > thinking > error > idle，实现只看审批卡与回合状态；bot 有 worker 在跑但无回合时显示灰点 idle（原型「绿=有 worker 在跑」）。",
+  "evidence": "`const light = pendingApproval ? 'waiting' : states.some(reserved||delivered) ? 'thinking' : states.some(failed||unknown) ? 'error' : 'idle'`；store 已有 `dispatch` 资源（reducer.ts:113,196）但未用于灯。设计 4.3 BotLight 行。",
+  "fix": "从 `state.dispatches` 派生 `botId` 是否有 `state==='running'` 的派工，插入优先级链第二位；补 reducer/store 单测。",
+  "severity": "minor"
+ }
+]

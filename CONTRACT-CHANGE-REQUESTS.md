@@ -49,3 +49,38 @@ Frozen contracts changed by the tools slice; each is additive (optional members)
 | `host/app/index.ts` | `AppOptions` += `shell?: ShellRunner`; `BotRoomsApp` += `tools: ToolRegistrarModule` (built by `createApp` after the Facade) | The composition root wires the `ToolRegistrar` port implementation over the finished Facade | T1-1 |
 
 Not a contract change: `WorkerInput.dispatchId` was added by the concurrent cli-acp slice (S7); `host/dispatch` passes it and `host/tools` only reads the binding the backend hands over.
+
+## Applied by C · client final-review fixes (2026-12-11)
+
+Frozen contracts changed by the client pass of the final review (`docs/ref/review-final-client.json`); every entry is additive (optional members, or new members), recorded in `DECISIONS.md`「终审处理 · client」.
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `shared/protocol/commands.ts` | `CommandDto` += `item.resend {itemId, eventId}`; `UpdateBotCommandSchema.patch` += `agent?: AgentRefDto`; `AnswerQuestionCommandSchema.answers` entries are `min(1)` (one entry per question — the bound stays `askQuestionsMax`, the question bound); `RoomCommand['system-post']` += `notice?` | the 「重发」 button (F26 / F32); the backend selector (decision 4); no empty answer entry; the retry kind of a system post (F31) | C-9, C-7, C-4 |
+| `shared/protocol/dto.ts` | `PostDtoSchema` += `notice?: SystemNoticeDto` (`handoff-incomplete {turnOpId}` \| `mail-failed {itemId, eventId}`); `StateDtoSchema` += `dispatches?: DispatchDto[]` | the stream renders the retry button from the kind, never from the prose; BotLight `workerRunning` | C-9, C-11 |
+| `shared/domain/types.ts` | `Post` += `notice?: SystemNotice` (optional, so existing post literals are unchanged) | mirrors the record / DTO | C-9 |
+| `shared/domain/items.ts` | new pure `answerEntries(questions, choices)` | the question card's submit mapping: one entry per question, in order | C-4 |
+| `host/storage/records.ts` | `PostRecordSchema` += `notice?` (optional; chunks written before it still parse, ADR-3) | persistence of the above | C-9 |
+
+Kept, not removed: `item.create` / `item.transition` stay on the wire although no view sends them any more (the host implements and tests them; the human `force` path past the close guard still uses `item.transition`). The right column is an overview only (decision 6).
+
+## Applied by H · host final-review fixes (2026-12-11)
+
+Frozen contracts changed by the host pass of the final review (`docs/ref/review-final-host.json`, `docs/ref/review-final-other.json`); each is additive or a documented deviation, recorded in `DECISIONS.md`「终审处理 · host」.
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `shared/protocol/limits.ts` | `replayRetryDelaysMs` removed; `replayConcurrencyMax` is now read (`host/turns`) | The replay's own retry delays were never used: a replayed turn's open retries are `backendOpenRetryDelaysMs` (the same 2 s / 6 s) inside `openSession`, so the second constant was a duplicate of the first. The concurrency cap is enforced as designed (≤ 8 in flight) | H-13 |
+| `host/facade.ts` | `RoomsFacade.addMember` on a member already in the room throws `invalidRequest` (was `NotMember`); `TurnsFacade.settle` doc: a still-`reserved` turn releases its global reservation here | `NotMember` means "is not a member" (rooms:408, tools/botTools.ts:100); I17's exactly-once release needs one settlement entry | H-8, H-9 |
+| `host/ports.ts` (unchanged types) / `host/backends/cli-acp/index.ts` options | `CliAcpBackendOptions` += `issueToken?`, `revokeToken?`; `fallbackCwd` has no adapter-side default any more (absent + no cwd → `BackendOpenError('config')`) | Per-subprocess CLI identity (H-12); decision 13 path convention (H-6) |
+| `host/cli/index.ts` | `CliDispatcher = (verb, body, identity?)`; `CliRouteDeps` += `resolveIdentity?`; new `CliIdentity`, `createCliIdentityRegistry`, `CLI_IDENTITIES_MAX`; `unauthorized` from the dispatcher answers 403 | Identity resolved from the token, never taken from the body (design 3.4 `ToolContext.botId` 不可伪造) | H-12 |
+| `host/index.ts` | The ACP child env no longer carries the global CLI token nor `DSH_BOT_ROOMS_CLI_CONFIG`; each spawn gets a bound token through `cliIdentities` | Same as above | H-12 |
+| `package.json` | `peerDependencies` += `@deepseek-ai/dsh-brand`, `@deepseek-ai/dsh-llm` (`>=0.2.2-rc.3 <0.3.0`) | `lib/index.js` imports both at runtime; they were only `link:` dev dependencies | H-29 |
+| `host/rooms/index.ts` (module surface) | `RoomsModule` += `recoverHandoffs()`; `wake` resolves `{sent: boolean}`; `system-post` handler forwards `cmd.notice` | I17-safe startup order (H-7); F32 verdicts for the pump (H-10); C's retry notices reach the post (H-16) |
+| `host/items/index.ts` (module surface) | `ItemsModule.owe(itemId, eventId, mail, postText?)`; new `answerNote(answers)`; `ask` / `recover` share `writeQuestionCard` | F32 notice names the real reason (H-10); the human answer reaches the wake body (H-1); C10 retry loop at startup (H-23) |
+| `host/app/index.ts` | `AppOptions` += `turnRunMaxMs?` (tests); `recover()` order rooms → turns → rooms.recoverHandoffs | F2 testability (H-18); I17-safe startup (H-7) |
+| `host/turns/index.ts` (module surface) | `TurnsModule.settle(operationId, settlement, opts?: {countAttempt?})`; `TurnsDeps` += `turnRunMaxMs?` | F3 / F4 attempts (H-19); F2 testability (H-18) |
+
+## Applied by V · final acceptance (2026-12-11)
+
+No frozen contract was changed in this pass: V added tests (`tests/app/final-review.test.ts`: the bounded system-queue wait list, H-21; I21) and one CSS rule (`client/styles.css` `.br-member`, V-2), and re-verified the client fixes on a real dsh. `item.create` / `item.transition` stay as registered under「Applied by C」(kept in the protocol, no sender in `client/`); V-8 confirms that decision — the final-acceptance smoke used `POST /api/cmd item.create` to seed the read-only overview. The changes V declined (worktree orphan scan, isolating the global CLI token, an `answered` ask state) are in `DECISIONS.md`「终审处理 · V」with their reasons.

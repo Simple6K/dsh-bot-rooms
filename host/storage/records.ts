@@ -121,6 +121,11 @@ export const PostRecordSchema = z.object({
   itemId: id.optional(),
   dispatchId: id.optional(),
   turnOpId: id.optional(),
+  /** System posts that offer a retry (F31 / F26); optional so posts written before it existed still parse (ADR-3). */
+  notice: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('handoff-incomplete'), turnOpId: id }),
+    z.object({ kind: z.literal('mail-failed'), itemId: id, eventId: id }),
+  ]).optional(),
 })
 export type PostRecord = z.infer<typeof PostRecordSchema>
 
@@ -357,6 +362,7 @@ export function toPost(record: PostRecord): Post {
     itemId: record.itemId,
     dispatchId: record.dispatchId,
     turnOpId: record.turnOpId,
+    notice: record.notice,
   }
 }
 

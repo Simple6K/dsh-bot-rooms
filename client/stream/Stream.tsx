@@ -2,9 +2,10 @@
  * Message stream (design 4.3 read path, S3): posts by `seq` (parallel replies interleave in
  * landing order, decision 10), bot replies with avatar + name, system notices dim, card posts
  * through `client/cards`, a 「思考中」 placeholder per bot with a reserved / delivered turn
- * (design "保留「思考中」占位"), and a retry button on a failed turn (F1).
+ * (design "保留「思考中」占位"), a retry button on a failed turn (F1), and the two system notices
+ * that carry a command of their own: 「重试交接」 (F31) and 「重发」 (F26 / F32).
  */
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { PostDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { selectThinkingBots } from '../store/reducer.ts'
@@ -88,7 +89,7 @@ function Message(props: {
 }): ReactNode {
   const { post, failedTurns, t } = props
   if (post.kind === 'system') {
-    return <li className="br-sys" data-bot-rooms-post={post.id}>{post.text}</li>
+    return <SystemPost post={post} store={props.store} notify={props.notify} t={t} />
   }
   const bot = post.author.kind === 'bot' ? post.author : undefined
   const failed = failedTurns.length > 0
@@ -119,10 +120,49 @@ function Message(props: {
             type="button"
             className="br-btn br-btn--sm"
             data-bot-rooms-retry={failedTurn.operationId}
-            onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: failedTurn.operationId }, t('toast.retrySent')) }}
+            onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: failedTurn.operationId }, t, t('toast.retrySent')) }}
           >{t('stream.retry')}{failedTurns.length > 1 ? ` · ${props.nameOf(failedTurn.botId)}` : ''}</button>
         ))}
       </div>
+    </li>
+  )
+}
+
+/**
+ * A system notice is plain text, except the two whose `notice` names the command a person can
+ * click: `handoff-incomplete` → 「重试交接」 (`handoff.retry`, F31) and `mail-failed` → 「重发」
+ * (`item.resend`, F26 / F32). The kind on the post selects the button, never the prose. The host
+ * answers an accepted click with a new post (「已交接给 …」 or the next notice), so the button
+ * rests after one acceptance; a refusal leaves it clickable and is toasted.
+ */
+function SystemPost(props: {
+  readonly post: PostDto
+  readonly store: ReturnType<typeof useClientStore>
+  readonly notify: ReturnType<typeof useToast>['notify']
+  readonly t: BotRoomsTranslate
+}): ReactNode {
+  const { post } = props
+  const notice = post.notice
+  const [sent, setSent] = useState(false)
+  const act = async (): Promise<void> => {
+    if (notice === undefined) return
+    const accepted = notice.kind === 'handoff-incomplete'
+      ? await runCommand(props.store, props.notify, { type: 'handoff.retry', turnOpId: notice.turnOpId }, props.t, props.t('toast.handoffRetrySent'))
+      : await runCommand(props.store, props.notify, { type: 'item.resend', itemId: notice.itemId, eventId: notice.eventId }, props.t, props.t('toast.resendSent'))
+    if (accepted) setSent(true)
+  }
+  return (
+    <li className="br-sys" data-bot-rooms-post={post.id} data-bot-rooms-notice={notice?.kind}>
+      <span>{post.text}</span>
+      {notice !== undefined ? (
+        <button
+          type="button"
+          className="br-btn br-btn--ghost br-btn--sm"
+          data-bot-rooms-notice-action={notice.kind}
+          disabled={sent}
+          onClick={() => { void act() }}
+        >{props.t(notice.kind === 'handoff-incomplete' ? 'stream.retryHandoff' : 'stream.resend')}</button>
+      ) : null}
     </li>
   )
 }

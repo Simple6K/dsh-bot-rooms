@@ -1,0 +1,279 @@
+[
+ [
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/ItemsTab.tsx:47-56",
+   "problem": "K1 确认：右栏「Bot 工单」tab 内有新建工单表单（标题输入 :48、owner 下拉 :50、「新建工单」按钮 :54，提交 :35 发 item.create），违反决定 6「右栏只做概览」与原型「概览：新建 / 改状态由 bot 在消息流里完成」。",
+   "evidence": "ItemsTab.tsx:27-37 `const [title, setTitle] = useState('')` / `const [owner, setOwner]` / `runCommand(store, notify, { type: 'item.create', roomId, ownerBotId: owner, title })`；原型 dsh-bots-prototype.html:420 `p.appendChild(el('<div class=\"sub\">概览：新建 / 改状态由 bot 在消息流里完成。</div>'))`；docs/arch/001-architecture.md:41 决定 6。",
+   "fix": "删除 :8 的 useState/FormEvent 导入、:27-37 的 title/owner state 与 create()、:46-56 的 <form data-bot-rooms-form=\"item\">，以及 locale 中 items.title / items.owner / items.create 三条文案；members 列表（:31）随之删除。新建工单只保留 bot 侧 bot-rooms_item_add。",
+   "severity": "major"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/ItemsTab.tsx:83-98",
+   "problem": "K1 同类：ItemRow 每行带状态下拉（item.transition，:83-92）与「标完成」「取消工单」按钮（:93-98），人可在右栏直接改工单状态，同样违反「右栏只做概览；改状态由 bot 在消息流完成」。原型的工单卡只有状态徽标 + 完成标准 + 链接 + 「在消息流作答」链接，没有任何写操作。",
+   "evidence": "ItemsTab.tsx:86-89 `onChange={(event) => { const to = event.target.value as ItemDto['status']; void runCommand(store, notify, { type: 'item.transition', itemId: item.id, to, force: closed }, ...) }}`；:95-96 两个 button；原型 itemHTML()（dsh-bots-prototype.html:433-441）只读。",
+   "fix": "删除 :83-98 的 <select> 与两个按钮，状态只以 `br-badge` 徽标显示（:79 已有）；删除 locale 的 items.markDone / items.cancel。若保留人侧强制关闭能力，放到消息流卡片或左栏菜单，不放右栏。",
+   "severity": "major"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/panel/RoomHeader.tsx:62",
+   "problem": "房间头切换到「指定成员」时，若房间只有一个成员就自动把该成员选为 designatedBotId（`if (members.length === 1) { void setMode('bot', members[0]!.id); return }`），违反决定 7「『指定成员』必须手选」。CreateForms.tsx:117 对建房间已按手选实现，房间头却开了隐式默认；VERIFICATION.md:155 把「one member → auto-picked Alice」记成了预期行为。",
+   "evidence": "RoomHeader.tsx:59-65；docs/arch/001-architecture.md:42「回复模式三选一。「指定成员」必须手选。房间头可改」；:486「指定成员必须手选（决定 7）」。",
+   "fix": "删掉 :62 的单成员快捷分支，任何成员数下点「指定成员」都 `setPicking(true)` 弹出同一个 <select>（:73-83）由人点选；VERIFICATION.md:155 的预期改为「one member → still shows the picker」。",
+   "severity": "major"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/cards/Cards.tsx:49-51",
+   "problem": "提问卡单选题用的是 radio 输入，但选择状态走 toggle 累加：先点 A 再点 B 得到 choices=[A,B]（两颗 radio 的 checked 都为 true），提交的 answers 含两个标签，单选问题被答成多选；多题（1–5 题）共用同一个扁平 choices，答案与题目的对应关系丢失；多选题勾选超过 5 项还会被 `AnswerQuestionCommandSchema` 的 `.max(askQuestionsMax)` 拒成 400。",
+   "evidence": "Cards.tsx:49-51 `setChoices((current) => (current.includes(label) ? current.filter(...) : [...current, label]))`；:66 `<input type={question.multi === true ? 'checkbox' : 'radio'} ... checked={choices.includes(option)} onChange={() => { toggle(option) }} />`；:54 `answers: [...choices]`；shared/protocol/commands.ts:78-81 `answers: z.array(z.string()).min(1).max(LIMITS.askQuestionsMax)`。",
+   "fix": "把 choices 改成按题索引的结构 `Record<questionIndex, string[]>`：单选题赋值 `choices[i] = [option]`，多选题才 toggle；提交时每题至少一个选项，单选传 1 个标签，多选按 `quickReplyText(questions, i, label)`（shared/domain/items.ts:109）或 `题干 → 标签` 形式展平，并把 schema 上限改为 `askQuestionsMax * optionsMax`（或改为 `answers: [{questionIndex, labels}]`）。",
+   "severity": "major"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/items/index.ts:374-386",
+   "problem": "人在提问卡上的回答不会进入被唤醒 bot 的回合正文：item-answer 追加的是 `commented` 事件且 data 只有 `{ answers }`（rooms/index.ts:263），而 `wakeInfo` 只认 `data.note` / `data.to`，于是 note 退化为事件名 'commented'，turns 的 wake 正文变成「Update to your work item \"X\", now working:\\ncommented」。产品决定「提问卡答即写回工单并唤醒 bot」只剩「唤醒」，答案本身没送达；tests/items/items.test.ts:96 的断言用 `||` 接受了不含答案的正文。",
+   "evidence": "items/index.ts:382 `note: typeof data.note === 'string' ? data.note : typeof data.to === 'string' ? ... : event.kind`；rooms/index.ts:263 `items.append(cmd.itemId, { kind: 'commented', data: { answers: cmd.answers }, mail: true }, actor)`；turns/index.ts:168-176 wake 正文取 `wake?.note`；测试 `assert.ok(body.includes('status → working') || body.includes('commented') || ...)`。",
+   "fix": "在 rooms 的 item-answer 里把答案写成可读 note：`data: { answers: cmd.answers, note: humanAnswerText(questions, cmd.answers) }`（多题用 quickReplyText 逐题拼「题干 → 标签」，单题直接列标签），或让 wakeInfo 对含 `data.answers` 的事件渲染「人已回答：A、B」；测试改为断言正文包含答案标签 'dev'。",
+   "severity": "major"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/cli/index.ts:95-96",
+   "problem": "CLI `item-update --title/--description` 只经 `items.append` 追加一条 `edited` 事件，不改记录字段（append 不应用 data），工单标题/描述实际未变，却返回 200 与旧 DTO；工具侧 `bot-rooms_item_set` 走的是 `items.edit`，两条路径语义不一致。tests/cli-acp/cli-routes.test.ts 没有覆盖 title/description。",
+   "evidence": "cli/index.ts:95-96 `const edited = {...}; if (Object.keys(edited).length > 0) await facade.items.append(request.itemId, { kind: 'edited', data: edited, mail: true }, actor)`；items/index.ts:193-205 `append` 只 push 事件；:250-278 `edit` 才 `...text` 写入记录。",
+   "fix": "改为 `await facade.items.edit(request.itemId, edited, actor)`（edit 自带 edited 事件、长度校验与 NotOwner 守卫）；补一条 CLI 路由测试断言 `recordOf(itemId).title === 新值`。",
+   "severity": "major"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/tabComponents.tsx:15-17",
+   "problem": "better-sidebar tab 里的 ItemsTab / MembersTab 在主面板 React 树之外渲染，wrap() 只包了 StoreProvider 没有 ToastProvider，`useToast()` 落到默认的 `{ notify: () => undefined }`：reveal 失败（F25 要求 toast）、命令被拒、保存成功等提示在右栏 tab 入口全部静默。",
+   "evidence": "tabComponents.tsx:16 `return (props) => <StoreProvider store={store}>{body({ ...props, t })}</StoreProvider>`；toast.tsx:19 `createContext<ToastApi>({ notify: () => undefined })`；Shell.tsx:26 只有主面板包了 `<ToastProvider>`；MembersTab.tsx:29 `notify(props.t('toast.revealFailed'), 'error')`。",
+   "fix": "wrap() 内在 StoreProvider 外再包一层 `<ToastProvider>`（或让 ItemsTab/MembersTab 自带），并确认 `.br-toasts` 在 better-sidebar 容器内有定位样式。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/tabs/ItemsTab.tsx:57-61",
+   "problem": "工单概览缺原型卡的内容：ItemDto 已带 doneMeans / links / ask（dto.ts:190-193），但 ItemRow 只画编号、标题、状态、owner；原型的卡显示「完成标准：…」、链接徽标和提问状态（「在消息流作答」/「✓ 已答：…」）。右栏改为只读概览后这些是它唯一的信息量。",
+   "evidence": "原型 itemHTML()（dsh-bots-prototype.html:433-441）`<div class=\"dm\">完成标准：${i.dm} · ${botOf(i.owner).name}</div>` + links + ask 行；ItemsTab.tsx:76-82 无对应节点。",
+   "fix": "ItemRow 增加 `<div class=\"br-dim\">{props.t('items.doneMeans')}{item.doneMeans}</div>`、links 列表，以及 ask.state 为 open 时显示「🙋 在消息流作答」（点击滚动到 questionPostId）、answered 时显示已答标签。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/backends/cli-acp/jsonrpc.ts:267-298",
+   "problem": "handleLine 串行 `await this.dispatch(parsed)`，而 `session/request_permission` 的 onRequest 会一直 await 到人点审批卡；这段时间 readLoop 停在 consume 内，agent 持续发来的 session/update（agent_message_chunk / tool_call / plan）只能堆在 this.buffer，进度卡停更、oversize 检查不跑，并行的第二个权限请求也排在第一个之后才出现。",
+   "evidence": "jsonrpc.ts:243-244 `const result = await this.options.onRequest?.(message.method, message.params)`；:311 `await this.handleLine(line)`；cli-acp/index.ts:430-436 `outcome = await Promise.race([target.sink.onApproval({...}), cancelled])`。",
+   "fix": "dispatch 对「带 id 的 request」不阻塞读循环：`void this.options.onRequest(...).then(writeResult, writeError)`（保持每条连接的响应写入顺序即可），notification 仍同步处理；补一条测试：权限请求挂起期间 session/update 仍被分发。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/backends/dsh-agent/index.ts:109",
+   "problem": "两个后端的 `outputs` Map（probeReply 用）只 set 不 delete，每个回合的完整回复正文在进程生命周期内永久驻留（cli-acp/index.ts:296、:648 同样）；回合 settle 后 probeReply 已无调用方。",
+   "evidence": "dsh-agent/index.ts:120 `outputs.set(state.turnOpId, text)`，模块内无 `outputs.delete`；turns/index.ts:560-579 probeReply 仅在 recover() 对 `delivered` 回合调用。",
+   "fix": "在 turns.settle 的终态分支（或 backend sink.onStatus 收到终态时）调用 `backend.forgetReply(operationId)` 删除条目；或把 outputs 改成有界 LRU（上限 = globalPendingTurnsMax）。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/dispatch/index.ts:68-89",
+   "problem": "进度合并 flush 存在竞态：定时器触发的 flush 正在 `await enqueueSystem(card-patch)` 时 worker 调用 report() → flush()，第二次 flush 读到同一份 `existing` 并以 `steps: []` 再发一次 card-patch，后到的 patch 覆盖前者，前一秒积累的进度行丢失；cardTransition 的 stepsExtend 对「等长前缀 + 少于上一次」的写入会放行（因为 next 不短于 card 当前.steps）。",
+   "evidence": "dispatch/index.ts:72-81 `const steps = buffered.get(dispatchId) ?? []; buffered.delete(...); const existing = card?.steps ?? []; await deps.enqueueSystem(..., { patch: { steps: [...existing, ...steps] } })`；:197 `await flush(dispatchId)` 在 report 中再次调用；shared/domain/cards.ts:25-41 stepsExtend 只比较长度与前缀。",
+   "fix": "给每个 dispatchId 串行化 flush（`flushing: Map<dispatchId, Promise>`，后来的 flush 等前者完成后再读 card），或改为追加语义的 patch（`appendSteps`）由 posts 层合并；同时在 report() 前先 `clearTimeout` 定时器。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/backends/cli-acp/index.ts:299",
+   "problem": "无工作目录的 cli-acp bot 默认 cwd 落在 `$DSH_HOME/dsh-bot-rooms-cwd/<botId>`（DSH_HOME 未设时是 `~/dsh-bot-rooms-cwd/`），不符合决定 13「插件数据一律 `$DSH_HOME/data/dsh-bot-rooms/…`」的路径约定，且会在用户 home 顶层造目录；host/index.ts 也没有传 fallbackCwd 覆盖。",
+   "evidence": "cli-acp/index.ts:299 `${process.env.DSH_HOME ?? process.env.HOME ?? '/tmp'}/dsh-bot-rooms-cwd/${bot.id}`；host/storage/dsh-home.ts:31-33 `dataPath(...segments)` 为 `resolveDshHome()/data/...`。",
+   "fix": "在 host/index.ts 的 cliAcp 选项里传 `fallbackCwd: (bot) => join(dataPath('dsh-bot-rooms', 'cwd'), bot.id)`（复用 storage/dsh-home.ts 的 dataPath），并删掉后端内的默认值。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/package.json:51-65",
+   "problem": "host bundle（lib/index.js）运行时 `import` 了 `@deepseek-ai/dsh-brand`（brandString）与 `@deepseek-ai/dsh-llm`（createUserMessage），但两者只在 devDependencies（link: 本机 checkout），既不在 dependencies 也不在 peerDependencies；非 link 安装（registry / 其他机器的 link）时无法解析，dsh 的 DSH peers 版本检查也不会覆盖它们。",
+   "evidence": "lib/index.js 头部 `import { brandString } from \"@deepseek-ai/dsh-brand\"` / `from \"@deepseek-ai/dsh-llm\"`；package.json:55-60 peerDependencies 只有 cordis / dsh-host-webserver / dsh-better-sidebar / react；plugin-manager README:54「Linked packages use that checkout's dependencies and peers」。",
+   "fix": "把 `@deepseek-ai/dsh-brand` 与 `@deepseek-ai/dsh-llm` 加入 peerDependencies（范围与 `engines.dsh` 一致 `>=0.2.2-rc.3 <0.3.0`），或在 dsh-agent 适配器里改用结构化 `{ kind: 'user' }` 消息与 `sessionId as SessionId` 断言去掉这两个运行时导入。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/client/panel/CreateForms.tsx:33",
+   "problem": "cli-acp 后端在 UI 不可达：NewBotForm 把 agent 硬编码为 `{ kind: 'dsh-agent' }`，`UpdateBotCommandSchema.patch`（commands.ts:29-34）没有 agent 字段，BotEditor 也没有 agent 绑定项；REPORT §3 所说「bot 的 agent 为 { kind:'cli-acp', command, args }」只能靠裸 POST /cmd 达成。决定 4「bot 只绑 agent」在界面上只剩一种可选。",
+   "evidence": "CreateForms.tsx:33 `agent: { kind: 'dsh-agent' }`；commands.ts:27-35 UpdateBotCommandSchema；bots/index.ts:117 Facade 已支持 `patch.agent`。",
+   "fix": "UpdateBotCommandSchema.patch 增加 `agent: AgentRefDtoSchema.optional()`，BotEditor 增加后端选择（dsh-agent / cli-acp + command/args 输入，不涉及模型），NewBotForm 复用同一选择器。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/app/index.ts:219-224",
+   "problem": "启动顺序下 I17 的全局预占计数可能被清零：rooms.recover() 先以 system 命令 enqueue handoff-eval（drain 立即开始，执行器会 turns.reserve → addPending），随后 turns.recover() 才 `pending = 0` 重建，期间已计入的 handoff 回合被从计数中抹掉，上限 100 失去约束。",
+   "evidence": "rooms/index.ts:550-554 `void enqueue({ type: 'handoff-eval', ... }, 'system')`；turns/index.ts:547 `pending = 0`；:420-422 非预占路径 `module.addPending(fresh.length)`。",
+   "fix": "把 turns.recover() 提到 rooms.recover() 之前（先重建计数与 FIFO，再发 handoff-eval），或 rooms.recover 里延迟到 `await turns.recover()` 之后再 enqueue。",
+   "severity": "minor"
+  },
+  {
+   "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/host/rooms/index.ts:485",
+   "problem": "addMember 对「已是成员」抛 `NotMember`（NotMember 的语义是「不是成员」），UI toast 会显示自相矛盾的 `NotMember: <id> is already a member`；错误码表里更贴切的是 invalidRequest。",
+   "evidence": "rooms/index.ts:485 `if (record.memberIds.includes(botId)) throw new BotRoomsError('NotMember', ...)`；shared/protocol/errors.ts NotMember 用于「bot 不是该房间成员」（rooms:408、tools/botTools.ts:100）。",
+   "fix": "改为 `throw new BotRoomsError('invalidRequest', `${botId} is already a member of ${roomId}`)`，或在 MembersTab 里已禁用已是成员的选项（当前 :92 已过滤，属防御路径）。",
+   "severity": "minor"
+  }
+ ],
+ [
+  {
+   "file": "host/turns/index.ts:295-311（并 354-359）",
+   "problem": "F3/F4（backend open 失败）与投递崩溃路径不释放全局待投递预占：`openSession` 抛错后直接 `settle(failed)` 并 return，`releasePending(1)` 只在 `markDelivered` 成功时调用。每次后端打开失败计数泄漏 +1，累计 100 次后所有发帖永久 429 `GlobalTurnQueueFull`，只能重启 dsh。违反 I17「每回合恰好一次 add、恰好一次 sub」。",
+   "evidence": "代码：`try { session = await openSession(...) } catch { await settle(...failed); await enqueueSystem(turn-finished); return }`，settle() 内无 releasePending；`pump().catch` 分支同理。复现（tests/helpers/app-harness.ts，后端 open 抛 BackendOpenError）：`pending = 1 (expected 0); turn = failed attempts = 0`。现有用例 tests/app/post-flow.test.ts 只覆盖成功路径的 pending=0。设计 4.4：「(c) 调度器重放跳过 / 回合 failed 且回合从 FIFO 移除时释放」。",
+   "fix": "在 `deliver` 的 open 失败分支、`bot removed` 分支与 `pump().catch` 分支调用 `releasePending(1)`（更稳妥：在 `settle` 入口对 `record.state === 'reserved'` 的回合统一 releasePending(1)，并让 `cancel()` 去掉自己的那次）。补单测：F3 失败后 `pendingCount() === 0`。",
+   "severity": "block"
+  },
+  {
+   "file": "host/items/index.ts:105-106 + host/rooms/index.ts:404-431",
+   "problem": "F32 被实现反了：wake 命令在执行器内 `reserve` 抛 `GlobalTurnQueueFull`/`NotMember` 时，`reOwe` 把 mail 置为 owed{attempts+1} 或 failed 后**正常返回**，泵的 `await rooms.enqueue(wake)` 随即 resolve，紧接着 `markSent` 把同一事件覆写为 `sent`。退避重投永不发生、无系统帖，工单唤醒被静默吞掉（「吞错」）。",
+   "evidence": "rooms: `if (error.code === 'GlobalTurnQueueFull') await reOwe(false) ... ` 后函数正常结束；items: `await deps.rooms.enqueue({...wake}, 'user'); await markSent(item.id, event.id)`。复现（全局计数满 100 后建工单）：`mail after wake = {\"state\":\"sent\",\"attempts\":1} ; wake turn exists = false`。设计 F32：`GlobalTurnQueueFull → items.markOwed(eventId, attempts+1, nextAt)，泵按 F26 退避重投`。",
+   "fix": "让 wake 处理器把结果回传：失败时 `throw` 一个带 code 的 BotRoomsError（泵的 catch 已按 F26 处理），或让 `enqueue` 的 resolve 值返回 `{ ok: false, reowed: true }`，泵只在 `ok` 时 `markSent`；同时在 `markSent` 前重读事件并断言 `mail.state === 'owed'`。补单测：满计数下 wake 后 mail 仍为 owed 且 attempts=1。",
+   "severity": "major"
+  },
+  {
+   "file": "host/backends/cli-acp/index.ts:558-563（teardown 316）",
+   "problem": "握手失败/超时（F4）后子进程被泄漏：catch 分支先置 `target.disposed = true` 再调 `teardown(target)`，而 `teardown` 首行 `if (target.disposed) return []` 直接返回，stdin 不 EOF、不 terminate。F3/F4 的 2 次重试各再泄漏一个；agent 进程（如 Claude Code）永远挂着。",
+   "evidence": "`} catch (error) { target.disposed = true; conn.close('handshake failed'); for (const failure of await teardown(target)) ...`；`async function teardown(target) { if (target.disposed) return []`。复现（initialize 300 ms 超时，agent 不应答）：`open rejected: initialize timed out ... terminates = 0 ... child process still ALIVE after failed handshake`。设计 F4：「spawn 失败 / 立即退出 → 关会话」；4.3：「ACP 子进程 空闲 15 min 或崩溃」。",
+   "fix": "catch 分支不要预先置 `disposed`，改为 `target.disposed = false; conn.close(...)` 后调用 `teardown(target)`（由 teardown 置位并走 EOF→terminate 阶梯），或在 catch 里显式 `child.stdin?.end(); await child.waitForExit(timeout) || child.terminate()`。补单测断言 `spawn.calls[0].terminates === 1`。",
+   "severity": "major"
+  },
+  {
+   "file": "host/cli/index.ts:84-110",
+   "problem": "CLI 通路的 bot / worker 身份完全来自请求体（`--bot-id`、`--dispatch-id`），所有 ACP 子进程共用同一个 token，host 不校验调用者是谁：任一 bot 子进程可 `memory-write --bot-id <别人>`（改写他人持久记忆）、`item-update --bot-id <别人>`（绕过 I7）、`handoff-reply --bot-id <别人>`（替人接受/拒绝交接）、`worker-done --dispatch-id <任意>`（冒认 worker，破坏 I8）。dsh-agent 侧身份由闭包绑定「不可伪造」，cli-acp 侧却可伪造。",
+   "evidence": "`case 'memory-write': await facade.bots.appendMemory(request.botId, ...)`，`case 'worker-done': await facade.dispatch.report(request.dispatchId, ...)`，`actor = { kind: 'bot', botId: request.botId }`；token 全局唯一（host/index.ts:92 `generateToken()` 一次）。host 已向每个子进程注入 `DSH_BOT_ROOMS_BOT_ID` / `DSH_BOT_ROOMS_DISPATCH_ID`（cli-acp/index.ts:669,679-680）但服务端无从核对。设计 3.4 `ToolContext.botId`「不可伪造」；ADR-13 只接受「token 泄漏可冒充」，而现状是无需泄漏即可冒充。tests/cli-acp/cli-routes.test.ts 无跨 bot 用例。",
+   "fix": "spawn 时为每个子进程派生独立凭证：`token = HMAC(secret, botId|dispatchId|nonce)`（或随机 token 在内存登记 `{token → {botId, dispatchId}}`），经 `CLI_ENV.token` 注入；路由按凭证解析身份，`botId`/`dispatchId` 以服务端解析结果为准、忽略请求体字段（body 中出现则拒绝或仅作一致性校验）。补用例：bot A 的 token 调 `memory-write --bot-id B` → 403。",
+   "severity": "major"
+  },
+  {
+   "file": "client/tabs/ItemsTab.tsx:47-56（并 83-98）",
+   "problem": "K1 确认并补充：右栏「Bot 工单」含新建工单表单（标题输入 + owner 下拉 + 「新建工单」），且每一行还有状态下拉、「标完成」「取消」按钮——同样是改状态的写入口。违反决定 6「右栏只做概览」；文件头注释自述「A human creates items ... and moves statuses here」与决定相反。",
+   "evidence": "`<form className=\"br-form\" onSubmit={...create(event)} data-bot-rooms-form=\"item\">` … `<button type=\"submit\">{props.t('items.create')}</button>`；ItemRow 的 `<select value={item.status} onChange={... item.transition ...}>` 与 markDone/cancel 按钮。原型 dsh-bots-prototype.html:421：`概览：新建 / 改状态由 bot 在消息流里完成。`；:334「右栏只做概览」。",
+   "fix": "删除表单与 ItemRow 的 select/按钮，只渲染编号、标题、状态徽标、owner、完成标准、链接与提问状态（对应原型 itemHTML）；`item.create`/`item.transition` 命令与 locale 键若再无 UI 使用则一并移除或在 CONTRACT-CHANGE-REQUESTS 登记。",
+   "severity": "major"
+  },
+  {
+   "file": "host/turns/index.ts:546-559",
+   "problem": "F17「attempts ≥ 3 → failed + 系统帖」未实现：启动重放只收 `attempts < 3` 的 reserved 回合，其余 reserved 回合既不重放也不结算，永远停在 `reserved`——客户端按 reserved 渲染「思考中」占位，而 `turns.retry` 对非终态抛 InternalError，用户无法恢复。另：设计要求的重放并发全局 ≤ 8、间隔 2 s / 6 s 未实现（`replayConcurrencyMax`、`replayRetryDelaysMs` 定义后无人引用）。",
+   "evidence": "`if (record.state === 'reserved' && record.attempts < LIMITS.turnAttemptsMax) { pending += 1; reserved.push(...) }` 之后无 else 分支；`grep replayConcurrencyMax|replayRetryDelaysMs host/` 无匹配。设计 F17 与 5.2「启动重放 每帖每 bot 3 次；并发 ≤ 8」。",
+   "fix": "recover 中对 `reserved && attempts >= turnAttemptsMax` 的回合 `settle(failed)` 并投 `system-post`（文案「重放 3 次仍失败」）；重放改为按 bot 串行、全局信号量 ≤ 8、失败按 2 s / 6 s 退避，或删除两个未用常量并在 DECISIONS 登记偏差。",
+   "severity": "major"
+  },
+  {
+   "file": "host/rooms/index.ts:372-383 + 396-401",
+   "problem": "handoff-eval 多目标部分失败后「续投」缺失：第 N 个目标 reserve 失败抛出时，前 N-1 个已 reserve 的回合被丢弃（不 pushFifo），`handoffEvaluated` 保持 false；人点重试 / 启动 F34 再跑时 `reserveFresh` 把它们当「已存在」过滤掉，`pushFifo(reserved)` 只推新建的——先 reserve 的目标在本次进程内永远不投递，只剩重启 F17。",
+   "evidence": "`reserved.push(...await reserveFresh(...))` 在 try 内，catch 直接 `throw error`；重跑时 `const fresh = botIds.filter((botId) => svc.turns.get(operationIdFor(trigger, botId)) === undefined); if (fresh.length === 0) return []`。设计 4.1 step 3：「已 reserve 成功的目标由 F17 / 下一轮 handoff-eval 续投，不丢」。",
+   "fix": "handoff-eval 结尾对 `plan.mails` 的全部目标（含已存在的）调用 `turns.pushFifo(turns.list(...).filter(state==='reserved'))`（pushFifo 对非 reserved 已跳过），或在 catch 中把已 reserve 的回合先 pushFifo 再抛出。补用例：两目标、第二个 GlobalTurnQueueFull，重试后两个回合都 delivered。",
+   "severity": "major"
+  },
+  {
+   "file": "host/rooms/index.ts:539-556 + host/approval/index.ts:38",
+   "problem": "重启后 pending 审批卡永不结算：审批等待表与 resolver 表都是进程内存，启动恢复没有扫描帖子把 `state:'pending'` 的审批卡改 `cancelled`/`unavailable`。重启后卡仍显示「允许/拒绝」按钮，点击 `approval.decide` 抛 `UnknownApproval`（toast 报错），且 BotLight 永远 `waiting`。",
+   "evidence": "rooms.recover 只有 I10 修正、索引重建、handoff-eval 补投；`cancelApprovalCardsOf` 只在 `turnFinished` 内调用，而 F18 unreadable 路径走的是 `settle(unknown)` + `system-post` 命令。设计 4.3：「审批等待表 丢失 → F18 结算时卡标 cancelled」；F9「回合被取消 / 失败 → 卡 cancelled」。",
+   "fix": "在 recover（或 F18 结算分支）扫描各房间尾部块与 `turns` 表：对 `card.type==='approval' && state==='pending'` 且其 `turnOpId` 回合已终态/不存在的卡投 `card-patch {state:'cancelled'}`；BotLight 的 waiting 判定排除已终态回合的卡。",
+   "severity": "major"
+  },
+  {
+   "file": "client/stream/Stream.tsx:90-92 + host/rooms/index.ts:380,412,145",
+   "problem": "F31/F32 的用户可见结果缺「重试」入口：系统帖写着「可点「重试交接」」「请手动「重发」」，但 client 没有任何 `handoff.retry` / 重发按钮（系统帖只渲染纯文本）。交接未完成与工单唤醒失败只能靠重启 dsh 的启动扫描恢复。",
+   "evidence": "`grep handoff client/` 无匹配；Stream.tsx：`if (post.kind === 'system') return <li className=\"br-sys\">{post.text}</li>`；host 已有 `handoff.retry` 命令（service.ts:86-91）但无 UI 调用。设计 F31 用户可见：「系统帖「交接未完成」+ 重试按钮」；F26：「人点「重发」」。",
+   "fix": "系统帖改为结构化（`system-post` 带 `kind:'handoff-incomplete', turnOpId` / `kind:'mail-failed', itemId, eventId`），Stream 对这两类渲染按钮分别发 `handoff.retry` 与新增的 `item.resend` 命令（host 侧 `items.owe(itemId, eventId, owedMail(now))` + `kick()`）。",
+   "severity": "major"
+  },
+  {
+   "file": "host/cli/index.ts:95-96",
+   "problem": "CLI `item-update --title / --description` 不改工单字段，只追加一条 `edited` 事件（且 `mail: true` 会唤醒 owner——若调用者就是 owner 则自己唤醒自己），与随包 CLI 帮助文本和工具侧 `items.edit` 的语义都不一致。",
+   "evidence": "`if (Object.keys(edited).length > 0) await facade.items.append(request.itemId, { kind: 'edited', data: edited, mail: true }, actor)`；对比 host/tools/botTools.ts:250 `facade.items.edit(args.item_id, {...}, bot)`。bin/bot-rooms.mjs:12 列出 `--title <t> [--description <d>]`。",
+   "fix": "改为 `await facade.items.edit(request.itemId, { ...title/description }, actor)`（内部已追加 edited 事件，mail=null）；`--note` 走 `append(commented, mail:false)` 与工具描述「Comments do not wake anyone」对齐。",
+   "severity": "major"
+  },
+  {
+   "file": "client/cards/Cards.tsx:47-56,66",
+   "problem": "提问卡多问题时答案无法对应：`choices` 是跨问题共享的扁平列表，按 option 文本 toggle；单选问题（`multi:false`）的 radio 受控于 `choices.includes(option)`，点第二个选项不会取消第一个，可提交多个「单选」答案；不同问题出现同名选项时互相串选。提交的 `answers` 是无问题归属的扁平数组，bot 侧无法知道哪题答了什么。",
+   "evidence": "`const [choices, setChoices] = useState<readonly string[]>([])`；`toggle = (label) => setChoices((current) => current.includes(label) ? current.filter(...) : [...current, label])`；`checked={choices.includes(option)}`；`type={question.multi === true ? 'checkbox' : 'radio'}`。LIMITS.askQuestionsMax = 5。",
+   "fix": "状态改为 `Record<questionIndex, string[]>`；单选 toggle 时替换该题的唯一答案，多选才追加；提交时按题序列化为 `[{questionIndex, answers}]`（需在 CONTRACT-CHANGE-REQUESTS 登记 `item.answer` 载荷变更），或至少按题顺序展开为 `prompt → label` 文本。",
+   "severity": "major"
+  },
+  {
+   "file": "host/turns/index.ts:322-323 + host/rooms/index.ts:352",
+   "problem": "F2 超时被结算为 `cancelled` 而非 `failed`：`controller.abort('timeout')` 后 `deliver` 走 `TurnCancelled || aborted` 分支产出 `cancelled`；turnFinished 据此写「回合已取消（timeout）」。Stream 只对 `failed/unknown` 显示重试按钮，于是超时回合无法重试（设计 F2「同 F1」），状态灯也不是 error。",
+   "evidence": "`if (error instanceof TurnCancelled || controller.signal.aborted) settlement = { kind: 'cancelled', reason: ... }`；`const cancelled = cmd.state === 'cancelled' || cmd.state === undefined && (reason === 'timeout' || ...)`；Stream.tsx:53 `entry.state === 'failed' || entry.state === 'unknown'`。设计 F2：`agent.cancel('timeout')，标 failed`，用户可见「已超时取消」。",
+   "fix": "在 deliver 的 abort 分支区分原因：`controller.signal.reason === 'timeout'` → `settlement = { kind:'failed', reason:'timeout' }`；turnFinished 对 `reason==='timeout'` 写「已超时取消」系统帖。",
+   "severity": "major"
+  },
+  {
+   "file": "host/turns/index.ts:298-310,366-395",
+   "problem": "F3/F4 路径 `attempts` 不 +1（只有 `markDelivered` 会递增），而后端根本没开成功，`settle` 也不计数：人可对同一回合无限次点重试，`attempts < 3` 的上限形同虚设（「无上限重试」）。",
+   "evidence": "`settle` 内 `table.update(... { state, runningMs, updatedAt, ... })` 不改 `attempts`；复现输出 `turn = failed attempts = 0`。设计 F3：「耗尽 → failed + 系统帖，attempts+1」；F1：「人点重试：attempts < 3 才允许」。",
+   "fix": "在 `deliver` 的 open 失败分支与 `pump().catch` 分支结算前 `attempts+1`（可给 `settle` 增加 `countAttempt` 选项），并补单测：三次 open 失败后 `retry` 抛 InternalError。",
+   "severity": "major"
+  },
+  {
+   "file": "client/shell/Shell.tsx:146-153",
+   "problem": "BotLight 缺 `workerRunning`：设计优先级 waiting > workerRunning > thinking > error > idle，实现只看审批卡与回合状态；bot 有 worker 在跑但无回合时显示灰点 idle（原型「绿=有 worker 在跑」）。",
+   "evidence": "`const light = pendingApproval ? 'waiting' : states.some(reserved||delivered) ? 'thinking' : states.some(failed||unknown) ? 'error' : 'idle'`；store 已有 `dispatch` 资源（reducer.ts:113,196）但未用于灯。设计 4.3 BotLight 行。",
+   "fix": "从 `state.dispatches` 派生 `botId` 是否有 `state==='running'` 的派工，插入优先级链第二位；补 reducer/store 单测。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/turns/index.ts:227-249",
+   "problem": "审批 callId 信任 agent 传入值：同一 callId 再次 `onApproval` 时 `resolvers.set(callId)` 覆盖前一个 entry，前一个 Promise 从此既不能被 `resolveApproval` 也不能被该回合 `settle` 找到（只能靠 cli-acp 侧 abort 竞速兜底）；同时执行器 `approval.record` 抛 `DuplicateApproval` 发生在审批卡已落盘之后，留下一张永不结算的 pending 卡。另 `target` 回退到 `recordOf(request.turnOpId)` 时不校验 `target.botId === botId`。",
+   "evidence": "`const callId = request.callId.length > 0 ? request.callId : newId('call')`；`resolvers.set(callId, { resolve, turnOpId })`；rooms: `posts.append(审批卡)` 之后才 `approval.record(...)`（抛 DuplicateApproval）。设计 4.4 审批 resolver 表「≤ 运行中回合数」，I19。",
+   "fix": "callId 由 host 生成（`newId('call')`，agent 的 toolCallId 只作展示/关联字段）；`onApproval` 入口若 `resolvers` 已有该回合+toolCallId 的 entry 则返回同一 Promise；执行器先 `approval.record` 再 `posts.append`，append 失败时 `take` 回滚；回退 target 时校验 botId。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/rooms/index.ts:163-187",
+   "problem": "系统队列满时的「阻塞投递者」是无上限的 25 ms `setTimeout` 轮询：`disposed` 只在进入前检查一次，`dispose()` 清空队列后轮询仍会把条目推进去并调用 `drain`（处理器在插件卸载后继续跑），且没有任何等待上限或日志。",
+   "evidence": "`const wait = (): void => { if (executor.system.length >= LIMITS.roomSystemQueueMax) { setTimeout(wait, 25); return } executor.system.push(entry); void drain(cmd.roomId) }; wait()`；dispose 只 `reject` 已入队条目。",
+   "fix": "改为队列上的 waiter 列表（有界：超过 N 个等待者即抛 `RoomQueueFull`），`drain` 取走条目时 resolve 等待者；`dispose()` reject 全部等待者。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/dispatch/index.ts:129-147,181-188",
+   "problem": "worker 池上限是 check-then-act（计数与 `table.create` 之间 await 了 `worktree.prepare`），并发派工可越过 3/bot、8/全局；`table.create(running)` 之后 `worker-card` 入队或 `openWorker` 之外的写失败不走 `failOpen`，记录停在 `running` 且无预算计时器直到重启；worktree 建好后没有回滚（`GitWorktree.remove` 全仓无调用，5.3「扫 worktree 目录」未实现）。",
+   "evidence": "`const live = table.list().filter(running)` → `await deps.worktree.prepare(...)` → `await table.create` → `await deps.enqueueSystem(worker-card)` → `await table.update(progressPostId)`；`grep worktree.remove host/` 无匹配。",
+   "fix": "在 `prepare` 前用内存 `Map<dispatchId>` 预占名额（失败时释放）；`create` 之后的任何失败走 `failOpen` 并 `worktree.remove(prepared.path)`；worker 结束/失败时移除 worktree 或在 recover 中清理孤儿目录。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/items/index.ts:293-307,362-371",
+   "problem": "ask 开卡超时后重试会再投一条 `item-ask`，但超时的那条命令仍在系统队列里、稍后照样写出第二张 `open` 卡且永不 attach → 流里留下永远无法回答/过期的孤儿提问卡；启动恢复对 `opening` 的 ask 只重投一次（无 5/15/45 s 三次重试），失败后永远停在 `opening`。",
+   "evidence": "`const postId = await withTimeout(deps.enqueueSystem(...item-ask...), LIMITS.askOpenTimeoutMs)`，超时进入下一轮循环而不撤销已入队命令；recover：`void deps.enqueueSystem(...).then(attachQuestion).catch(console.error)`。设计 1.5「ask 开卡超时 30 s → 重写卡」、1.3「写卡重试 3 次 5/15/45 s 由 items 泵驱动」。",
+   "fix": "`item-ask` 处理器在写卡前检查 `ask.state==='opening'` 且命令携带的 attempt 等于当前 attempt，过期命令直接 no-op；或重试成功后把旧卡 patch 为 `cancelled`。recover 对 opening 的 ask 走与 `ask()` 相同的三次退避循环。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/bots/index.ts:166-172",
+   "problem": "I13「MEMORY.md 只有一个写者（每 bot 串行队列）」被导入绕过：`importPack` 直接 `home.writeMemory(botId, pack.memory)` 整文件覆盖，与队列中正在进行的 read-modify-write 追加并发时丢一笔。",
+   "evidence": "`if (pack.memory !== undefined) await home.writeMemory(botId, pack.memory)` 未经过 `tails` 队列；队列侧 `writeMemoryOnce` 是 `readMemory → 拼接 → writeMemory`。",
+   "fix": "导入的 memory 写入也排进同一 `tails` 队列（新增 `replaceMemory(botId, text)` 走同一串行链），或导入前 `await tails.get(botId)`。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/api/service.ts:118-127",
+   "problem": "F22 去重只对「已成功完成」的命令生效：同一 `commandId` 在首个命令仍在执行器队列中时再次到达会被执行两次（帖子落两条），因为 lookup 与 record 之间没有在途登记。",
+   "evidence": "`const hit = app.storage.commands.lookup(command.commandId); if (hit.hit) return hit.result; const result = await run(command); await app.storage.commands.record(...)`；`run('room.post')` 返回前命令已在房间队列里等待。设计 F22「命中 → 返回首次结果」。",
+   "fix": "dispatcher 内维护 `inFlight: Map<commandId, Promise<CommandResult>>`，重复到达直接返回同一 Promise；完成/失败后清理。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/backends/cli-acp/jsonrpc.ts:267-298,323-339",
+   "problem": "读循环串行 `await handleLine`，而 `dispatch` 对 agent 发来的 `session/request_permission` 会 `await onRequest` 直到人作答（设计上无超时）：期间任何后续帧（`session/update` 进度、并行的第二个权限请求、`session/prompt` 的响应）都不被解析。设计 4.4 的「解析队列 64 + 背压」不存在。",
+   "evidence": "`for await (const chunk of input) { ...; await this.consume(false) }` → `await this.handleLine(line)` → `await this.dispatch(parsed)` → `await this.options.onRequest?.(...)`。设计 4.4「ACP stdio 事件流 … 解析队列 64，背压：暂停读流」。",
+   "fix": "在 `dispatch` 中把 request（带 id）的处理放入有界队列（≤ 64，满则暂停读流 `readable.pause()`），响应写出后再恢复；notification 仍可内联处理。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/backends/cli-acp/index.ts:296,648 + host/backends/dsh-agent/index.ts:109,120",
+   "problem": "`outputs` Map 按回合 operationId 永久保存整段回复文本（仅用于 probeReply），无淘汰——进程生命周期内无界增长（每回合 ≤ 16k 码元）。",
+   "evidence": "`outputs.set(turn.operationId, output.text)` / `outputs.set(state.turnOpId, text)`，无 delete；probeReply 只在启动 F18 时读一次。",
+   "fix": "改为有界 LRU（如 128 条）或在回合 `turn-finished` 处理完成后删除对应 entry（F18 只需要重启前的最后一回合）。",
+   "severity": "minor"
+  },
+  {
+   "file": "host/rooms/index.ts:491-508 + host/turns/index.ts:343-361",
+   "problem": "成员被移出房间后，其已 reserve/已在该房间 FIFO 中的回合仍会被投递并在该房间落回复帖：`pump`/`deliver`/`input()` 都不再核对成员资格（I20 只在 reserve 入口检查）。",
+   "evidence": "pump 只检查 `record.state !== 'reserved'`；`input(turn)` 不读 `roomMembers`。设计 I20「目标 bot 是该房间成员」。",
+   "fix": "在 `pump` 出队或 `deliver` 开头增加 `roomMembers(record.roomId).includes(record.botId)` 检查，不满足则 `settle(cancelled, 'bot left the room')` 并释放预占、写系统帖。",
+   "severity": "minor"
+  }
+ ]
+]

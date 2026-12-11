@@ -1,9 +1,12 @@
 /**
  * Cards in the stream (decision 6, design 4.5): approval (allow / reject, optional 「总是允许」),
- * question (one choice per question, multi → check boxes) and worker progress (steps). Every
+ * question (choices are kept per question: a single-choice question holds exactly one — clicking
+ * another option replaces it — a multi-choice question toggles, bounded by its own options; the
+ * submit is one entry per question through `answerEntries`) and worker progress (steps). Every
  * decision is one command; the card's state changes arrive through the post's SSE invalidation.
  */
 import { useState, type ReactNode } from 'react'
+import { answerEntries } from '../../shared/domain/index.ts'
 import type { PostDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientStore } from '../store/react.tsx'
@@ -18,7 +21,7 @@ export function ApprovalCard(props: { readonly post: PostDto; readonly t: BotRoo
   if (card === undefined || card.type !== 'approval') return null
   const decide = async (decision: 'allow' | 'reject'): Promise<void> => {
     if (card.callId === undefined) return
-    await runCommand(store, notify, { type: 'approval.decide', callId: card.callId, decision, alwaysAllow: decision === 'allow' ? always : undefined }, props.t('toast.decisionSent'))
+    await runCommand(store, notify, { type: 'approval.decide', callId: card.callId, decision, alwaysAllow: decision === 'allow' ? always : undefined }, props.t, props.t('toast.decisionSent'))
   }
   const stateLabel: Record<string, string> = {
     pending: props.t('card.pending'), allowed: props.t('card.allowed'), rejected: props.t('card.rejected'),
@@ -40,40 +43,56 @@ export function ApprovalCard(props: { readonly post: PostDto; readonly t: BotRoo
   )
 }
 
+/** Choices of the open question card, by question index; a question nothing was picked for has no entry. */
+type ChoicesByQuestion = Readonly<Record<number, readonly string[]>>
+
 export function QuestionCard(props: { readonly post: PostDto; readonly t: BotRoomsTranslate }): ReactNode {
   const card = props.post.card
   const store = useClientStore()
   const { notify } = useToast()
-  const [choices, setChoices] = useState<readonly string[]>([])
+  const [choices, setChoices] = useState<ChoicesByQuestion>({})
   if (card === undefined || card.type !== 'question') return null
-  const toggle = (label: string): void => {
-    setChoices((current) => (current.includes(label) ? current.filter((entry) => entry !== label) : [...current, label]))
+  const toggle = (index: number, option: string): void => {
+    const multi = card.questions[index]?.multi === true
+    setChoices((current) => {
+      const picked = current[index] ?? []
+      if (!multi) return { ...current, [index]: picked.includes(option) ? [] : [option] }
+      return { ...current, [index]: picked.includes(option) ? picked.filter((label) => label !== option) : [...picked, option] }
+    })
   }
+  // One entry per question, in question order; a question without a choice keeps the submit disabled.
+  const answer = answerEntries(card.questions, card.questions.map((_, index) => choices[index]))
   const submit = async (): Promise<void> => {
-    if (props.post.itemId === undefined) return
-    await runCommand(store, notify, { type: 'item.answer', itemId: props.post.itemId, answers: [...choices] }, props.t('toast.answerSent'))
+    if (props.post.itemId === undefined || !answer.ok) return
+    await runCommand(store, notify, { type: 'item.answer', itemId: props.post.itemId, answers: [...answer.entries] }, props.t, props.t('toast.answerSent'))
   }
   return (
     <section className="br-card br-card--question" data-bot-rooms-card="question" data-state={card.state}>
       <header className="br-card__head"><b>{props.t('card.questionTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{card.state}</span></header>
       {card.questions.map((question, index) => (
-        <div key={`${String(index)}-${question.prompt}`} className="br-card__q">
-          <div>{question.prompt}</div>
+        <div key={`${String(index)}-${question.prompt}`} className="br-card__q" data-bot-rooms-question={index}>
+          <div>{card.questions.length > 1 ? `${String(index + 1)}. ` : ''}{question.prompt}</div>
           {card.state === 'open' ? (
             <div className="br-checks">
               {question.options.map((option, at) => (
                 <label key={option} className="br-check">
-                  <input type={question.multi === true ? 'checkbox' : 'radio'} name={`br-q-${props.post.id}-${String(index)}`} checked={choices.includes(option)} onChange={() => { toggle(option) }} />
+                  <input type={question.multi === true ? 'checkbox' : 'radio'} name={`br-q-${props.post.id}-${String(index)}`} checked={(choices[index] ?? []).includes(option)} onChange={() => { toggle(index, option) }} />
                   <span>{option}{question.recommended === at ? props.t('card.recommended') : ''}</span>
                 </label>
               ))}
             </div>
           ) : (
-            <div className="br-dim">{(card.answer ?? []).join('、') || props.t('card.noAnswer')}</div>
+            // Entries arrive one per question in order; the list is shown one entry per line.
+            (card.answer ?? []).length === 0 ? <div className="br-dim">{props.t('card.noAnswer')}</div> : (card.answer ?? []).map((entry, at) => <div key={`${String(at)}-${entry}`} className="br-dim">{entry}</div>)
           )}
         </div>
       ))}
-      {card.state === 'open' ? <button type="button" className="br-btn br-btn--primary br-btn--sm" disabled={choices.length === 0} onClick={() => { void submit() }}>{props.t('card.answer')}</button> : null}
+      {card.state === 'open' ? (
+        <>
+          {answer.ok ? null : <div className="br-hint br-hint--warn" data-bot-rooms-question-reason={answer.code}>{props.t('card.answerAll')}</div>}
+          <button type="button" className="br-btn br-btn--primary br-btn--sm" disabled={!answer.ok} onClick={() => { void submit() }}>{props.t('card.answer')}</button>
+        </>
+      ) : null}
     </section>
   )
 }

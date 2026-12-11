@@ -52,9 +52,19 @@ export interface TurnsDeps {
   readonly backendFor: (bot: BotBackendInput['bot']) => BotBackend | undefined
   /** `rooms.enqueue(cmd, 'system')`; never awaited from inside an executor (I18). */
   readonly enqueueSystem: (roomId: string, cmd: RoomCommand) => Promise<unknown>
+  /** F2 budget override (tests); default `LIMITS.turnRunMaxMs`. */
+  readonly turnRunMaxMs?: number | undefined
   readonly now?: (() => number) | undefined
   readonly sleep?: Sleeper | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
+}
+
+export interface SettleOptions {
+  /**
+   * Count this settlement as one attempt (F3 / F4): a turn whose backend never opened never reached
+   * `markDelivered`, yet F1's `attempts < 3` must still bound human retries of it.
+   */
+  readonly countAttempt?: boolean
 }
 
 export interface TurnsModule extends TurnsFacade {
@@ -66,9 +76,15 @@ export interface TurnsModule extends TurnsFacade {
   slotOf(botId: string): string | undefined
   /** Whether the bot has a queued or running turn (a backend idle dispose checks this first, design 4.3). */
   hasPending(botId: string): boolean
-  /** 5.3 startup: rebuild the pending count, replay `reserved`, settle `delivered` through `probeReply` (F17 / F18). */
+  /**
+   * 5.3 startup: rebuild the pending count, settle `reserved` turns that used up their attempts
+   * (F17), replay the other `reserved` ones ≤ `replayConcurrencyMax` at a time, settle `delivered`
+   * through `probeReply` (F18).
+   */
   recover(): Promise<void>
   dispose(): Promise<void>
+  /** A turn that never reached `delivered` gives its global reservation back here — the one settlement entry (I17). */
+  settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<void>
 }
 
 interface Runtime {
@@ -82,6 +98,8 @@ interface Runtime {
 interface ResolverEntry {
   readonly resolve: (outcome: ApprovalOutcome) => void
   readonly turnOpId: string
+  /** Handed to a repeated request for the same tool call, so a duplicate never strands the first asker (I19). */
+  readonly promise: Promise<ApprovalOutcome>
 }
 
 const TERMINAL: readonly TurnState[] = ['done', 'failed', 'cancelled', 'unknown']
@@ -92,6 +110,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => { setTimeout(resolve, ms) }))
   const retry: RetryOptions = { sleep: deps.sleep }
   const log = deps.log ?? (() => undefined)
+  const turnRunMaxMs = deps.turnRunMaxMs ?? LIMITS.turnRunMaxMs
 
   let pending = 0
   let disposed = false
@@ -101,6 +120,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const listeners = new Set<(turnOpId: string, state: TurnState) => void>()
   const sessions = new Map<string, { readonly session: BackendSession }>()
   const runtime = new Map<string, Runtime>()
+  /** F17 startup replay: at most `replayConcurrencyMax` replayed turns are in flight at once. */
+  let replayQueue: Turn[] = []
+  const replaying = new Set<string>()
 
   const recordOf = (operationId: string): TurnRecord | undefined => table.get(turnKey(operationId))
   const notify = (operationId: string, state: TurnState): void => {
@@ -190,7 +212,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const state = runtime.get(operationId)
     if (state === undefined) return
     const elapsed = now() - state.deliveredAt - state.pausedMs - (state.pausedSince === undefined ? 0 : now() - state.pausedSince)
-    const remaining = Math.max(0, LIMITS.turnRunMaxMs - record.runningMs - elapsed)
+    const remaining = Math.max(0, turnRunMaxMs - record.runningMs - elapsed)
     state.timer = setTimeout(() => {
       log('turn.timeout', { operationId })
       state.controller.abort('timeout')
@@ -226,13 +248,21 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       },
       onApproval: (request) => {
         const owner = slots.get(botId)
-        const target = (owner !== undefined ? recordOf(owner) : undefined) ?? (request.turnOpId.length > 0 ? recordOf(request.turnOpId) : undefined)
-        const callId = request.callId.length > 0 ? request.callId : newId('call')
+        const ownerRecord = owner === undefined ? undefined : recordOf(owner)
+        // The slot is the truth; the request's own turnOpId counts only when it is one of this bot's turns.
+        const named = request.turnOpId.length > 0 ? recordOf(request.turnOpId) : undefined
+        const target = ownerRecord ?? (named !== undefined && named.botId === botId ? named : undefined)
         // F8: no live turn owns the request → fail closed (`unavailable`), never a default allow.
         if (target === undefined) return Promise.resolve('unavailable' as const)
-        const promise = new Promise<ApprovalOutcome>((resolve) => {
-          resolvers.set(callId, { resolve, turnOpId: target.operationId })
-        })
+        // The card id is minted here (turn-scoped, so two agents that both say "call-1" never share a card);
+        // the agent's tool call id only names the tool call inside it.
+        const callId = request.callId.length > 0 ? `${target.operationId}#${request.callId}` : newId('call')
+        const standing = resolvers.get(callId)
+        // The same tool call of the same turn asking again waits on the first decision (I19: one card per call).
+        if (standing !== undefined && standing.turnOpId === target.operationId) return standing.promise
+        let decide: (outcome: ApprovalOutcome) => void = () => undefined
+        const promise = new Promise<ApprovalOutcome>((resolve) => { decide = resolve })
+        resolvers.set(callId, { resolve: decide, turnOpId: target.operationId, promise })
         pauseTimer(target.operationId)
         void deps.enqueueSystem(target.roomId, {
           type: 'approval-requested', roomId: target.roomId, callId, turnOpId: target.operationId, botId,
@@ -292,21 +322,37 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     log('turn.delivered', { operationId: turn.operationId, botId: turn.botId })
   }
 
+  /**
+   * Ends a turn that cannot be delivered (F3 / F4 open failure, the bot is gone, I20 the bot left
+   * the room, a delivery that crashed): `settle` is the one place the reservation goes back (I17),
+   * then the executor writes the notice and continues the chain like for any other end.
+   */
+  async function endUndelivered(turn: Turn, settlement: { readonly kind: 'failed' | 'cancelled'; readonly reason: string }, countAttempt: boolean): Promise<void> {
+    await settle(turn.operationId, settlement, { countAttempt })
+    if (disposed) return
+    await deps.enqueueSystem(turn.roomId, {
+      type: 'turn-finished', roomId: turn.roomId, turnOpId: turn.operationId, error: settlement.reason, state: settlement.kind,
+    })
+  }
+
   async function deliver(turn: Turn): Promise<void> {
     const bot = deps.bots.get(turn.botId)
     if (bot === undefined) {
-      await settle(turn.operationId, { kind: 'failed', reason: 'bot removed' })
+      await endUndelivered(turn, { kind: 'failed', reason: 'bot removed' }, true)
+      return
+    }
+    // I20 holds until delivery: a member removed after the reservation keeps no claim on the room.
+    const members = deps.roomMembers(turn.roomId)
+    if (members === undefined || !members.includes(turn.botId)) {
+      await endUndelivered(turn, { kind: 'cancelled', reason: members === undefined ? 'room removed' : 'bot left the room' }, false)
       return
     }
     let session: BackendSession
     try {
       session = await openSession(bot, turn.roomId)
     } catch (error) {
-      // F3 / F4: open failed after retries → the turn never ran; a human may retry it.
-      await settle(turn.operationId, { kind: 'failed', reason: `backend open failed: ${String(error)}` })
-      await deps.enqueueSystem(turn.roomId, {
-        type: 'turn-finished', roomId: turn.roomId, turnOpId: turn.operationId, error: `backend open failed: ${String(error)}`, state: 'failed',
-      })
+      // F3 / F4: open failed after retries → the turn never ran; the attempt still counts (F1's bound), a human may retry.
+      await endUndelivered(turn, { kind: 'failed', reason: `backend open failed: ${String(error)}` }, true)
       return
     }
     await markDelivered(turn)
@@ -320,7 +366,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       settlement = { kind: 'done', text: cutTailAtCodeUnits(result.text) }
     } catch (error) {
       if (error instanceof TurnCancelled || controller.signal.aborted) {
-        settlement = { kind: 'cancelled', reason: error instanceof TurnCancelled ? error.cause : String(controller.signal.reason) }
+        const reason = error instanceof TurnCancelled ? error.cause : String(controller.signal.reason)
+        // F2: a timeout is a failure of the turn (error light, retryable), not a human cancel.
+        settlement = controller.signal.reason === 'timeout' ? { kind: 'failed', reason: 'timeout' } : { kind: 'cancelled', reason }
       } else if (error instanceof TurnFailed) {
         settlement = { kind: 'failed', reason: error.reason }
       } else {
@@ -354,7 +402,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       void deliver(toTurn(record)).catch((error: unknown) => {
         if (disposed) return
         console.error(`bot-rooms.turns: delivery of ${turn.operationId} crashed: ${String(error)}`)
-        void settle(turn.operationId, { kind: 'failed', reason: String(error) })
+        // The turn may have crashed before or after `markDelivered`; `settle` releases only a still-reserved one.
+        const reason = String(error)
+        void settle(turn.operationId, { kind: 'failed', reason }, { countAttempt: true })
+          .then(() => (disposed ? undefined : deps.enqueueSystem(turn.roomId, { type: 'turn-finished', roomId: turn.roomId, turnOpId: turn.operationId, error: reason, state: 'failed' })))
           .catch((nested: unknown) => { console.error(`bot-rooms.turns: settle failed: ${String(nested)}`) })
       })
       return
@@ -363,10 +414,13 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
   /* ------------------------------------------------------------------ Facade */
 
-  async function settle(operationId: string, settlement: TurnSettlement): Promise<void> {
+  async function settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<void> {
     const record = recordOf(operationId)
     if (record === undefined) throw new BotRoomsError('TurnNotFound', operationId)
     if (TERMINAL.includes(record.state)) return
+    // I17: a turn still `reserved` holds one global reservation that `markDelivered` never released;
+    // this is the one place it goes back (F3 / F4, I20, cancel, crash, F17 exhaustion).
+    const reserved = record.state === 'reserved'
     const state = runtime.get(operationId)
     const at = now()
     const paused = state === undefined ? 0 : state.pausedMs + (state.pausedSince === undefined ? 0 : at - state.pausedSince)
@@ -374,15 +428,19 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     if (state?.timer !== undefined) clearTimeout(state.timer)
     runtime.delete(operationId)
     const reason = settlement.kind === 'done' ? undefined : settlement.reason
+    const countAttempt = opts?.countAttempt === true && reserved
     await withStorageRetry(() => table.update(turnKey(operationId), (current) => ({
       ...current,
       state: settlement.kind,
+      // F3 / F4: an attempt that never reached `markDelivered` is counted here, so `retry` stays bounded by `turnAttemptsMax`.
+      attempts: countAttempt ? current.attempts + 1 : current.attempts,
       runningMs,
       updatedAt: at,
       ...(reason === undefined ? {} : { error: reason }),
       // Only a finished reply is judged for hand-off (I5); any other end closes the question.
       handoffEvaluated: settlement.kind === 'done' ? current.handoffEvaluated : true,
     })), retry)
+    if (reserved) releasePending(1)
     // F9 / I19: pending approvals of a finished turn are settled `cancelled`, never left hanging.
     for (const [callId, entry] of [...resolvers]) {
       if (entry.turnOpId !== operationId) continue
@@ -391,7 +449,28 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     }
     if (slots.get(record.botId) === operationId) slots.delete(record.botId)
     notify(operationId, settlement.kind)
+    // F17: a replayed turn that ended frees its replay slot for the next one.
+    if (replaying.delete(operationId)) admitReplay()
     pump(record.botId)
+  }
+
+  /**
+   * F17 startup replay, ≤ `replayConcurrencyMax` in flight (design 5.2): the next reserved turn is
+   * handed to the FIFO only when a replayed one has ended (`settle` calls back). The per-bot slot
+   * still serializes a bot's own turns on top of this.
+   */
+  function admitReplay(): void {
+    while (replaying.size < LIMITS.replayConcurrencyMax && replayQueue.length > 0) {
+      const turn = replayQueue.shift()
+      if (turn === undefined) return
+      if (recordOf(turn.operationId)?.state !== 'reserved') continue
+      replaying.add(turn.operationId)
+      void module.pushFifo([turn]).catch((error: unknown) => {
+        replaying.delete(turn.operationId)
+        console.error(`bot-rooms.turns: replay of ${turn.operationId} failed: ${String(error)}`)
+        admitReplay()
+      })
+    }
   }
 
   const module: TurnsModule = {
@@ -532,7 +611,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         return
       }
       if (record.state === 'reserved') {
-        releasePending(1)
+        // `settle` releases the reservation of a still-reserved turn (I17, one settlement entry).
         await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' })
       }
     },
@@ -545,17 +624,30 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
     async recover() {
       pending = 0
+      replayQueue = []
+      replaying.clear()
       const records = table.list()
       const reserved: Turn[] = []
+      const exhausted: TurnRecord[] = []
       for (const record of records) {
-        if (record.state === 'reserved' && record.attempts < LIMITS.turnAttemptsMax) {
-          pending += 1
-          reserved.push(toTurn(record))
-        }
+        if (record.state !== 'reserved') continue
+        // Every reserved turn holds one reservation, replayed or not (I17: `settle` gives each back exactly one).
+        pending += 1
+        if (record.attempts < LIMITS.turnAttemptsMax) reserved.push(toTurn(record))
+        else exhausted.push(record)
+      }
+      // F17: a turn that used up its replays is settled `failed` with a notice, never left `reserved` for the UI to spin on.
+      for (const record of exhausted) {
+        await settle(record.operationId, { kind: 'failed', reason: `replayed ${String(record.attempts)} times without a reply` })
+        await deps.enqueueSystem(record.roomId, {
+          type: 'system-post', roomId: record.roomId,
+          text: `${botName(record.botId)} 的回合重放 ${String(LIMITS.turnAttemptsMax)} 次仍未完成，已标记失败（回合 ${record.operationId}）`,
+        })
       }
       if (reserved.length > 0) {
         log('turn.replay', { count: reserved.length })
-        await module.pushFifo(reserved)
+        replayQueue = [...reserved]
+        admitReplay()
       }
       // F18: a `delivered` turn at startup is settled at once through `probeReply`, never assumed failed.
       for (const record of records) {
@@ -580,6 +672,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
     async dispose() {
       disposed = true
+      replayQueue = []
+      replaying.clear()
       for (const [, state] of runtime) {
         state.controller.abort('plugin disposed')
         if (state.timer !== undefined) clearTimeout(state.timer)

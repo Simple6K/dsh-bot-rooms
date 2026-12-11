@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import { createHarness, cleanupHomes, type Harness as StorageHarness } from '../storage/helpers/harness.ts'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
-import { BackendOpenError, type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type WorkerInput, type WorkerSession } from '../../host/ports.ts'
+import { BackendOpenError, TurnCancelled, type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type WorkerInput, type WorkerSession } from '../../host/ports.ts'
 
 export type ReplyScript = (botId: string, input: TurnInput) => string | Promise<string>
 
@@ -25,16 +25,23 @@ export class ScriptedBackend implements BotBackend {
   readonly cancels: string[] = []
   readonly sinks = new Map<string, BackendSink>()
   probe: ProbeReply = { kind: 'unreadable' }
+  /** While set, every `open` rejects with it before a session exists (the F3 / F4 paths). */
+  openError: Error | undefined
 
   async open(input: BotBackendInput, sink: BackendSink): Promise<BackendSession> {
+    if (this.openError !== undefined) throw this.openError
     this.opens.push(input.bot.id)
     this.sinks.set(input.bot.id, sink)
     return {
       deliver: async (turn, signal) => {
         const delivery: Delivery = { botId: input.bot.id, input: turn, signal }
         this.deliveries.push(delivery)
-        const text = await this.script(input.bot.id, turn)
-        if (signal.aborted) throw new Error('aborted')
+        // Like a real adapter, an abort ends the delivery at once (F2 timeout / F9 cancel) with the cause.
+        const aborted = new Promise<never>((_resolve, reject) => {
+          signal.addEventListener('abort', () => { reject(new TurnCancelled(String(signal.reason))) }, { once: true })
+        })
+        const text = await Promise.race([this.script(input.bot.id, turn), aborted])
+        if (signal.aborted) throw new TurnCancelled(String(signal.reason))
         return { text }
       },
       cancel: async (cause) => { this.cancels.push(cause) },
@@ -62,7 +69,7 @@ export interface AppHarness {
 
 const apps: BotRoomsApp[] = []
 
-export async function createAppHarness(options: { readonly log?: Log | undefined } = {}): Promise<AppHarness> {
+export async function createAppHarness(options: { readonly log?: Log | undefined; readonly turnRunMaxMs?: number | undefined } = {}): Promise<AppHarness> {
   const storage = await createHarness()
   const backend = new ScriptedBackend()
   const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
@@ -70,7 +77,7 @@ export async function createAppHarness(options: { readonly log?: Log | undefined
   let app: BotRoomsApp | undefined
   const build = async (): Promise<void> => {
     const opened = await storage.open()
-    app = createApp(opened, { backendFor: () => backend, openWorker: undefined, worktree: undefined }, { log, sleep: async () => {} })
+    app = createApp(opened, { backendFor: () => backend, openWorker: undefined, worktree: undefined }, { log, sleep: async () => {}, ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }) })
     apps.push(app)
     await app.recover()
   }

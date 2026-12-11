@@ -111,8 +111,15 @@ export interface CliAcpBackendOptions {
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
   /** Whether the bot has queued or running turns; an idle dispose is postponed while true. */
   readonly hasPending?: ((botId: string) => boolean) | undefined
-  /** cwd for a bot without working dirs (never the home directory, R6); default: a per-bot scratch dir. */
+  /** cwd for a bot without working dirs (never the home directory, R6); a bot without one and without a cwd fails `BackendOpenError('config')`. */
   readonly fallbackCwd?: ((bot: Bot) => string) | undefined
+  /**
+   * Mints the CLI token of one subprocess, bound to the bot session / worker dispatch it is spawned
+   * for (`host/cli` `CliIdentityRegistry`); the token replaces any `[CLI_ENV.token]` of `env`. The
+   * matching `revokeToken` runs at teardown. Absent → the env's token is passed through (tests).
+   */
+  readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
+  readonly revokeToken?: ((token: string) => void) | undefined
   /** Absolute path of the `bot-rooms` CLI script told to the agent; omitted from prompts when absent. */
   readonly cliPath?: string | undefined
   readonly now?: (() => number) | undefined
@@ -163,6 +170,8 @@ interface Live {
   crash: Error | undefined
   idleTimer: ReturnType<typeof setTimeout> | undefined
   readonly statusErrors: number[]
+  /** The subprocess token this process was given (revoked at teardown); undefined when none was minted. */
+  token: string | undefined
   disposed: boolean
 }
 
@@ -296,7 +305,26 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
   const outputs = new Map<string, string>()
   const cliSections = new Map<string, string>()
   const baseEnv = (): Readonly<Record<string, string>> => (typeof options.env === 'function' ? options.env() : options.env ?? {})
-  const fallbackCwd = options.fallbackCwd ?? ((bot: Bot) => `${process.env.DSH_HOME ?? process.env.HOME ?? '/tmp'}/dsh-bot-rooms-cwd/${bot.id}`)
+  /**
+   * The env of one spawn: the shared explicit env, the identity markers, and — when a registry is
+   * wired — a token minted for exactly this process. A per-spawn token is the only credential the
+   * child holds, so it can never speak for another bot (design 3.4 `ToolContext.botId` 不可伪造).
+   */
+  const spawnEnv = (botId: string, dispatchId: string | undefined): { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined } => {
+    const token = options.issueToken?.({ botId, dispatchId })
+    return {
+      token,
+      env: {
+        ...baseEnv(), [CLI_ENV.botId]: botId,
+        ...(dispatchId === undefined ? {} : { [CLI_ENV.dispatchId]: dispatchId }),
+        // Without a minted token the env's own token (if any) stays, so a test double can supply one.
+        ...(token === undefined ? {} : { [CLI_ENV.token]: token }),
+      },
+    }
+  }
+  const revoke = (token: string | undefined): void => {
+    if (token !== undefined) options.revokeToken?.(token)
+  }
 
   const cliFor = (botId: string): string | undefined => {
     if (options.cliPath === undefined) return undefined
@@ -319,6 +347,8 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     target.idleTimer = undefined
     bots.delete(target.botId)
     workers.delete(target)
+    // The process is gone: its CLI token must not outlive it.
+    revoke(target.token)
     target.conn.close('process disposed')
     const failures: Error[] = []
     // stdin EOF is the child's window to flush and reap its own descendants (run.ts:192-212).
@@ -471,7 +501,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     return id
   }
 
-  async function start(input: BotBackendInput, kind: LiveKind, cwd: string, env: Readonly<Record<string, string>>): Promise<Live> {
+  async function start(input: BotBackendInput, kind: LiveKind, cwd: string, spawned: { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined }): Promise<Live> {
     const bot = input.bot
     if (bot.agent.kind !== 'cli-acp') throw new BackendOpenError('config', false, `bot ${bot.id} is not a cli-acp bot`)
     if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
@@ -483,14 +513,16 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     }
     let child: SubprocessHandleLike
     try {
-      child = options.spawn({ argv: [bot.agent.command, ...bot.agent.args], cwd, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' }, graceMs: limits.terminateGraceMs, env })
+      child = options.spawn({ argv: [bot.agent.command, ...bot.agent.args], cwd, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' }, graceMs: limits.terminateGraceMs, env: spawned.env })
     } catch (error) {
+      revoke(spawned.token)
       throw new BackendOpenError('spawn', true, causeOf(error))
     }
     // A clean exit must never surface as an unhandled rejection; the connection observes the stream end.
     void child.done.catch(() => undefined)
     if (child.stdin === undefined || child.stdout === undefined) {
       child.terminate()
+      revoke(spawned.token)
       throw new BackendOpenError('spawn', false, 'subprocess implementation dropped a piped protocol stream')
     }
     let target: Live
@@ -507,7 +539,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     target = {
       kind, botId: bot.id, child, conn, sessionId: '', cwd,
       sink: { onStatus: () => undefined, onApproval: () => Promise.resolve('unavailable' as const), onProgress: () => Promise.resolve() },
-      turnOpId: '', output: '', lastMemory: '', inflight: undefined, promptSettled: undefined, crash: undefined, idleTimer: undefined, statusErrors: [], disposed: false,
+      turnOpId: '', output: '', lastMemory: '', inflight: undefined, promptSettled: undefined, crash: undefined, idleTimer: undefined, statusErrors: [], token: spawned.token, disposed: false,
     }
     try {
       const initialized = await withTimeout(conn.request<{
@@ -556,8 +588,9 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       }
       target.sessionId = sessionId ?? extractSessionId(await withTimeout(conn.request(ACP_METHODS.sessionNew, sessionParams), 'session/new'))
     } catch (error) {
-      target.disposed = true
-      conn.close('handshake failed')
+      // F4: a failed handshake (spawn, timeout, bad version, rejected session) closes the session —
+      // through the one teardown ladder (stdin EOF → terminate), which is what sets `disposed`.
+      // Pre-setting the flag here made `teardown` a no-op and leaked the child (design 4.3 "崩溃").
       for (const failure of await teardown(target)) log('backend.teardownFailed', { botId: bot.id, reason: String(failure) })
       throw openError(error, 'session')
     }
@@ -645,6 +678,8 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
         const soul = await options.readSoul(target.botId)
         if (signal.aborted) throw new TurnCancelled(causeOf(signal.reason))
         const output = await prompt(target, composeTurnPrompt({ soul, memory: memorySection, cli: cliFor(target.botId), body: turn.body }), signal)
+        // Bounded: the newest `globalPendingTurnsMax` replies are what F18 can still be asked about.
+        if (outputs.size >= LIMITS.globalPendingTurnsMax) outputs.delete(outputs.keys().next().value as string)
         outputs.set(turn.operationId, output.text)
         return output
       },
@@ -665,8 +700,9 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
         existing.sink = sink
         return sessionOf(existing)
       }
-      const cwd = input.cwd ?? fallbackCwd(input.bot)
-      const target = await start(input, 'turn', cwd, { ...baseEnv(), [CLI_ENV.botId]: botId })
+      const cwd = input.cwd ?? options.fallbackCwd?.(input.bot)
+      if (cwd === undefined) throw new BackendOpenError('config', false, `bot ${botId} has no working directory and no fallback cwd is configured`)
+      const target = await start(input, 'turn', cwd, spawnEnv(botId, undefined))
       bots.set(botId, target)
       target.sink = sink
       scheduleIdle(target)
@@ -675,11 +711,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     },
 
     async openWorker(input, worker): Promise<WorkerSession> {
-      const env = {
-        ...baseEnv(), [CLI_ENV.botId]: input.bot.id,
-        ...(worker.dispatchId === undefined ? {} : { [CLI_ENV.dispatchId]: worker.dispatchId }),
-      }
-      const target = await start({ bot: input.bot, cwd: worker.worktreePath }, 'worker', worker.worktreePath, env)
+      const target = await start({ bot: input.bot, cwd: worker.worktreePath }, 'worker', worker.worktreePath, spawnEnv(input.bot.id, worker.dispatchId))
       target.sink = worker.sink
       workers.add(target)
       const controller = new AbortController()

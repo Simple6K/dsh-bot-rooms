@@ -1,39 +1,53 @@
 /**
- * 「Bot 工单」overview (decision 6: right column is an overview only; the cards live in the stream).
- * The open-item badge is drawn here on purpose — `TabDescriptor.badge` is not read by the native
- * right column (C16). Rendered both by the main panel's third column and the better-sidebar tab.
- * A human creates items for a bot owner and moves statuses here; bot-side writes go through the
- * `bot-rooms_item_*` tools.
+ * 「Bot 工单」overview (decision 6; prototype `itemHTML`): the right column only *shows* the room's
+ * items — number, title, status badge, owner, 完成标准, links and the ask state. Creating items and
+ * moving statuses happens in the message stream (bots through the `bot-rooms_item_*` tools, the
+ * human through the question / approval cards), never from here: this view sends no `item.create`
+ * or `item.transition`. The open-item badge is drawn here on purpose — `TabDescriptor.badge` is not
+ * read by the native right column (C16). Rendered both by the main panel's third column and the
+ * better-sidebar tab.
  */
-import { useState, type FormEvent, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import { ITEM_OPEN_STATUSES, ITEM_STATUSES } from '../../shared/protocol/enums.ts'
-import type { ItemDto } from '../../shared/protocol/dto.ts'
-import { LIMITS } from '../../shared/protocol/limits.ts'
-import type { BotRoomsTranslate } from '../locale.ts'
-import { useClientState, useClientStore } from '../store/react.tsx'
-import { runCommand } from '../panel/CreateForms.tsx'
+import { ITEM_OPEN_STATUSES } from '../../shared/protocol/enums.ts'
+import type { ItemLinkDto, ItemDto, QuestionCardDto } from '../../shared/protocol/dto.ts'
+import type { BotRoomsLocaleKey, BotRoomsTranslate } from '../locale.ts'
+import { useClientState } from '../store/react.tsx'
+import { NO_POSTS } from '../store/state.ts'
 import { useToast } from '../panel/toast.tsx'
+import { scrollToPost } from '../stream/scroll.ts'
 
 export const ITEMS_TAB_CLASS = 'br-tab br-tab--items'
+
+const STATUS_LABEL: Record<ItemDto['status'], BotRoomsLocaleKey> = {
+  planned: 'items.status.planned',
+  working: 'items.status.working',
+  waiting: 'items.status.waiting',
+  needs_you: 'items.status.needs_you',
+  done: 'items.status.done',
+  canceled: 'items.status.canceled',
+}
+
+/** A link chip of the prototype's `.links` row: `派工 <title|id> · <state>`, `PR <ref>`, a path or a URL. */
+export function linkLabel(link: ItemLinkDto, t: BotRoomsTranslate): string {
+  switch (link.type) {
+    case 'dispatch': return `${t('items.link.dispatch')} ${link.title ?? link.ref} · ${link.state}`
+    case 'pr': return `${t('items.link.pr')} ${link.ref}`
+    case 'url': return `${t('items.link.url')} ${link.ref}`
+    case 'file': return `${t('items.link.file')} ${link.ref}`
+  }
+}
 
 export function ItemsTab(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
   const roomId = useClientState((state) => state.currentRoomId)
   const items = useClientState((state) => state.items)
   const room = useClientState((state) => state.room)
-  const bots = useClientState((state) => state.bots)
-  const store = useClientStore()
   const { notify } = useToast()
-  const [title, setTitle] = useState('')
-  const [owner, setOwner] = useState<string | undefined>(undefined)
+  // Derived in render from the store's stable references (a selector must never build a new array).
   const roomItems = (roomId === undefined ? [] : items.get(roomId) ?? []).slice().sort((a, b) => b.updatedAt - a.updatedAt)
   const open = roomItems.filter((item) => (ITEM_OPEN_STATUSES as readonly string[]).includes(item.status)).length
-  const members = (room !== undefined && room.id === roomId ? room.memberIds : []).map((botId) => ({ id: botId, name: bots.find((bot) => bot.id === botId)?.name ?? botId }))
-  const create = async (event: FormEvent): Promise<void> => {
-    event.preventDefault()
-    if (roomId === undefined || owner === undefined || title.trim() === '') return
-    await runCommand(store, notify, { type: 'item.create', roomId, ownerBotId: owner, title: title.trim() }, props.t('toast.itemCreated'))
-    setTitle('')
+  const answerInStream = async (postId: string): Promise<void> => {
+    if (!(await scrollToPost(postId))) notify(props.t('items.postNotLoaded'), 'info')
   }
   return (
     <section className={ITEMS_TAB_CLASS} data-bot-rooms-tab="items">
@@ -44,19 +58,10 @@ export function ItemsTab(props: { readonly ctx: Context; readonly t: BotRoomsTra
       <div className="br-tab__body">
         {room === undefined || roomId === undefined ? <p className="br-empty">{props.t('shell.pickRoom')}</p> : (
           <>
-            <form className="br-form" onSubmit={(event) => { void create(event) }} data-bot-rooms-form="item">
-              <input className="br-input" value={title} maxLength={LIMITS.itemTitleMax} placeholder={props.t('items.title')} onChange={(event) => { setTitle(event.target.value) }} />
-              <div className="br-form__row">
-                <select className="br-input br-input--sm" value={owner ?? ''} onChange={(event) => { setOwner(event.target.value === '' ? undefined : event.target.value) }}>
-                  <option value="">{props.t('items.owner')}</option>
-                  {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
-                </select>
-                <button type="submit" className="br-btn br-btn--primary br-btn--sm" disabled={title.trim() === '' || owner === undefined}>{props.t('items.create')}</button>
-              </div>
-            </form>
+            <p className="br-dim br-items__hint">{props.t('items.overviewHint')}</p>
             {roomItems.length === 0 ? <p className="br-empty">{props.t('shell.noItems')}</p> : (
               <ul className="br-items">
-                {roomItems.map((item) => <ItemRow key={item.id} item={item} t={props.t} />)}
+                {roomItems.map((item) => <ItemRow key={item.id} item={item} t={props.t} onAnswer={answerInStream} />)}
               </ul>
             )}
           </>
@@ -66,37 +71,48 @@ export function ItemsTab(props: { readonly ctx: Context; readonly t: BotRoomsTra
   )
 }
 
-function ItemRow(props: { readonly item: ItemDto; readonly t: BotRoomsTranslate }): ReactNode {
-  const store = useClientStore()
-  const { notify } = useToast()
+function ItemRow(props: { readonly item: ItemDto; readonly t: BotRoomsTranslate; readonly onAnswer: (postId: string) => void }): ReactNode {
   const { item } = props
-  const closed = item.status === 'done' || item.status === 'canceled'
+  // Whether the ask was answered lives on the question card in the stream, not on the item; the card is the truth.
+  const posts = useClientState((state) => state.posts.get(item.roomId) ?? NO_POSTS)
+  const questionPost = item.questionPostId === undefined ? undefined : posts.find((post) => post.id === item.questionPostId)
+  const card: QuestionCardDto | undefined = questionPost?.card?.type === 'question' ? questionPost.card : undefined
   return (
-    <li className="br-item" data-bot-rooms-item={item.id}>
+    <li className="br-item" data-bot-rooms-item={item.id} data-bot-rooms-item-status={item.status}>
       <div className="br-item__line">
         <span className="br-item__num">#{String(item.number)}</span>
         <span className="br-item__title">{item.title}</span>
-        <span className={`br-badge br-badge--${item.status}`}>{item.status}</span>
+        <span className={`br-badge br-badge--${item.status}`}>{props.t(STATUS_LABEL[item.status])}</span>
       </div>
       <div className="br-item__meta">
         <span className="br-dim">{item.ownerName}</span>
-        <select
-          className="br-input br-input--sm"
-          value={item.status}
-          onChange={(event) => {
-            const to = event.target.value as ItemDto['status']
-            void runCommand(store, notify, { type: 'item.transition', itemId: item.id, to, force: closed }, props.t('toast.itemMoved'))
-          }}
-        >
-          {ITEM_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
-        </select>
-        {closed ? null : (
-          <>
-            <button type="button" className="br-btn br-btn--sm" onClick={() => { void runCommand(store, notify, { type: 'item.transition', itemId: item.id, to: 'done' }) }}>{props.t('items.markDone')}</button>
-            <button type="button" className="br-btn br-btn--sm" onClick={() => { void runCommand(store, notify, { type: 'item.transition', itemId: item.id, to: 'canceled' }) }}>{props.t('items.cancel')}</button>
-          </>
-        )}
+        {item.doneMeans === null ? null : <span className="br-dim">{props.t('items.doneMeans', { text: item.doneMeans })}</span>}
       </div>
+      {item.links.length > 0 ? (
+        <div className="br-item__links">
+          {item.links.map((link, at) => <span key={`${link.type}-${String(at)}`} className={`br-lk br-lk--${link.type}`} title={link.ref}>{linkLabel(link, props.t)}</span>)}
+        </div>
+      ) : null}
+      <AskLine item={item} card={card} t={props.t} onAnswer={props.onAnswer} />
     </li>
+  )
+}
+
+/** Prototype ask row: 「🙋 在消息流作答」 while the question is open, 「✓ 已答：…」 once the card is answered. */
+function AskLine(props: {
+  readonly item: ItemDto
+  readonly card: QuestionCardDto | undefined
+  readonly t: BotRoomsTranslate
+  readonly onAnswer: (postId: string) => void
+}): ReactNode {
+  const { item, card } = props
+  if (card !== undefined && card.state === 'answered') {
+    return <div className="br-item__ask" data-bot-rooms-item-ask="answered">{props.t('items.answered', { text: (card.answer ?? []).join('；') })}</div>
+  }
+  if ((card !== undefined && (card.state === 'expired' || card.state === 'cancelled')) || item.ask?.state !== 'open' || item.questionPostId === undefined) return null
+  return (
+    <div className="br-item__ask br-item__ask--open" data-bot-rooms-item-ask="open">
+      <button type="button" className="br-link" data-bot-rooms-item-goto={item.questionPostId} onClick={() => { props.onAnswer(item.questionPostId as string) }}>{props.t('items.answerInStream')}</button>
+    </div>
   )
 }

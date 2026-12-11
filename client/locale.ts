@@ -13,18 +13,26 @@ export type BotRoomsLocaleKey =
   | 'shell.connecting' | 'shell.reconnecting' | 'shell.reconnect' | 'shell.failed'
   | 'shell.noItems' | 'shell.openItems' | 'shell.roomDefault' | 'shell.noRoomDefault' | 'shell.useRoomDefault' | 'shell.noWorkingDir'
   | 'shell.todo' | 'shell.postCount' | 'shell.storageUnavailable' | 'shell.designated' | 'tab.bot'
-  | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent' | 'toast.itemCreated'
-  | 'toast.itemMoved' | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
+  | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent'
+  | 'toast.handoffRetrySent' | 'toast.resendSent'
+  | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
   | 'toast.roomDefaultSaved' | 'toast.roomDefaultCleared' | 'toast.memberRemoved' | 'toast.memberAdded'
   | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.pickDesignated'
   | 'form.needName' | 'form.needMembers'
-  | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry'
+  | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
-  | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.workerTitle'
+  | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.workerTitle'
   | 'editor.paused' | 'editor.workingDirs' | 'editor.homeDir' | 'editor.saveProfile' | 'editor.soul' | 'editor.soulCount' | 'editor.saveSoul'
+  | 'editor.backend' | 'editor.backend.dsh-agent' | 'editor.backend.cli-acp' | 'editor.backendUnavailable' | 'editor.command' | 'editor.args' | 'editor.needCommand'
   | 'editor.memory' | 'editor.memoryHint' | 'editor.replaceMemory' | 'editor.skillImport' | 'editor.skillName' | 'editor.importSkill' | 'editor.openHint'
-  | 'items.title' | 'items.owner' | 'items.create' | 'items.markDone' | 'items.cancel'
+  | 'items.overviewHint' | 'items.doneMeans' | 'items.answerInStream' | 'items.answered' | 'items.postNotLoaded'
+  | 'items.status.planned' | 'items.status.working' | 'items.status.waiting' | 'items.status.needs_you' | 'items.status.done' | 'items.status.canceled'
+  | 'items.link.dispatch' | 'items.link.pr' | 'items.link.url' | 'items.link.file'
   | 'members.setDefault' | 'members.clearDefault' | 'members.defaultHint' | 'members.paused' | 'members.removeHint' | 'members.remove' | 'members.add' | 'members.full'
+  | 'error.MentionInvalid' | 'error.MentionAmbiguous' | 'error.GlobalTurnQueueFull' | 'error.RoomQueueFull' | 'error.NotMember' | 'error.RoomFull'
+  | 'error.NameTaken' | 'error.RoomNameTaken' | 'error.TooManyBots' | 'error.TooManyRooms' | 'error.ItemNotFound' | 'error.AskClosed'
+  | 'error.UnknownApproval' | 'error.AlreadyResolved' | 'error.AlreadyDecided' | 'error.TurnNotFound' | 'error.storageUnavailable'
+  | 'error.BackendUnavailable' | 'error.invalidRequest' | 'error.host'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
@@ -82,8 +90,8 @@ export const DICTIONARY = {
     'toast.retrySent': '已重试该回合',
     'toast.decisionSent': '已提交审批决定',
     'toast.answerSent': '已回答',
-    'toast.itemCreated': '已创建工单',
-    'toast.itemMoved': '工单状态已更新',
+    'toast.handoffRetrySent': '已重新投递交接',
+    'toast.resendSent': '已重发这条唤醒',
     'toast.botSaved': 'Bot 资料已保存',
     'toast.soulSaved': '人设已保存',
     'toast.memorySaved': '记忆已替换保存',
@@ -106,6 +114,8 @@ export const DICTIONARY = {
     'stream.you': '你',
     'stream.failed': '回合失败',
     'stream.retry': '重试',
+    'stream.retryHandoff': '重试交接',
+    'stream.resend': '重发',
     'card.pending': '等待审批',
     'card.allowed': '已允许',
     'card.rejected': '已拒绝',
@@ -119,8 +129,16 @@ export const DICTIONARY = {
     'card.recommended': '（推荐）',
     'card.noAnswer': '未回答',
     'card.answer': '提交回答',
+    'card.answerAll': '每道题都选至少一项后才能提交',
     'card.workerTitle': 'Worker 进度',
     'editor.paused': '暂停（不进受众、不交接）',
+    'editor.backend': '后端（只绑 agent，不选模型）',
+    'editor.backend.dsh-agent': '内置 agent（dsh-agent）',
+    'editor.backend.cli-acp': '外部 CLI agent（ACP）',
+    'editor.backendUnavailable': '这个 Bot 的后端不可用：cli-acp 已关闭，或本机没有子进程服务',
+    'editor.command': '启动命令（绝对路径或 PATH 里的命令）',
+    'editor.args': '启动参数（每行一个）',
+    'editor.needCommand': '外部 agent 需要一个启动命令',
     'editor.workingDirs': '工作目录（每行一个绝对路径）',
     'editor.homeDir': '家目录：{path}',
     'editor.saveProfile': '保存资料',
@@ -134,11 +152,21 @@ export const DICTIONARY = {
     'editor.skillName': '技能名',
     'editor.importSkill': '导入技能',
     'editor.openHint': '点击编辑 Bot',
-    'items.title': '新工单标题',
-    'items.owner': 'owner Bot',
-    'items.create': '新建工单',
-    'items.markDone': '标完成',
-    'items.cancel': '取消工单',
+    'items.overviewHint': '概览：新建 / 改状态由 bot 在消息流里完成。',
+    'items.doneMeans': '完成标准：{text}',
+    'items.answerInStream': '🙋 在消息流作答',
+    'items.answered': '✓ 已答：{text}',
+    'items.postNotLoaded': '这条帖子不在已加载的消息里：打开「机器人房间」面板，或点「加载更早的消息」',
+    'items.status.planned': '待开始',
+    'items.status.working': '进行中',
+    'items.status.waiting': '等待中',
+    'items.status.needs_you': '等你',
+    'items.status.done': '已完成',
+    'items.status.canceled': '已取消',
+    'items.link.dispatch': '派工',
+    'items.link.pr': 'PR',
+    'items.link.url': '链接',
+    'items.link.file': '文件',
     'members.setDefault': '设为默认',
     'members.clearDefault': '清空默认',
     'members.defaultHint': '只作派 worker / 建会话的默认值，不会写入任何成员的工作目录。',
@@ -147,6 +175,26 @@ export const DICTIONARY = {
     'members.remove': '移出',
     'members.add': '添加成员…',
     'members.full': '房间已满（10 人）',
+    'error.MentionInvalid': '开头的 @ 没有匹配成员，请修正',
+    'error.MentionAmbiguous': '这个 @ 对应多个同名成员，请改用完整名字',
+    'error.GlobalTurnQueueFull': '待处理的回合已满，稍后再试',
+    'error.RoomQueueFull': '这个房间的命令已排满，稍后再试',
+    'error.NotMember': '这个成员不在房间里',
+    'error.RoomFull': '房间已满（10 人）',
+    'error.NameTaken': '这个名字已被占用',
+    'error.RoomNameTaken': '这个房间名已被占用',
+    'error.TooManyBots': 'Bot 数量已达上限',
+    'error.TooManyRooms': '房间数量已达上限',
+    'error.ItemNotFound': '工单不存在',
+    'error.AskClosed': '这个问题已经关闭，不能再答',
+    'error.UnknownApproval': '这次审批已经结束或不存在',
+    'error.AlreadyResolved': '这次审批已经处理过了',
+    'error.AlreadyDecided': '这次审批已经决定过了',
+    'error.TurnNotFound': '回合不存在或已结束',
+    'error.storageUnavailable': '存储不可用：请重启 dsh',
+    'error.BackendUnavailable': '这个 Bot 的后端不可用',
+    'error.invalidRequest': '请求被拒绝：{detail}',
+    'error.host': '操作被拒绝（{code}）：{detail}',
   },
   en: {
     'panel': 'Bot Rooms',
@@ -189,8 +237,8 @@ export const DICTIONARY = {
     'toast.retrySent': 'Turn retry requested',
     'toast.decisionSent': 'Decision submitted',
     'toast.answerSent': 'Answer submitted',
-    'toast.itemCreated': 'Item created',
-    'toast.itemMoved': 'Item status updated',
+    'toast.handoffRetrySent': 'Hand-off evaluation re-posted',
+    'toast.resendSent': 'Wake re-sent',
     'toast.botSaved': 'Bot profile saved',
     'toast.soulSaved': 'Persona saved',
     'toast.memorySaved': 'Memory replaced',
@@ -213,6 +261,8 @@ export const DICTIONARY = {
     'stream.you': 'You',
     'stream.failed': 'Turn failed',
     'stream.retry': 'Retry',
+    'stream.retryHandoff': 'Retry hand-off',
+    'stream.resend': 'Re-send',
     'card.pending': 'Pending',
     'card.allowed': 'Allowed',
     'card.rejected': 'Rejected',
@@ -226,8 +276,16 @@ export const DICTIONARY = {
     'card.recommended': ' (recommended)',
     'card.noAnswer': 'No answer',
     'card.answer': 'Submit answer',
+    'card.answerAll': 'Pick at least one option for every question before submitting',
     'card.workerTitle': 'Worker progress',
     'editor.paused': 'Paused (never in an audience, never handed off to)',
+    'editor.backend': 'Backend (an agent binding, never a model)',
+    'editor.backend.dsh-agent': 'Built-in agent (dsh-agent)',
+    'editor.backend.cli-acp': 'External CLI agent (ACP)',
+    'editor.backendUnavailable': 'This bot\'s backend is unavailable: cli-acp is disabled, or there is no subprocess service',
+    'editor.command': 'Start command (absolute path or a command on PATH)',
+    'editor.args': 'Start arguments (one per line)',
+    'editor.needCommand': 'An external agent needs a start command',
     'editor.workingDirs': 'Working directories (one absolute path per line)',
     'editor.homeDir': 'Home: {path}',
     'editor.saveProfile': 'Save profile',
@@ -241,11 +299,21 @@ export const DICTIONARY = {
     'editor.skillName': 'Skill name',
     'editor.importSkill': 'Import skill',
     'editor.openHint': 'Click to edit the bot',
-    'items.title': 'New item title',
-    'items.owner': 'owner bot',
-    'items.create': 'New item',
-    'items.markDone': 'Mark done',
-    'items.cancel': 'Cancel item',
+    'items.overviewHint': 'Overview: items are created and moved by bots in the message stream.',
+    'items.doneMeans': 'Done means: {text}',
+    'items.answerInStream': '🙋 Answer in the stream',
+    'items.answered': '✓ Answered: {text}',
+    'items.postNotLoaded': 'This post is not among the loaded messages: open the Bot Rooms panel or load older messages',
+    'items.status.planned': 'Planned',
+    'items.status.working': 'Working',
+    'items.status.waiting': 'Waiting',
+    'items.status.needs_you': 'Needs you',
+    'items.status.done': 'Done',
+    'items.status.canceled': 'Canceled',
+    'items.link.dispatch': 'dispatch',
+    'items.link.pr': 'PR',
+    'items.link.url': 'link',
+    'items.link.file': 'file',
     'members.setDefault': 'Set default',
     'members.clearDefault': 'Clear default',
     'members.defaultHint': 'Only the default for dispatching workers / opening sessions; never written into a member\'s working directories.',
@@ -254,5 +322,25 @@ export const DICTIONARY = {
     'members.remove': 'Remove',
     'members.add': 'Add member…',
     'members.full': 'Room is full (10)',
+    'error.MentionInvalid': 'The leading @ matches no member; fix it',
+    'error.MentionAmbiguous': 'That @ matches several members with the same name; use the full name',
+    'error.GlobalTurnQueueFull': 'Too many turns are pending; try again shortly',
+    'error.RoomQueueFull': 'This room\'s command queue is full; try again shortly',
+    'error.NotMember': 'This member is not in the room',
+    'error.RoomFull': 'Room is full (10)',
+    'error.NameTaken': 'That name is already taken',
+    'error.RoomNameTaken': 'That room name is already taken',
+    'error.TooManyBots': 'The bot limit is reached',
+    'error.TooManyRooms': 'The room limit is reached',
+    'error.ItemNotFound': 'That work item does not exist',
+    'error.AskClosed': 'This question is closed; it can no longer be answered',
+    'error.UnknownApproval': 'This approval has ended or no longer exists',
+    'error.AlreadyResolved': 'This approval was already resolved',
+    'error.AlreadyDecided': 'This approval was already decided',
+    'error.TurnNotFound': 'That turn does not exist or has ended',
+    'error.storageUnavailable': 'Storage unavailable: restart dsh',
+    'error.BackendUnavailable': 'This bot\'s backend is unavailable',
+    'error.invalidRequest': 'Refused: {detail}',
+    'error.host': 'Refused ({code}): {detail}',
   },
 } as const satisfies Record<'zh' | 'en', Record<BotRoomsLocaleKey, string>>

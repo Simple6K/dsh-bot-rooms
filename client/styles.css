@@ -119,18 +119,22 @@
 .br-badge--waiting { color: var(--br-blue); border-color: rgba(77, 147, 248, 0.5); }
 .br-roomdefault { display: flex; flex-direction: column; gap: 4px; border: 1px dashed var(--br-line2); border-radius: var(--br-rs); padding: 8px 10px; font-size: 12px; }
 .br-roomdefault__label { color: var(--br-text4); font-size: 11px; }
-.br-member { display: grid; grid-template-columns: 20px 1fr auto; gap: 4px 8px; align-items: center; border: 1px solid var(--br-line); background: var(--br-layer1); border-radius: var(--br-r); padding: 8px 10px; font-size: 12px; }
-/* The remove button sits at the name row's right end; without an explicit column the 20px avatar column squeezed it onto one glyph per line (real-machine smoke). */
-.br-member > .br-btn { grid-column: 3; justify-self: end; white-space: nowrap; }
-.br-member__name { font-weight: 500; }
+/* Tracks are packed left: the tab also renders in the wider better-sidebar column (≈ 680 px), where a `1fr` name track pushed the remove button to the far edge. */
+.br-member { display: grid; grid-template-columns: 20px minmax(0, max-content) auto; justify-content: start; gap: 4px 8px; align-items: center; border: 1px solid var(--br-line); background: var(--br-layer1); border-radius: var(--br-r); padding: 8px 10px; font-size: 12px; }
+/* The remove button sits on the name row (`grid-row: 1`: auto-placement would put it after the spanning dirs row); without an explicit column the 20px avatar column squeezed it onto one glyph per line (real-machine smoke). */
+.br-member > .br-btn { grid-column: 3; grid-row: 1; justify-self: end; white-space: nowrap; }
+.br-member__name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .br-member__dirs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .br-path { font-size: 11px; color: var(--br-text3); background: var(--br-layer2); border: 0; border-radius: 4px; padding: 1px 6px; font-family: var(--br-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .br-path:hover { color: var(--br-text); background: var(--br-layer3); }
 
 /* ---- S3 panel: forms, stream, cards, editor, toasts ---- */
 .br-root { position: relative; }
+/* A tab body is its own toast host: in the better-sidebar tab it renders outside .br-root (own ToastProvider), so the
+   stack anchors to the tab and the toast carries fallbacks for the tokens .br-root does not define there. */
+.br-tab { position: relative; }
 .br-toasts { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 10; pointer-events: none; }
-.br-toast { font-size: 12px; padding: 6px 12px; border-radius: var(--br-rs); background: var(--br-layer2); border: 1px solid var(--br-line2); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); max-width: 480px; }
+.br-toast { font-size: 12px; padding: 6px 12px; border-radius: var(--br-rs); background: var(--br-layer2, #2c2c2e); color: #f9fafb; border: 1px solid var(--br-line2, rgba(255, 255, 255, 0.12)); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); max-width: 480px; }
 .br-toast--error { border-color: rgba(242, 90, 90, 0.6); color: #ffb3b3; }
 .br-toast--success { border-color: rgba(78, 209, 126, 0.5); }
 .br-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; margin: 6px 0; border: 1px solid var(--br-line); border-radius: var(--br-r); background: var(--br-layer1); }
@@ -176,7 +180,19 @@
 .br-card__task { font-size: 12px; }
 .br-steps { margin: 0; padding-left: 18px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; }
 .br-item__line { display: flex; gap: 6px; align-items: center; }
-.br-item__meta { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+/* Overview card (prototype .item: top line / 完成标准 / links / ask), stacked — no inputs live here. */
+.br-item { flex-direction: column; align-items: stretch; gap: 4px; }
+.br-item__meta { display: flex; gap: 4px 10px; align-items: center; flex-wrap: wrap; }
+.br-items__hint { margin: 0; font-size: 11px; }
+.br-item__links { display: flex; flex-wrap: wrap; gap: 4px; }
+.br-lk { font-size: 11px; color: var(--br-text3); background: var(--br-layer2); border: 0; border-radius: 4px; padding: 1px 6px; font-family: var(--br-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.br-item__ask { font-size: 12px; color: var(--br-text3); }
+.br-item__ask--open { color: var(--br-violet); }
+.br-link { background: transparent; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; }
+/* System notice with a command: the button sits after the prose (F31 / F26). */
+.br-sys .br-btn { margin-left: 8px; }
+/* The post a 「在消息流作答」 link scrolled to (prototype goAsk: violet edge for a moment). */
+.br-flash { outline: 1px solid var(--br-violet); outline-offset: 2px; border-radius: var(--br-r); }
 .br-editor { display: flex; flex-direction: column; min-height: 0; }
 /* In the narrow right column the pause label shrank to one glyph per line (real-machine smoke): the head wraps instead. */
 .br-editor .br-tab__head { flex-wrap: wrap; }
@@ -185,3 +201,7 @@
 .br-editor .br-tab__body { display: flex; flex-direction: column; gap: 6px; }
 .br-editor__soul, .br-editor__memory { font-size: 12px; }
 .br-tabs__tab[aria-selected="true"] { border-bottom-color: var(--br-accent); }
+
+/* Backend binding of a bot (create form + editor): label, kind, then command / args for cli-acp. */
+.br-agent { display: flex; flex-direction: column; gap: 4px; }
+.br-agent textarea { resize: vertical; }

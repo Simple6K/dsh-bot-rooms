@@ -2,7 +2,7 @@
 
 Bot rooms for [DSH](https://github.com/deepseek-ai/deepseek-harness): group-chat rooms of persistent bots with catch-up context, `@` handoff, peer mail, worker dispatch and bot work items. A dsh **bundle plugin** with one Host half (`lib/index.js`) and one browser half (`lib/client.js`).
 
-> Status: **verified build (2026-12-11, F)**. Both halves run on a real dsh 0.2.3-alpha.4: host (storage → Facade → routes → CLI token routes → recovery) and browser (three-column panel, the two right-column tabs through `dsh-better-sidebar` 0.34.0-alpha.4, composer / completion / mode switch / retry clicked in a real browser — `verification/`). Not verified: a real model reply (the isolated profile has no credentials, so the dsh-agent path is proven only up to the F1 failure path), a real third-party ACP agent, cards. `pnpm build && pnpm typecheck && pnpm test` → 318 / 318. See `REPORT.md` for the slice table.
+> Status: **verified build (2026-12-11, V final acceptance)**. Both halves run on a real dsh 0.2.3-alpha.4: host (storage → Facade → routes → CLI token routes → recovery) and browser (three-column panel, the two right-column tabs through `dsh-better-sidebar` 0.34.0-alpha.4, composer / completion / manual designated-member pick / mode switch / retry / the read-only items overview / the backend selector clicked in a real browser — `verification/smoke-*.png` and `verification/final-*.png`). The final review (`docs/ref/review-final-*.json`, 40 items: 1 blocker, 19 major, 20 minor) is handled item by item — see `DECISIONS.md`「终审处理」. Not verified: a real model reply (the isolated profile has no credentials, so both backends are proven only up to their failure paths — dsh-agent F1, cli-acp the agent's `-32603`), a real third-party ACP agent (Claude Code / Codex are not installed; `dsh --profile acp` was spawned from inside the plugin instead), cards. `pnpm build && pnpm typecheck && pnpm test` → 365 / 365. See `REPORT.md` for the slice table.
 
 ## Layout
 
@@ -53,4 +53,5 @@ DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open              # prints th
 - `VERIFICATION.md` — what was verified, how, and the open real-machine checks.
 - `CONTRACT-CHANGE-REQUESTS.md` — requests to change a frozen contract (append-only).
 - `REPORT.md` — completion table per slice, key decisions, install / use, known issues, unverified items.
-- `docs/verification/` — real-machine evidence (token-masked HTTP / SSE sessions, dsh startup and debug logs); `verification/` — browser screenshots of the F re-verification.
+- `docs/verification/` — real-machine evidence (token-masked HTTP / SSE sessions, dsh startup and debug logs); `verification/` — browser screenshots of the F re-verification (`smoke-*.png`) and of the final-acceptance re-verification (`final-*.png`).
+- `docs/ref/review-final-*.json` — the final review's findings, with the handling of each in `DECISIONS.md`.

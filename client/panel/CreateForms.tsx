@@ -1,37 +1,52 @@
 /**
- * Left-rail creation forms: a bot (name only — no model, no template, decisions 4 / 5) and a room
- * (name, member check boxes, reply mode; 「指定成员」 is chosen by hand, decision 7). Both post one
- * command through the store and surface refusals as toasts.
+ * Left-rail creation forms: a bot (name + backend binding — never a model or a template, decisions
+ * 4 / 5) and a room (name, member check boxes, reply mode; 「指定成员」 is chosen by hand, decision
+ * 7). Both post one command through the store and surface refusals as toasts.
  */
 import { useState, type FormEvent, type ReactNode } from 'react'
 import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
+import { AgentFields } from './AgentFields.tsx'
+import { agentRefOf, BUILTIN_AGENT, type AgentDraft } from './agentDraft.ts'
+import { refusalText } from './refusal.ts'
 import { useToast } from './toast.tsx'
 
-export async function runCommand(store: ReturnType<typeof useClientStore>, notify: ReturnType<typeof useToast>['notify'], command: Parameters<typeof store.send>[0], done?: string): Promise<void> {
+/**
+ * One command through the store (F22: a failed command is dropped, never retried). A refusal toast
+ * names the reason in the UI language (`refusalText`); the host's own text goes to the console.
+ * Resolves to whether the host accepted the command.
+ */
+export async function runCommand(store: ReturnType<typeof useClientStore>, notify: ReturnType<typeof useToast>['notify'], command: Parameters<typeof store.send>[0], t: BotRoomsTranslate, done?: string): Promise<boolean> {
   try {
     await store.send(command)
     if (done !== undefined) notify(done, 'success')
+    return true
   } catch (error) {
-    // F22: a failed command is dropped; the toast names the host's reason.
     const text = error instanceof Error ? error.message : String(error)
-    notify(text, 'error')
+    notify(refusalText(error, t), 'error')
     console.warn(`bot-rooms.ui.reject: ${text}`)
+    return false
   }
 }
 
 export function NewBotForm(props: { readonly t: BotRoomsTranslate; readonly onDone?: () => void }): ReactNode {
   const [name, setName] = useState('')
+  const [agent, setAgent] = useState<AgentDraft>(BUILTIN_AGENT)
   const [open, setOpen] = useState(false)
   const store = useClientStore()
   const { notify } = useToast()
+  const agentRef = agentRefOf(agent)
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (name.trim() === '') return
-    await runCommand(store, notify, { type: 'bot.create', name: name.trim(), workingDirs: [], agent: { kind: 'dsh-agent' } }, props.t('toast.botCreated', { name: name.trim() }))
+    const trimmed = name.trim()
+    if (trimmed === '' || agentRef === undefined) return
+    // The form stays open with its input on a refusal (F22: the command is dropped, the person decides).
+    const accepted = await runCommand(store, notify, { type: 'bot.create', name: trimmed, workingDirs: [], agent: agentRef }, props.t, props.t('toast.botCreated', { name: trimmed }))
+    if (!accepted) return
     setName('')
+    setAgent(BUILTIN_AGENT)
     setOpen(false)
     props.onDone?.()
   }
@@ -41,8 +56,9 @@ export function NewBotForm(props: { readonly t: BotRoomsTranslate; readonly onDo
   return (
     <form className="br-form" onSubmit={(event) => { void submit(event) }} data-bot-rooms-form="bot">
       <input className="br-input" value={name} autoFocus maxLength={64} placeholder={props.t('form.botName')} onChange={(event) => { setName(event.target.value) }} />
+      <AgentFields draft={agent} onChange={setAgent} t={props.t} />
       <div className="br-form__row">
-        <button type="submit" className="br-btn br-btn--primary br-btn--sm" disabled={name.trim() === ''}>{props.t('form.create')}</button>
+        <button type="submit" className="br-btn br-btn--primary br-btn--sm" disabled={name.trim() === '' || agentRef === undefined}>{props.t('form.create')}</button>
         <button type="button" className="br-btn br-btn--sm" onClick={() => { setOpen(false) }}>{props.t('form.cancel')}</button>
       </div>
     </form>
@@ -85,8 +101,8 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
       setDesignated(undefined)
       setOpen(false)
     } catch (error) {
-      const text = error instanceof Error ? error.message : String(error)
-      notify(text, 'error')
+      notify(refusalText(error, props.t), 'error')
+      console.warn(`bot-rooms.ui.reject: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   const refusal = name.trim() === ''

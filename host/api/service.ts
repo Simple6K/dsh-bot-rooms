@@ -35,6 +35,8 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
   const app = deps.app
   const facade = app?.facade
   const log = deps.log ?? (() => undefined)
+  /** F22 in-flight half: commandId → the running execution (removed when it settles either way). */
+  const inFlight = new Map<string, Promise<CommandResult>>()
   const botExtra = (bot: Bot): { readonly backendUnavailable?: boolean } =>
     deps.backendAvailable?.(bot) === false ? { backendUnavailable: true } : {}
 
@@ -99,6 +101,10 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
         await rooms.enqueue({ type: 'item-answer', roomId: record.roomId, itemId: command.itemId, answers: command.answers }, 'user')
         return { type: 'void' }
       }
+      case 'item.resend':
+        // F26 「重发」: the items module refuses anything but a failed mail (bounded: one click, one more round).
+        await app.items.resend(command.itemId, command.eventId)
+        return { type: 'void' }
       case 'item.transition':
         await items.transition(command.itemId, command.to, { kind: 'human' }, command.note, command.force)
         return { type: 'void' }
@@ -120,10 +126,22 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
       // F22: a repeated commandId returns the first (successful) result; a thrown command is never recorded.
       const hit = app.storage.commands.lookup(command.commandId)
       if (hit.hit) return hit.result as CommandResult
-      const result = await run(command)
-      await app.storage.commands.record(command.commandId, result)
-      log('command.done', { type: command.type })
-      return result
+      // ...including one that arrives while the first is still running (its post is queued in the room): the
+      // same Promise, so the command runs once. The table is only the durable half of the dedup.
+      const running = inFlight.get(command.commandId)
+      if (running !== undefined) return running
+      const execution = (async () => {
+        const result = await run(command)
+        await app.storage.commands.record(command.commandId, result)
+        log('command.done', { type: command.type })
+        return result
+      })()
+      inFlight.set(command.commandId, execution)
+      try {
+        return await execution
+      } finally {
+        inFlight.delete(command.commandId)
+      }
     },
 
     state(roomId) {
@@ -145,6 +163,8 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
         turns: room === undefined
           ? []
           : app.turns.list(room.id).map((turn) => boardEntryOf(app.turns.recordOf(turn.operationId) as never, Date.now())),
+        // The selected room's dispatches feed BotLight `workerRunning` (design 4.3; a `dispatch` change refetches one).
+        ...(room === undefined ? {} : { dispatches: app.storage.dispatches.list().filter((record) => record.roomId === room.id).map(dispatchToDto) }),
       }
     },
 

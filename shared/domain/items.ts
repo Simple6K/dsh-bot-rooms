@@ -114,6 +114,35 @@ export function quickReplyText(questions: readonly ItemQuestion[], questionIndex
   return questions.length > 1 ? `${question.prompt.split('\n').find((line) => line.trim().length > 0) ?? question.prompt} → ${label}` : label
 }
 
+export type AnswerEntriesResult =
+  | { readonly ok: true; readonly entries: readonly string[] }
+  | { readonly ok: false; readonly code: 'MissingChoice' | 'UnknownOption'; readonly questionIndex: number }
+
+/**
+ * What the question card submits as `item.answer.answers`: exactly one entry per question, in
+ * question order (the protocol's bound is the question bound). Choices are kept in option order; a
+ * single-choice question yields its label, a multi-choice question its labels joined by 「、」, and
+ * with several questions `quickReplyText` names the question (C: one flat list used to blur which
+ * answer belonged to which question). Every question needs a choice — an unanswered one is a
+ * `MissingChoice` the card shows before anything is sent, never an empty entry on the wire.
+ */
+export function answerEntries(
+  questions: readonly Pick<ItemQuestion, 'prompt' | 'options'>[],
+  choices: readonly (readonly string[] | undefined)[],
+): AnswerEntriesResult {
+  for (let index = 0; index < questions.length; index += 1) {
+    const picked = choices[index]
+    if (picked === undefined || picked.length === 0) return { ok: false, code: 'MissingChoice', questionIndex: index }
+    if (picked.some((label) => !questions[index]!.options.includes(label))) return { ok: false, code: 'UnknownOption', questionIndex: index }
+  }
+  const entries = questions.map((question, index) => {
+    const picked = choices[index] ?? []
+    const labels = question.options.filter((option) => picked.includes(option)).join('、')
+    return questions.length > 1 ? `${question.prompt.split('\n').find((line) => line.trim().length > 0) ?? question.prompt} → ${labels}` : labels
+  })
+  return { ok: true, entries }
+}
+
 /** The mail mark of an event that should wake the item's owner (design 4.1 工单唤醒链). */
 export function owedMail(now: number): ItemMail {
   return { state: 'owed', attempts: 0, nextAt: now }

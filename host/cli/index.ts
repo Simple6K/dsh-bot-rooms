@@ -4,8 +4,11 @@
  * `POST /dsh-bot-rooms/cli/<verb>` routes guarded by a constant-time token compare and a
  * loopback check, and the verb dispatcher that calls the same Facade the browser does.
  *
- * The token is generated at startup (`randomBytes(32)`), written to `$DSH_HOME/dsh-bot-rooms/cli.json`
- * with mode 0600, injected into children through the explicit subprocess env, and never logged.
+ * The global token is generated at startup (`randomBytes(32)`), written to `$DSH_HOME/dsh-bot-rooms/cli.json`
+ * with mode 0600 for the local user at a terminal, and never logged. An ACP subprocess never sees
+ * it: each spawn gets its own token (`createCliIdentityRegistry`, in memory only, bound to the bot
+ * session or worker dispatch it was spawned for) through the explicit subprocess env, and the route
+ * resolves that token to the identity the body must agree with.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
@@ -58,9 +61,55 @@ export function isLoopback(address: string | undefined): boolean {
   return address === '::1' || address.startsWith('127.') || address.startsWith('::ffff:127.')
 }
 
+/* -------------------------------------------------------------------- caller identity */
+
+/**
+ * Who a CLI caller is. A subprocess token is bound to one bot session or one worker dispatch at
+ * spawn time; the route resolves the token to this and the body may only agree with it (design 3.4
+ * `ToolContext.botId` 不可伪造). The global token in `cli.json` resolves to `undefined`: its holder
+ * is the local user at a terminal (ADR-13), whose body identity is taken as given.
+ */
+export interface CliIdentity {
+  readonly botId: string
+  /** Set for a worker process; a bot session has none and may not use the worker verbs. */
+  readonly dispatchId: string | undefined
+}
+
+export interface CliIdentityRegistry {
+  /** Mints a fresh token for one subprocess and remembers who it belongs to. */
+  issue(identity: CliIdentity): string
+  /** The identity behind a token; undefined for an unknown or revoked one. */
+  resolve(token: string): CliIdentity | undefined
+  revoke(token: string): void
+  readonly size: number
+}
+
+/** At most this many live subprocess tokens (30 bots + 8 workers + headroom); the oldest is evicted past it. */
+export const CLI_IDENTITIES_MAX = 128
+
+/** In-memory only: a token never reaches disk, a log line, or another subprocess. */
+export function createCliIdentityRegistry(max = CLI_IDENTITIES_MAX): CliIdentityRegistry {
+  const tokens = new Map<string, CliIdentity>()
+  return {
+    issue(identity) {
+      const token = generateToken()
+      while (tokens.size >= max) {
+        const oldest = tokens.keys().next().value
+        if (oldest === undefined) break
+        tokens.delete(oldest)
+      }
+      tokens.set(token, identity)
+      return token
+    },
+    resolve: (token) => tokens.get(token),
+    revoke: (token) => { tokens.delete(token) },
+    get size() { return tokens.size },
+  }
+}
+
 /* -------------------------------------------------------------------- verb dispatcher */
 
-export type CliDispatcher = (verb: CliVerb, body: unknown) => Promise<unknown>
+export type CliDispatcher = (verb: CliVerb, body: unknown, identity?: CliIdentity | undefined) => Promise<unknown>
 
 export interface CliDispatcherDeps {
   /** undefined when the storage domain did not open → every verb answers `storageUnavailable` (F16). */
@@ -68,46 +117,66 @@ export interface CliDispatcherDeps {
   readonly now?: (() => number) | undefined
 }
 
-/** One Facade call per verb; `botId` in the body is the caller (the token holder is the local user, ADR-13). */
+/**
+ * One Facade call per verb. With a bound `identity` (a subprocess token) the body's `botId` /
+ * `dispatchId` may only repeat it: any other value is `unauthorized` before a Facade call, so one
+ * bot's process can neither rewrite another bot's memory nor answer its hand-offs, and nobody
+ * reports for a dispatch they were not spawned for. Without one (the local user, ADR-13) the body
+ * is the caller.
+ */
 export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
   const now = deps.now ?? (() => Date.now())
-  return async (verb, body) => {
+  return async (verb, body, identity) => {
     // The body is validated before the storage check so a malformed call is a 400 even when storage is down (F16).
     const request = parseCliRequest(verb, body)
     const app = deps.app
     if (app === undefined) throw new BotRoomsError('storageUnavailable', 'the storage domain did not open')
     const { facade } = app
+    const asBot = (bodyBotId: string): string => {
+      if (identity !== undefined && identity.botId !== bodyBotId) {
+        throw new BotRoomsError('unauthorized', `this token is bound to bot ${identity.botId}, not ${bodyBotId}`)
+      }
+      return bodyBotId
+    }
+    const asWorker = (bodyDispatchId: string): string => {
+      if (identity !== undefined && identity.dispatchId !== bodyDispatchId) {
+        throw new BotRoomsError('unauthorized', `this token is bound to dispatch ${identity.dispatchId ?? 'none'}, not ${bodyDispatchId}`)
+      }
+      return bodyDispatchId
+    }
     switch (request.type) {
       case 'progress':
-        await facade.dispatch.progress(request.dispatchId, { at: now(), text: request.text, ...(request.state === undefined ? {} : { state: request.state }) })
+        await facade.dispatch.progress(asWorker(request.dispatchId), { at: now(), text: request.text, ...(request.state === undefined ? {} : { state: request.state }) })
         return { dispatchId: request.dispatchId }
       case 'worker-done':
-        await facade.dispatch.report(request.dispatchId, { dispatchId: request.dispatchId, subject: request.subject, body: request.body, ...(request.outcome === undefined ? {} : { outcome: request.outcome }) })
+        await facade.dispatch.report(asWorker(request.dispatchId), { dispatchId: request.dispatchId, subject: request.subject, body: request.body, ...(request.outcome === undefined ? {} : { outcome: request.outcome }) })
         return { dispatchId: request.dispatchId }
       case 'item-update': {
-        const actor = { kind: 'bot' as const, botId: request.botId }
+        const actor = { kind: 'bot' as const, botId: asBot(request.botId) }
         if (request.to !== undefined) {
           await facade.items.transition(request.itemId, request.to, actor, request.note)
         } else if (request.note !== undefined) {
-          await facade.items.append(request.itemId, { kind: 'commented', data: { text: request.note }, mail: true }, actor)
+          // A status note without a status is a comment; like the tool's, it wakes nobody (the owner is usually the caller).
+          await facade.items.append(request.itemId, { kind: 'commented', data: { text: request.note }, mail: false }, actor)
         }
-        if (request.comment !== undefined) await facade.items.append(request.itemId, { kind: 'commented', data: { text: request.comment }, mail: true }, actor)
+        if (request.comment !== undefined) await facade.items.append(request.itemId, { kind: 'commented', data: { text: request.comment }, mail: false }, actor)
+        // Title / description change the record itself through `items.edit` (its `edited` event, its guards) — an appended `edited` event alone changes nothing.
         const edited = { ...(request.title === undefined ? {} : { title: request.title }), ...(request.description === undefined ? {} : { description: request.description }) }
-        if (Object.keys(edited).length > 0) await facade.items.append(request.itemId, { kind: 'edited', data: edited, mail: true }, actor)
+        if (Object.keys(edited).length > 0) await facade.items.edit(request.itemId, edited, actor)
         const record = app.items.recordOf(request.itemId)
         return record === undefined ? { itemId: request.itemId } : itemToDto(record)
       }
       case 'memory-write': {
         // The queue is `(botId, opKey)` idempotent (I13); a call without a key is a fresh write by definition.
-        await facade.bots.appendMemory(request.botId, request.delta, request.opKey ?? `cli:${now().toString(36)}:${randomBytes(6).toString('hex')}`)
+        await facade.bots.appendMemory(asBot(request.botId), request.delta, request.opKey ?? `cli:${now().toString(36)}:${randomBytes(6).toString('hex')}`)
         return { botId: request.botId }
       }
       case 'item-ask': {
-        const postId = await facade.items.ask(request.itemId, request.questions.map((question) => ({ prompt: question.prompt, options: question.options, multi: question.multi, recommended: question.recommended })), { kind: 'bot', botId: request.botId })
+        const postId = await facade.items.ask(request.itemId, request.questions.map((question) => ({ prompt: question.prompt, options: question.options, multi: question.multi, recommended: question.recommended })), { kind: 'bot', botId: asBot(request.botId) })
         return { itemId: request.itemId, postId }
       }
       case 'handoff-reply':
-        await facade.handoff.reply(request.botId, request.handoffId, request.accept, request.reason)
+        await facade.handoff.reply(asBot(request.botId), request.handoffId, request.accept, request.reason)
         return { handoffId: request.handoffId }
     }
   }
@@ -120,7 +189,10 @@ export interface CliRequest extends ApiRequest {
 }
 
 export interface CliRouteDeps {
+  /** The global token (`cli.json`): its holder is the local user (ADR-13) and has no bound identity. */
   readonly token: string
+  /** Subprocess tokens → identity; absent when no ACP backend runs (every call is the local user). */
+  readonly resolveIdentity?: ((token: string) => CliIdentity | undefined) | undefined
   readonly dispatch: CliDispatcher
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
 }
@@ -133,7 +205,10 @@ function send(res: ApiResponse, status: number, body: unknown): void {
 /**
  * `auth:'anonymous'` (the webserver's Host fence still applies) + `x-bot-rooms-token` + loopback
  * peer. A missing / wrong token is 401 `{code:'badToken'}` and one `cli.auth.fail` log line
- * without the presented value; a non-loopback peer is 403 before the token is even looked at.
+ * without the presented value; a non-loopback peer is 403 before the token is even looked at. The
+ * global token calls as the local user; any other token must resolve to the subprocess it was
+ * minted for, and that identity — never the body — decides whose bot / dispatch is written (403 on
+ * a mismatch, before any Facade call).
  */
 export function registerCliRoutes(webServer: Pick<WebServer, 'register'>, deps: CliRouteDeps): () => void {
   const log = deps.log ?? (() => undefined)
@@ -148,17 +223,24 @@ export function registerCliRoutes(webServer: Pick<WebServer, 'register'>, deps: 
         send(res, 403, { ok: false, code: 'unauthorized', message: 'local only' })
         return
       }
-      if (!tokenMatches(deps.token, req.headers[CLI_TOKEN_HEADER])) {
-        log(`${CLI_LOG_PREFIX}auth.fail`, { verb, reason: 'bad token' })
-        send(res, 401, { ok: false, code: 'badToken' })
-        return
+      const presented = req.headers[CLI_TOKEN_HEADER]
+      let identity: CliIdentity | undefined
+      if (!tokenMatches(deps.token, presented)) {
+        const bound = typeof presented === 'string' && presented.length > 0 ? deps.resolveIdentity?.(presented) : undefined
+        if (bound === undefined) {
+          log(`${CLI_LOG_PREFIX}auth.fail`, { verb, reason: 'bad token' })
+          send(res, 401, { ok: false, code: 'badToken' })
+          return
+        }
+        identity = bound
       }
-      const result = await deps.dispatch(verb, await readBody(req))
+      const result = await deps.dispatch(verb, await readBody(req), identity)
       send(res, 200, { ok: true, result })
     } catch (error) {
       if (error instanceof BotRoomsError) {
-        const status = httpStatusOf(error.code)
-        if (status >= 500) log(`${CLI_LOG_PREFIX}failed`, { verb, code: error.code, message: error.message })
+        // A bound token used for another bot / dispatch is forbidden, not unauthenticated (the token itself is valid).
+        const status = error.code === 'unauthorized' ? 403 : httpStatusOf(error.code)
+        if (status >= 500 || status === 403) log(`${CLI_LOG_PREFIX}failed`, { verb, code: error.code, message: error.message })
         send(res, status, { ok: false, code: error.code, message: error.message })
         return
       }

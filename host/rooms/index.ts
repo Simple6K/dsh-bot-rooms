@@ -9,10 +9,10 @@ import { BotRoomsError, type ErrorCode } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ReplyMode } from '../../shared/protocol/enums.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { askText, audience, operationIdFor, type MemberInfo, type Post, type Room, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
-import type { BotsFacade, HandoffFacade, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
+import { askText, audience, operationIdFor, type MemberInfo, type Post, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
+import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
-import type { ItemsModule } from '../items/index.ts'
+import { answerNote, type ItemsModule } from '../items/index.ts'
 import type { PostsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
 import { toRoom, type RoomRecord, type Storage } from '../storage/index.ts'
@@ -40,8 +40,10 @@ export interface RoomsModule extends RoomsFacade {
   bind(services: RoomServices): void
   /** `posts.onWrite`: refresh the RoomIndex of the room a post landed in. */
   postWritten(roomId: string): void
-  /** 5.3: rebuild the RoomIndex, repair I10, re-post `handoff-eval` for done-but-unevaluated turns (F34). */
+  /** 5.3: rebuild the RoomIndex, repair I10, cancel approval cards no resolver can answer after a restart (design 4.3). */
   recover(): Promise<void>
+  /** 5.3, after `turns.recover()`: re-post `handoff-eval` for done-but-unevaluated turns (F34). */
+  recoverHandoffs(): Promise<void>
   dispose(): Promise<void>
 }
 
@@ -55,6 +57,8 @@ interface Entry {
 interface Executor {
   readonly user: Entry[]
   readonly system: Entry[]
+  /** System commands waiting for a full system queue to free a slot (bounded by `roomSystemQueueMax`). */
+  readonly waiting: Entry[]
   busy: boolean
 }
 
@@ -134,10 +138,22 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   function executorOf(roomId: string): Executor {
     let executor = executors.get(roomId)
     if (executor === undefined) {
-      executor = { user: [], system: [], busy: false }
+      executor = { user: [], system: [], waiting: [], busy: false }
       executors.set(roomId, executor)
     }
     return executor
+  }
+
+  /**
+   * A full system queue blocks the caller (backpressure, 4.4) on a bounded waiter list, not on a
+   * timer poll: at most `roomSystemQueueMax` waiters (a further one is `RoomQueueFull`, never an
+   * unbounded wait), admitted in order as the executor takes entries; `dispose()` rejects the rest.
+   */
+  const admit = (executor: Executor): void => {
+    while (executor.system.length < LIMITS.roomSystemQueueMax && executor.waiting.length > 0) {
+      const entry = executor.waiting.shift()
+      if (entry !== undefined) executor.system.push(entry)
+    }
   }
 
   async function drain(roomId: string): Promise<void> {
@@ -146,6 +162,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     executor.busy = true
     try {
       for (;;) {
+        admit(executor)
         // System commands (scheduler, sink, startup) go before user commands (design 4.4).
         const entry = executor.system.shift() ?? executor.user.shift()
         if (entry === undefined) return
@@ -166,30 +183,26 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     if (kind === 'user' && executor.user.length >= LIMITS.roomUserQueueMax) {
       return Promise.reject(new BotRoomsError('RoomQueueFull', `${cmd.roomId}: ${String(executor.user.length)}`))
     }
+    if (kind === 'system' && executor.system.length >= LIMITS.roomSystemQueueMax && executor.waiting.length >= LIMITS.roomSystemQueueMax) {
+      return Promise.reject(new BotRoomsError('RoomQueueFull', `${cmd.roomId}: ${String(executor.waiting.length)} system waiters`))
+    }
     return new Promise((resolve, reject) => {
       const entry: Entry = { cmd, run: () => handle(cmd), resolve, reject }
-      if (kind === 'system') {
-        // A full system queue blocks the caller (backpressure, 4.4); the executor itself never waits here.
-        const wait = (): void => {
-          if (executor.system.length >= LIMITS.roomSystemQueueMax) {
-            setTimeout(wait, 25)
-            return
-          }
-          executor.system.push(entry)
-          void drain(cmd.roomId)
-        }
-        wait()
-      } else {
-        executor.user.push(entry)
-        void drain(cmd.roomId)
+      if (kind === 'system' && executor.system.length >= LIMITS.roomSystemQueueMax) {
+        executor.waiting.push(entry)
+        return
       }
+      if (kind === 'system') executor.system.push(entry)
+      else executor.user.push(entry)
+      void drain(cmd.roomId)
     })
   }
 
   /* ------------------------------------------------------------------ command handlers */
 
-  async function appendSystem(roomId: string, text: string): Promise<Post> {
-    return deps.posts.append(roomId, { id: newId('p'), roomId, author: { kind: 'system' }, kind: 'system', text, createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: undefined })
+  /** `notice` marks the system posts that offer a retry button (F31); the kind, not the prose, selects it. */
+  async function appendSystem(roomId: string, text: string, notice?: SystemNotice): Promise<Post> {
+    return deps.posts.append(roomId, { id: newId('p'), roomId, author: { kind: 'system' }, kind: 'system', text, createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: undefined, ...(notice === undefined ? {} : { notice }) })
   }
 
   async function handle(cmd: RoomCommand): Promise<unknown> {
@@ -197,7 +210,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       case 'post':
         return postCommand(cmd)
       case 'system-post':
-        return (await appendSystem(cmd.roomId, cmd.text)).id
+        return (await appendSystem(cmd.roomId, cmd.text, cmd.notice)).id
       case 'turn-finished':
         return turnFinished(cmd)
       case 'handoff-eval':
@@ -215,13 +228,24 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         await deps.posts.mutateCard(cmd.postId, cmd.patch)
         return undefined
       case 'approval-requested': {
+        const svc = services_()
+        // I19: one card per call. A repeated request for a call already waiting is a no-op (never a second
+        // card nor a `DuplicateApproval` thrown after a card landed, which would leave it unanswerable).
+        const standing = svc.approval.pending().find((meta) => meta.callId === cmd.callId)
+        if (standing !== undefined) return standing.postId
         const post = await deps.posts.append(cmd.roomId, {
           id: newId('p'), roomId: cmd.roomId, author: { kind: 'bot', botId: cmd.botId, name: deps.bots.get(cmd.botId)?.name ?? cmd.botId },
           kind: 'card', text: cmd.request.reason ?? cmd.request.toolName, createdAt: now(), commandId: undefined,
           card: approvalCard(cmd.callId, cmd.request.toolName, cmd.request.reason) as Post['card'], itemId: undefined, dispatchId: undefined, turnOpId: cmd.turnOpId,
         })
-        services_().approval.record(cmd.callId, { callId: cmd.callId, turnOpId: cmd.turnOpId, postId: post.id, botId: cmd.botId })
-        services_().approval.annotate(cmd.callId, { roomId: cmd.roomId, toolName: cmd.request.toolName })
+        try {
+          svc.approval.record(cmd.callId, { callId: cmd.callId, turnOpId: cmd.turnOpId, postId: post.id, botId: cmd.botId })
+        } catch (error) {
+          // The card exists but cannot be answered: cancel it rather than leave a `pending` orphan.
+          await deps.posts.mutateCard(post.id, { state: 'cancelled' }).catch((nested: unknown) => { console.error(`bot-rooms.rooms: cancelling an unrecordable approval card failed: ${String(nested)}`) })
+          throw error
+        }
+        svc.approval.annotate(cmd.callId, { roomId: cmd.roomId, toolName: cmd.request.toolName })
         return post.id
       }
       case 'approval-resolved': {
@@ -237,6 +261,9 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         const items = services_().items
         const record = items.recordOf(cmd.itemId)
         if (record === undefined) throw new BotRoomsError('ItemNotFound', cmd.itemId)
+        // C10: a card write that timed out may still be queued behind a retry that already landed; the open
+        // card of this ask is reused instead of writing a second, never-attached one.
+        if (record.questionPostId !== undefined && deps.posts.get(record.questionPostId)?.card?.state === 'open') return record.questionPostId
         const questions = items.questionsOf(cmd.itemId) ?? cmd.questions.map((question) => ({ prompt: question.prompt, options: [...question.options], multi: question.multi, recommended: question.recommended }))
         const post = await deps.posts.append(cmd.roomId, {
           id: newId('p'), roomId: cmd.roomId, author: { kind: 'bot', botId: record.ownerId, name: record.ownerName },
@@ -260,7 +287,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         await items.answer(cmd.itemId, cmd.answers, actor)
         const record = items.recordOf(cmd.itemId)
         if (record?.questionPostId !== undefined) await deps.posts.mutateCard(record.questionPostId, { state: 'answered', answer: [...cmd.answers] })
-        await items.append(cmd.itemId, { kind: 'commented', data: { answers: cmd.answers }, mail: true }, actor)
+        // The mailed event carries the answers as a readable note, so the owner's wake body states them (design 1.5 ask row).
+        await items.append(cmd.itemId, { kind: 'commented', data: { answers: [...cmd.answers], note: answerNote(cmd.answers) }, mail: true }, actor)
         return undefined
       }
     }
@@ -349,10 +377,15 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       return
     }
     const reason = cmd.error ?? 'unknown failure'
-    const cancelled = cmd.state === 'cancelled' || cmd.state === undefined && (reason === 'timeout' || reason === 'cancelled by user' || reason === 'plugin disposed')
+    const cancelled = cmd.state === 'cancelled' || cmd.state === undefined && (reason === 'cancelled by user' || reason === 'plugin disposed')
+    // F2: a timeout is settled `failed` (error light, retryable like F1); the notice says it was a timeout.
+    const timeout = !cancelled && cmd.state === 'failed' && reason === 'timeout'
     await svc.turns.settle(cmd.turnOpId, cancelled ? { kind: 'cancelled', reason } : { kind: 'failed', reason })
     await cancelApprovalCardsOf(cmd.turnOpId)
-    await appendSystem(cmd.roomId, cancelled ? `${name} 的回合已取消（${reason}）` : `${name} 回合失败：${reason}`)
+    await appendSystem(
+      cmd.roomId,
+      cancelled ? `${name} 的回合已取消（${reason}）` : timeout ? `${name} 的回合已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟内未回复），可点「重试」` : `${name} 回合失败：${reason}`,
+    )
   }
 
   /** handoff-eval: inline continuation, startup scan and the browser retry share this body (I5, F31, F34). */
@@ -369,29 +402,42 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       await svc.handoff.commit(turnOpId, [])
       return
     }
-    const reserved: Turn[] = []
     try {
-      // One reserve per target (I3 ids); an existing target turn is left to F17 / the FIFO.
+      // One reserve per target (I3 ids); an existing target turn is left to the push below / F17.
       for (const mail of plan.mails) {
-        reserved.push(...await reserveFresh({ kind: 'handoff', roomId: turn.roomId, mailId: mail.mailId, fromPostId: reply.id }, [mail.toBotId]))
+        await reserveFresh({ kind: 'handoff', roomId: turn.roomId, mailId: mail.mailId, fromPostId: reply.id }, [mail.toBotId])
       }
     } catch (error) {
-      // F31: nobody is committed; the retry button (or the startup scan) re-posts this command.
-      await appendSystem(turn.roomId, `交接未完成（${String(error)}），可点「重试交接」`)
+      // F31: nobody is committed; the retry button (or the startup scan) re-posts this command, and the
+      // targets already reserved are picked up by that run (below) — never dropped, never pushed twice.
+      await appendSystem(turn.roomId, `交接未完成（${String(error)}），可点「重试交接」`, { kind: 'handoff-incomplete', turnOpId })
       log('handoff.incomplete', { turnOpId, error: String(error) })
       throw error
     }
     // Mails first (commit), then delivery: the target's turn body reads the mail facts (4.1 step 4).
     await svc.handoff.commit(turnOpId, plan.targets.map((target) => target.botId))
-    await svc.turns.pushFifo(reserved)
+    await pushReservedHandoffTargets(turn, plan, reply.id)
     const names = plan.targets.map((target) => deps.bots.get(target.botId)?.name ?? target.botId)
     await appendSystem(turn.roomId, `已交接给 ${names.join('、')}`)
   }
 
   /**
-   * Reserves only the turns that do not exist yet; the caller pushes them when its own writes are
-   * complete. An existing turn (a replayed handoff-eval, F35) is already in a FIFO or settled by F17
-   * and is never counted twice (I17).
+   * Every target turn of the plan that is still `reserved` goes to the FIFO: the ones reserved just
+   * now and the ones an earlier run left behind when a later target failed (F31) or that the startup
+   * replay already holds (F34 / F17). A turn already in a FIFO is pushed twice at worst; the pump
+   * drops the second dequeuing once its twin left `reserved`, and the count is unchanged (I17).
+   */
+  async function pushReservedHandoffTargets(turn: Turn, plan: HandoffPlan, replyId: string): Promise<void> {
+    const svc = services_()
+    const ready = plan.mails
+      .map((mail) => svc.turns.get(operationIdFor({ kind: 'handoff', roomId: turn.roomId, mailId: mail.mailId, fromPostId: replyId }, mail.toBotId)))
+      .filter((candidate): candidate is Turn => candidate !== undefined && candidate.state === 'reserved')
+    if (ready.length > 0) await svc.turns.pushFifo(ready)
+  }
+
+  /**
+   * Reserves only the turns that do not exist yet; the caller pushes every reserved target when its
+   * own writes are complete. An existing turn (a replayed handoff-eval, F35) is never counted twice (I17).
    */
   async function reserveFresh(trigger: TurnTrigger, botIds: readonly string[]): Promise<readonly Turn[]> {
     const svc = services_()
@@ -400,34 +446,27 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     return svc.turns.reserve(trigger, fresh)
   }
 
-  /** Items pump → wake the owner (F26 / F32). */
-  async function wake(cmd: Extract<RoomCommand, { type: 'wake' }>): Promise<void> {
+  /**
+   * Items pump → wake the owner (F26 / F32). Resolves `{ sent: true }` when the wake turn is queued;
+   * `{ sent: false }` when the mail was settled here (F32: the owner left the room — no backoff can
+   * help, the pump must not overwrite it with `sent`). A full global count is thrown as
+   * `GlobalTurnQueueFull` so the pump applies the F26 backoff itself — the handler marks nothing.
+   */
+  async function wake(cmd: Extract<RoomCommand, { type: 'wake' }>): Promise<{ readonly sent: boolean }> {
     const svc = services_()
     const item = svc.items.recordOf(cmd.itemId)
     if (item === undefined) throw new BotRoomsError('ItemNotFound', cmd.itemId)
-    const previous = item.events.find((event) => event.id === cmd.eventId)?.mail
-    const reOwe = async (failed: boolean): Promise<void> => {
-      if (failed) {
-        await svc.items.owe(cmd.itemId, cmd.eventId, 'failed')
-        await appendSystem(cmd.roomId, `工单 #${String(item.number)} 的 owner 已不在房间，事件未唤醒`)
-        return
-      }
-      const attempts = (previous?.attempts ?? 0) + 1
-      if (attempts >= LIMITS.mailRetryMax) {
-        await svc.items.owe(cmd.itemId, cmd.eventId, 'failed')
-        return
-      }
-      const delay = LIMITS.mailBackoffMs[Math.min(attempts - 1, LIMITS.mailBackoffMs.length - 1)] ?? LIMITS.mailBackoffMs[0] ?? 30_000
-      await svc.items.owe(cmd.itemId, cmd.eventId, { attempts, nextAt: now() + delay })
-    }
     try {
       await svc.turns.pushFifo(await reserveFresh({ kind: 'wake', roomId: cmd.roomId, eventId: cmd.eventId }, [cmd.botId]))
     } catch (error) {
       if (!(error instanceof BotRoomsError)) throw error
-      if (error.code === 'GlobalTurnQueueFull') await reOwe(false)
-      else if (error.code === 'NotMember') await reOwe(true)
-      else throw error
+      if (error.code !== 'NotMember') throw error
+      // F32: the owner is gone from the room → nobody can be woken; give up at once. The pump's own
+      // give-up notice carries the 「重发」 button (mail-failed); its text names the real reason here.
+      await svc.items.owe(cmd.itemId, cmd.eventId, 'failed', `工单 #${String(item.number)} 的 owner 已不在房间，事件未唤醒；把成员加回房间后可点「重发」`)
+      return { sent: false }
     }
+    return { sent: true }
   }
 
   /* ------------------------------------------------------------------ Facade */
@@ -482,7 +521,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     async addMember(roomId, botId) {
       const record = requireRoom(roomId)
       if (deps.bots.get(botId) === undefined) throw new BotRoomsError('BotNotFound', botId)
-      if (record.memberIds.includes(botId)) throw new BotRoomsError('NotMember', `${botId} is already a member`)
+      // `NotMember` means "is not a member"; an idempotent repeat is a bad request, not that.
+      if (record.memberIds.includes(botId)) throw new BotRoomsError('invalidRequest', `${botId} is already a member of ${roomId}`)
       if (record.memberIds.length >= LIMITS.membersPerRoomMax) throw new BotRoomsError('RoomFull', roomId)
       await withStorageRetry(() => table.update(roomId, (current) => ({ ...current, memberIds: [...current.memberIds, botId] })), retry)
       publish(roomId)
@@ -545,8 +585,18 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         index.set(record.id, summaryOf(toRoom_(requireRoom(record.id))))
         for (const post of deps.storage.posts.all(record.id)) {
           if (post.turnOpId !== undefined) replyOf.set(post.turnOpId, post.id)
+          // Design 4.3 审批等待表: the resolvers are process memory, so a card still `pending` after a restart
+          // can never be answered (F9 / F18) → cancelled through the one card write path.
+          if (post.card?.type === 'approval' && post.card.state === 'pending') {
+            await enqueue({ type: 'card-patch', roomId: record.id, postId: post.id, patch: { state: 'cancelled' } }, 'system')
+              .catch((error: unknown) => { console.error(`bot-rooms.rooms: cancelling a stale approval card ${post.id} failed: ${String(error)}`) })
+          }
         }
       }
+    },
+
+    async recoverHandoffs() {
+      // Runs after turns.recover(): a handoff-eval reserves turns, and the pending count must be rebuilt first (I17).
       for (const turn of services_().turns.list()) {
         if (turn.state === 'done' && !turn.handoffEvaluated) {
           void enqueue({ type: 'handoff-eval', roomId: turn.roomId, turnOpId: turn.operationId }, 'system')
@@ -558,9 +608,10 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     async dispose() {
       disposed = true
       for (const executor of executors.values()) {
-        for (const entry of [...executor.system, ...executor.user]) entry.reject(new BotRoomsError('InternalError', 'plugin disposed'))
+        for (const entry of [...executor.system, ...executor.user, ...executor.waiting]) entry.reject(new BotRoomsError('InternalError', 'plugin disposed'))
         executor.system.length = 0
         executor.user.length = 0
+        executor.waiting.length = 0
       }
     },
   }

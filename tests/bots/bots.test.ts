@@ -83,6 +83,41 @@ describe('host/bots (S1)', () => {
     }
   })
 
+  it('importPack\'s whole-file MEMORY write runs in the per-bot serial queue (I13): an append in flight is not overwritten by it, nor the import by the append', async () => {
+    const h: Harness = await createHarness()
+    try {
+      const storage = await h.open()
+      const bots = createBots({ storage })
+      const bot = (await bots.create({ name: 'Serial' })).id
+      // The first MEMORY write (the append's read-modify-write) is held after its read; a direct import would land in between.
+      const original = storage.home.writeMemory.bind(storage.home)
+      let writes = 0
+      let release: () => void = () => undefined
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      storage.home.writeMemory = async (botId: string, text: string) => {
+        writes += 1
+        if (writes === 1) await gate
+        return original(botId, text)
+      }
+      const append = bots.appendMemory(bot, 'appended line', 'op-a')
+      await new Promise((resolve) => { setTimeout(resolve, 10) })
+      const imported = bots.importPack(bot, { memory: 'PACK' })
+      await new Promise((resolve) => { setTimeout(resolve, 10) })
+      assert.equal(writes, 1, 'the import waited for the append instead of writing around it')
+      release()
+      await Promise.all([append, imported])
+      assert.equal(await bots.readMemory(bot), 'PACK', 'last write wins, and nothing was lost in between')
+      assert.equal(writes, 2)
+      // The import shares the queue bound: a full queue refuses it like an append.
+      const blocked = Array.from({ length: LIMITS.memoryQueueMax }, (_, i) => bots.appendMemory(bot, `m${String(i)}`, `opq-${String(i)}`))
+      await assert.rejects(bots.importPack(bot, { memory: 'PACK 2' }), (error: unknown) => error instanceof BotRoomsError && error.code === 'MemoryWriteFailed')
+      await Promise.all(blocked)
+    } finally {
+      await h.cleanup()
+      await cleanupHomes()
+    }
+  })
+
   it('a bot that sits in a room cannot be removed (BotInRoom)', async () => {
     const h = await createAppHarness()
     try {

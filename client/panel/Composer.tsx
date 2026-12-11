@@ -58,7 +58,7 @@ export function Composer(props: { readonly roomId: string; readonly t: BotRoomsT
       notify(props.t('toast.tooLong'), 'error')
       return
     }
-    await runCommand(store, notify, { type: 'room.post', roomId, text })
+    await runCommand(store, notify, { type: 'room.post', roomId, text }, props.t)
     setDraft('')
     setCaret(0)
   }

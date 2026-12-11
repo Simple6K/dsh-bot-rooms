@@ -8,6 +8,9 @@
 > + `dsh-better-sidebar@0.34.0-alpha.4` from the registry — the first build that imports on this dsh; F-1).
 > The F re-verification (2026-12-11, after the fixes) is in `docs/verification/smoke-2026-12-11-f/smoke-http.txt`
 > with the screenshots in `verification/`; it supersedes the ⚠️ / ❌ rows it names.
+> The **final-acceptance re-verification** (2026-12-11, after the final host / client review fixes) is the
+> section「终审复验」below (`docs/verification/smoke-2026-12-11-v/`, screenshots `verification/final-*.png`); its
+> gate is 364 / 364 and it supersedes the rows it names.
 
 ## Full gate (run on 2026-12-11, after the last F change)
 
@@ -16,6 +19,8 @@
 | Build | `pnpm build` | ✅ `lib/index.js` 312 kB (ESM, host) + `lib/client.js` 157 kB (lazy-CJS, browser) |
 | Typecheck (strict, one program) | `pnpm typecheck` | ✅ 0 errors (against the `dsh-better-sidebar@0.34.0-alpha.4` declarations) |
 | Tests | `pnpm test` | ✅ 318 pass / 0 fail (4 consecutive full runs identical; the two red tests found at the start of F are fixed, F-9 / F-10) |
+
+> Historical (F). The gate after the final host / client review fixes is in「终审复验」below: 365 / 365, host 331 kB, client 180 kB.
 
 ## S0 · Scaffold (2026-12-09, re-verified 2026-12-11)
 
@@ -150,23 +155,44 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | `cli.json` 0600 under `~/.dsh/dsh-bot-rooms/`, bot home + six storage record dirs on disk | §7 | ✅ |
 | **Regression found**: opening a room with 0 posts blanked the whole panel (React #185) → fixed (F-3) → the same room renders header / empty stream / composer / hint | §8 step 2, `smoke-1b`, `smoke-2b` | ✅ after fix |
 | **Regression found**: a post failed at backend open (`cannot get property "skills" without inject`) → fixed (F-4) → `tools.registered ×12` → `skills.mounted` → `backend.open` → `turn.delivered` → `turn.failed` (F1, no model credentials) | §9–§10 | ✅ open path / ❌ happy path |
-| Composer: `@Nobody hi` → warn hint + toast `MentionInvalid: @ at 0`; `@Al` → completion `@Alice`; `@Alice …` → 「将唤醒：Alice（被 @）」 | `smoke-3a`, `smoke-3b` | ✅ |
+| Composer: `@Nobody hi` → warn hint + toast `MentionInvalid: @ at 0` (at the time; since C the toast is the localized `error.MentionInvalid` sentence — re-clicked in「终审复验」: `final-5`); `@Al` → completion `@Alice`; `@Alice …` → 「将唤醒：Alice（被 @）」 | `smoke-3a`, `smoke-3b` | ✅ |
 | Failed turn: 「回合失败」badge + 重试 on the triggering post (F-5) → click → toast 「已重试该回合」→ the turn is re-delivered and fails again through F1 | `smoke-3c`, §9 | ✅ |
-| Room header mode switch 只回被@的 ⇄ 指定成员 (one member → auto-picked Alice); hint 「无人（只有 @ 才唤醒）」 | `smoke-4b` | ✅ |
+| Room header mode switch 只回被@的 ⇄ 指定成员 (at the time: one member → auto-picked Alice); hint 「无人（只有 @ 才唤醒）」 | `smoke-4b` | ✅ then / ⚠️ since C: the auto-pick violated decision 7 and is removed — with one member the picker still opens (`data-bot-rooms-designated-picker`), closing it without a choice toasts `form.pickDesignated`; re-clicked in「终审复验」(`final-1` … `final-3`) |
 | 成员 tab, 「Bot 设置」 editor tab (name / 暂停 / working dirs / home dir / SOUL.md / MEMORY.md / 导入技能) | `smoke-4a`, `smoke-4c` | ✅ rendered (actions not clicked) |
 | better-sidebar right column: toolbar lists 「Bot 工单」「成员」; both open as tabs of the same store (no room selected → 「选择左侧房间开始群聊」) | `smoke-5a`, `smoke-5b` | ✅ Q4 |
 | Console errors during the whole session (hooked `console.error` / `error` / `unhandledrejection`) | §8 last line: none | ✅ |
-| New bot / new room forms, designated-member picker | earlier smoke run of the same day, before the F client fixes (`smoke-1a`, `smoke-2a`, `smoke-2b`); not re-clicked after the fixes | ⚠️ not re-run |
+| New bot / new room forms, designated-member picker | earlier smoke run of the same day, before the F client fixes (`smoke-1a`, `smoke-2a`, `smoke-2b`); the new-bot form with the backend selector was re-clicked in「终审复验」(`final-14`); the new-room form was not | ⚠️ new-room form not re-run |
+
+## 终审复验 (2026-12-11, after the final host / client review fixes)
+
+前提：终审意见 `docs/ref/review-final-{host,client,other}.json` 已逐条核对（`DECISIONS.md`「终审处理 · V」）。隔离 profile 的 dsh 在**重新构建的 checkout** 上重启（`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open --port 3099`，后台，日志 `/tmp/dsh-bot-rooms-startup.log`，从启动行解析带 token 的 URL，文档里一律打码），浏览器为 ego-browser。完整记录：`docs/verification/smoke-2026-12-11-v/smoke.txt` + `dsh-startup-and-session.log`；截图 `verification/final-<n>-<what>.png`。下表每一行都是那一次会话里真实执行过的。
+
+| Check | Evidence | Result |
+|---|---|---|
+| Gate：`pnpm build && pnpm typecheck && pnpm test` | host 331.08 kB / client 179.81 kB；tsc 0 错；**365 pass / 0 fail, 3 consecutive full runs identical**（362 + V-1 的两条执行器用例 + V-10 的 I21 用例；浏览器会话当时跑的是 364 / 364。其间全量连跑暴露并修了 `tests/dispatch` 三处「记录先落、投影晚一拍」的立即读取，V-11；修后 dispatch 套件连跑 8 次、全量连跑 3 次全绿） | ✅ |
+| 启动：`plugin.loaded` → `effect.storage {ok:true}` → `app.recovered` → `routes.registered {storage:true, …, cliAcp:true}` | `smoke-2026-12-11-v/dsh-startup-and-session.log` | ✅ |
+| 被页面加载的 bundle 就是终审后的构建：combo 路由 200，含 `data-bot-rooms-designated-picker`、`item.resend`、`cli-acp`，不含 `data-bot-rooms-form="item"` | `smoke.txt` §0 | ✅ |
+| ① 右栏「Bot 工单」只做概览：主面板与 better-sidebar 两处都是 0 个 input / select / textarea / form / button；行里只有编号、标题、状态徽标、owner、完成标准（工单经保留的 `POST /api/cmd item.create` 造的两条） | `final-9-items-tab-overview-only.png`、`final-12-better-sidebar-items-tab.png` | ✅ |
+| ② 「指定成员」必须手选：单成员房间切到该模式仍弹出 `data-bot-rooms-designated-picker`（值为空、聚焦）；不选就关闭 → toast「请手选「指定成员」…」且不发 `room.setReplyMode`；手选 Alice → 房间头「指定成员：Alice」、提示「将唤醒：Alice（没人被 @，由指定成员回）」，`/state` 的房间为 `bot` / Alice | `final-1`、`final-2`、`final-3` | ✅ |
+| ③ 发帖 `@`：`@Nobody hi` → 提示「开头的 @ 没有匹配成员，请修正」；发送 → 本地化 toast（C-12），房间仍是 5 帖（拒发）；`@Al` → 补全 `@Alice` → 「将唤醒：Alice（被 @）」；代码块里的 `@` 不按提及唤醒 | `final-4`、`final-5`、`final-6` | ✅ |
+| ④ 成员 tab 的工作目录路径：Bot 设置保存 Alice 的工作目录 → 成员行显示自己的路径；设房间默认路径 → tab 顶部显示；清空默认 → 「未设房间默认路径」；添加成员 Acp → 2 个成员。家目录在 `$DSH_HOME/data/dsh-bot-rooms/bots/<id>`（决定 13） | `final-7`、`final-8`、`final-10`、`final-15` | ✅ 路径的「在文件管理器中显示」（reveal）未点 |
+| ⑤ 会话页右栏两个 tab：主面板第三栏「Bot 工单 / 成员」；dsh 会话页的 better-sidebar 右栏列出「Bot 工单」「成员」，打开后成为同一 store 的两个 tab | `final-10`、`final-11`、`final-12`、`final-13` | ✅ |
+| 后端选择器（C-7）：新建 bot 选「外部 CLI agent（ACP）」→ 出现启动命令 / 参数输入、无命令时「创建」禁用并提示；保存后 bot 的 agent 为 cli-acp | `final-14`、`final-16` | ✅ |
+| 真实的 cli-acp spawn（H-12 遗留的那一半）：bot `Acp` = `/Users/<user>/.local/bin/dsh --profile acp`，发 `@Acp …` → dsh 日志 `backend.open {kind:"cli-acp"}` 握手成功 → `turn.delivered` → agent 以 `-32603` 回答（无模型凭据）→ `turn.failed` 映射正确 → 「回合失败」+ 重试；`kill -TERM` dsh → `plugin.unloaded` → `backend.closed {clean:true}`，ACP 子进程 0 个；日志里没有 token 形状的字符串 | `dsh-startup-and-session.log`、`final-16-cli-acp-bot-real-spawn-failed-turn.png` | ✅ 握手 / 投递 / 失败映射 / 拆卸（❌ agent 真正回复、调用随包 CLI：需模型或真实 agent） |
+| 复验中发现并修掉：成员行在 680 px 宽的 better-sidebar 里「移出」被推到最右、且落在路径行下方 | `DECISIONS.md` V-2；修前 / 修后量过坐标，`final-13` | ✅ |
+| 会话全程挂了 `console.error` / `error` / `unhandledrejection` 钩子 | 无 | ✅ |
+
+仍未在真机出现（都要模型或真实 agent，如实保留）：提问卡 / 审批卡 / worker 卡与它们的按题选择；系统帖上的「重试交接」「重发」按钮；`workerRunning` 灯；better-sidebar tab 内的 toast（右栏没有触发场景）；降级提示；真实模型回复；Claude Code / Codex。
 
 ## Not verified on a real machine (summary)
 
 | # | What | Why | How to verify |
 |---|---|---|---|
-| 1 | What the F session did not click: new bot / new room forms after the fixes, item create / answer / close, reveal, set / clear room default, add / remove member, degrade toast, approval / question / worker cards, late `betterSidebar` activation | cards need a model or a worker; the rest is time | same session recipe (`smoke-http.txt` §8), extend the step list |
+| 1 | What neither the F nor the「终审复验」session clicked: the new-room form after the fixes, item answer / close, reveal, remove member, degrade toast, approval / question / worker cards, the 「重试交接」「重发」 buttons, late `betterSidebar` activation, the toast inside a better-sidebar tab | cards and the two buttons need a model or a worker; the rest is time | same session recipe (`smoke-2026-12-11-v/smoke.txt`), extend the step list |
 | 2 | A real model reply through `backends/dsh-agent` | the isolated profile has no model credentials (none were added on purpose) | give the profile a model, post `@Alice hello`, expect a bot reply post and `turn.state = done` |
 | 3 | Approval card from a live `approval/request` | needs 2 | run a tool that asks permission, click 允许 / 拒绝 on the card |
 | 4 | `bot-rooms.plugin.loaded` in the dsh log | the web profile prints nothing below warning on stdout and no file carried the marker | run with a log level that shows info, or check `routes.registered` |
 | 5 | Single-command disk p50 / p99 | not measured | time `rooms.post` over 100 posts with 1 / 3 / 10 audience members |
 | 6 | SSE `resync` after the 1024 ring wraps | would need 1025 writes | script 1025 posts, keep one `/events` connection open, expect `event: resync` |
 | 7 | Desktop (Electron) profile | not attempted | `dsh-desktop` with the same bundle |
-| 8 | Real third-party ACP agent (Claude Code / Codex): three-turn conversation, permission request surfaced as a card and answered by a human, worker reporting `progress` / `worker-done` through the CLI | no ACP agent is installed on this machine; `dsh --profile acp` only proved the handshake and the error mapping (no model credentials) | install Claude Code with its ACP mode, create a cli-acp bot (`agent: { kind:'cli-acp', command, args }`), post three `@` turns, trigger a permission-asking command, dispatch one worker and watch `worker-done` |
+| 8 | Real third-party ACP agent (Claude Code / Codex): three-turn conversation, permission request surfaced as a card and answered by a human, worker reporting `progress` / `worker-done` through the CLI | no ACP agent is installed on this machine; `dsh --profile acp` only proved the handshake and the error mapping (no model credentials) — 「终审复验」repeated that from inside the plugin (spawn with the per-process token path, delivery, `-32603` mapping, teardown on unload), still without a reply | install Claude Code with its ACP mode, create a cli-acp bot (`agent: { kind:'cli-acp', command, args }`), post three `@` turns, trigger a permission-asking command, dispatch one worker and watch `worker-done` |

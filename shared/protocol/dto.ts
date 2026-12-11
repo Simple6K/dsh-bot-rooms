@@ -106,6 +106,13 @@ export type ApprovalCardDto = z.infer<typeof ApprovalCardDtoSchema>
 export type QuestionCardDto = z.infer<typeof QuestionCardDtoSchema>
 export type WorkerCardDto = z.infer<typeof WorkerCardDtoSchema>
 
+/** The retry a system post offers (F31 / F26 / F32); the client renders the button from the kind, never from `text`. */
+export const SystemNoticeDtoSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('handoff-incomplete'), turnOpId: id }),
+  z.object({ kind: z.literal('mail-failed'), itemId: id, eventId: id }),
+])
+export type SystemNoticeDto = z.infer<typeof SystemNoticeDtoSchema>
+
 export const PostDtoSchema = z.object({
   id,
   roomId: id,
@@ -120,6 +127,7 @@ export const PostDtoSchema = z.object({
   itemId: id.optional(),
   dispatchId: id.optional(),
   turnOpId: id.optional(),
+  notice: SystemNoticeDtoSchema.optional(),
 })
 export type PostDto = z.infer<typeof PostDtoSchema>
 
@@ -256,6 +264,8 @@ export const StateDtoSchema = z.object({
   posts: z.array(PostDtoSchema),
   items: z.array(ItemDtoSchema),
   turns: z.array(TurnBoardEntryDtoSchema),
+  /** Worker dispatches of the selected room (BotLight `workerRunning`, design 4.3); absent when no room is selected. */
+  dispatches: z.array(DispatchDtoSchema).optional(),
 })
 export type StateDto = z.infer<typeof StateDtoSchema>
 

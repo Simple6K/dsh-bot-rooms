@@ -10,7 +10,7 @@
 import { z } from 'zod'
 import { APPROVAL_DECISIONS, APPROVAL_OUTCOMES, REPLY_MODES } from './enums.ts'
 import { LIMITS } from './limits.ts'
-import { AgentRefDtoSchema, CardDtoSchema, ItemActorDtoSchema, ItemLinkDtoSchema } from './dto.ts'
+import { AgentRefDtoSchema, CardDtoSchema, ItemActorDtoSchema, ItemLinkDtoSchema, type SystemNoticeDto } from './dto.ts'
 
 const id = z.string().min(1)
 const commandId = z.string().min(8).max(128)
@@ -31,6 +31,8 @@ export const UpdateBotCommandSchema = envelope('bot.update', {
     avatarColor: z.string().optional(),
     workingDirs: z.array(z.string()).optional(),
     paused: z.boolean().optional(),
+    /** The backend binding (decision 4): the built-in dsh agent loop, or an external CLI agent over ACP. */
+    agent: AgentRefDtoSchema.optional(),
   }),
 })
 export const ImportBotCommandSchema = envelope('bot.import', {
@@ -75,9 +77,25 @@ export const CreateItemCommandSchema = envelope('item.create', {
   title: z.string().trim().min(1).max(LIMITS.itemTitleMax),
   doneMeans: z.string().max(LIMITS.itemTextMax).optional(),
 })
+/**
+ * A human's answer to a question card: exactly one entry per question of the ask, in question
+ * order (so the bound is the question bound). Single choice → the label; multi choice → the chosen
+ * labels joined by 「、」; with more than one question each entry is `prompt → choices`
+ * (`quickReplyText`, `answerEntries` in `shared/domain/items.ts`). The card's `answer` and the
+ * item's `commented` event carry the same list.
+ */
 export const AnswerQuestionCommandSchema = envelope('item.answer', {
   itemId: id,
-  answers: z.array(z.string()).min(1).max(LIMITS.askQuestionsMax),
+  answers: z.array(z.string().min(1)).min(1).max(LIMITS.askQuestionsMax),
+})
+/**
+ * F26 / F32 「重发」: a wake the pump gave up on (`mail.state === 'failed'`) is owed again with
+ * `attempts = 0`, so the pump retries it up to `mailRetryMax` more times. Only a failed mail can be
+ * resent (anything else answers `invalidRequest`), which keeps one click = one bounded round.
+ */
+export const ResendItemWakeCommandSchema = envelope('item.resend', {
+  itemId: id,
+  eventId: id,
 })
 export const TransitionItemCommandSchema = envelope('item.transition', {
   itemId: id,
@@ -96,7 +114,7 @@ export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
   RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema,
   RetryTurnCommandSchema, RetryHandoffCommandSchema,
-  CreateItemCommandSchema, AnswerQuestionCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
+  CreateItemCommandSchema, AnswerQuestionCommandSchema, ResendItemWakeCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
 ])
 export type CommandDto = z.infer<typeof CommandDtoSchema>
 export type CommandType = CommandDto['type']
@@ -140,8 +158,8 @@ export type RoomCommand =
   | { readonly type: 'card-patch'; readonly roomId: string; readonly postId: string; readonly patch: CardPatchInfo }
   | { readonly type: 'approval-requested'; readonly roomId: string; readonly callId: string; readonly turnOpId: string; readonly botId: string; readonly request: ApprovalRequestInfo }
   | { readonly type: 'approval-resolved'; readonly roomId: string; readonly callId: string; readonly outcome: ApprovalOutcomeInfo }
-  /** A host-authored notice (step-3 failure, degraded reply mode, unreadable reply after a restart). Resolves to the post id. */
-  | { readonly type: 'system-post'; readonly roomId: string; readonly text: string }
+  /** A host-authored notice (step-3 failure, degraded reply mode, unreadable reply after a restart). Resolves to the post id. `notice` marks the posts that offer a retry (F31 / F26). */
+  | { readonly type: 'system-post'; readonly roomId: string; readonly text: string; readonly notice?: SystemNoticeDto | undefined }
   /** Items pump: append the question card of `items.ask` (design 1.5 ask row). Resolves to the post id. */
   | { readonly type: 'item-ask'; readonly roomId: string; readonly itemId: string; readonly questions: readonly QuestionInfo[] }
   /** Dispatch: append the worker progress card of a new dispatch (design 4.3 "worker 进度"). Resolves to the post id. */

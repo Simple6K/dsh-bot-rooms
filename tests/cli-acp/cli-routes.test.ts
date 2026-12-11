@@ -15,13 +15,15 @@ import { fileURLToPath } from 'node:url'
 import { after, describe, it, type TestContext } from 'node:test'
 import { CLI_TOKEN_HEADER, type CliTokenFile } from '../../shared/protocol/cli.ts'
 import { CLI_PREFIX } from '../../shared/protocol/constants.ts'
+import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { CLI_VERBS } from '../../shared/protocol/routes.ts'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { ApiRequest, ApiResponse } from '../../host/api/routes.ts'
 import {
-  CLI_LOG_PREFIX, createCliDispatcher, generateToken, isLoopback, registerCliRoutes, removeTokenFile, tokenFilePath, tokenMatches, writeTokenFile, type CliDispatcher,
+  CLI_LOG_PREFIX, createCliDispatcher, createCliIdentityRegistry, generateToken, isLoopback, registerCliRoutes, removeTokenFile, tokenFilePath, tokenMatches, writeTokenFile,
+  type CliDispatcher, type CliIdentity,
 } from '../../host/cli/index.ts'
-import { createAppHarness, type AppHarness } from '../helpers/app-harness.ts'
+import { createAppHarness, waitFor, type AppHarness } from '../helpers/app-harness.ts'
 
 class FakeRequest extends EventEmitter implements ApiRequest {
   readonly headers: Record<string, string | string[]> = {}
@@ -229,6 +231,123 @@ describe('host/cli dispatcher over the composition root', () => {
     const post = app.facade.posts.get(asked.postId)
     assert.equal(post?.card?.type, 'question')
     await assert.rejects(dispatch('handoff-reply', { botId: bot.id, handoffId: 'ghost', accept: true }), /NotAddressee/u)
+  })
+
+  it('item-update --title / --description change the record through items.edit (edited event, no wake); --note / --comment wake nobody', async () => {
+    const app = (await harness()).app()
+    const dispatch = createCliDispatcher({ app })
+    const bot = await app.facade.bots.create({ name: 'Ivy' })
+    const room = await app.facade.rooms.create({ name: 'cli-room-3', memberIds: [bot.id], replyMode: 'mentions' })
+    const item = await app.facade.items.create({ roomId: room.id, ownerBotId: bot.id, title: 'draft', actor: { kind: 'human' } })
+    await waitFor(() => app.facade.items.events(item.id)[0]!.mail?.state, (state) => state === 'sent', 'creation wake sent')
+    const updated = await dispatch('item-update', { botId: bot.id, itemId: item.id, title: 'final', description: 'the real one' }) as { readonly id: string; readonly title: string }
+    assert.equal(updated.id, item.id)
+    assert.equal(updated.title, 'final')
+    const record = app.items.recordOf(item.id)
+    assert.equal(record?.title, 'final', 'the title field itself changed')
+    assert.equal(record?.description, 'the real one')
+    assert.equal(record?.events.filter((event) => event.kind === 'edited').length, 1, 'one edited event, written by items.edit')
+    await dispatch('item-update', { botId: bot.id, itemId: item.id, note: 'a note without a status' })
+    await dispatch('item-update', { botId: bot.id, itemId: item.id, comment: 'a comment' })
+    const commented = app.facade.items.events(item.id).filter((event) => event.kind === 'commented')
+    assert.equal(commented.length, 2)
+    assert.ok(commented.every((event) => event.mail === null), 'a bot commenting on its own item wakes nobody')
+    await assert.rejects(dispatch('item-update', { botId: bot.id, itemId: item.id, title: '' }), /invalidRequest/u)
+  })
+})
+
+/* -------------------------------------------------------------------- caller identity (bound subprocess tokens) */
+
+describe('host/cli caller identity', () => {
+  it('a token minted for a subprocess resolves to its identity; an unknown one is 401; the global token is the local user', async () => {
+    const registry = createCliIdentityRegistry()
+    const tokenA = registry.issue({ botId: 'bot-a', dispatchId: undefined })
+    const tokenW = registry.issue({ botId: 'bot-a', dispatchId: 'disp-1' })
+    assert.equal(registry.size, 2)
+    assert.notEqual(tokenA, tokenW)
+    assert.deepEqual(registry.resolve(tokenA), { botId: 'bot-a', dispatchId: undefined })
+    assert.deepEqual(registry.resolve(tokenW), { botId: 'bot-a', dispatchId: 'disp-1' })
+    assert.equal(registry.resolve('never-issued'), undefined)
+    registry.revoke(tokenA)
+    assert.equal(registry.resolve(tokenA), undefined, 'a revoked token (process torn down) is unknown')
+    assert.equal(registry.size, 1)
+    // Bounded: the oldest token is evicted past the cap instead of the registry growing without limit.
+    const bounded = createCliIdentityRegistry(2)
+    const first = bounded.issue({ botId: 'x', dispatchId: undefined })
+    bounded.issue({ botId: 'y', dispatchId: undefined })
+    bounded.issue({ botId: 'z', dispatchId: undefined })
+    assert.equal(bounded.resolve(first), undefined)
+    assert.equal(bounded.size, 2)
+
+    // Through the route: a probe dispatcher echoes the identity the route resolved from the token.
+    const web = fakeWebServer()
+    const dispose = registerCliRoutes(web as unknown as Pick<WebServer, 'register'>, {
+      token, resolveIdentity: registry.resolve, log: () => undefined,
+      dispatch: async (_verb, _body, identity) => ({ identity: identity ?? null }),
+    })
+    const handler = web.routes.get(`${CLI_PREFIX}/progress`)?.handler as Handler
+    const post = async (presented: string | undefined): Promise<FakeResponse> => {
+      const req = new FakeRequest('POST', `${CLI_PREFIX}/progress`, '{}', { remoteAddress: '127.0.0.1' })
+      if (presented !== undefined) req.headers[CLI_TOKEN_HEADER] = presented
+      return call(handler, req)
+    }
+    assert.deepEqual((await post(token)).json, { ok: true, result: { identity: null } }, 'the global token is the local user (no bound identity)')
+    assert.deepEqual((await post(tokenW)).json, { ok: true, result: { identity: { botId: 'bot-a', dispatchId: 'disp-1' } } })
+    assert.equal((await post(tokenA)).status, 401, 'a revoked token is refused')
+    assert.equal((await post('forged')).status, 401)
+    dispose()
+  })
+
+  it('the identity registry never logs or echoes a token', () => {
+    const registry = createCliIdentityRegistry()
+    const minted = registry.issue({ botId: 'bot-a', dispatchId: undefined })
+    assert.equal(JSON.stringify(registry.resolve(minted)).includes(minted), false)
+    assert.ok(minted.length >= 32)
+  })
+})
+
+describe('host/cli dispatcher with a bound identity', () => {
+  let h: AppHarness | undefined
+  after(async () => { await h?.cleanup() })
+
+  it('bot A\'s token cannot write bot B\'s memory / items / hand-offs, and a worker token cannot report for another dispatch — all refused as unauthorized before any Facade call', async () => {
+    h ??= await createAppHarness()
+    const app = h.app()
+    const bound = createCliDispatcher({ app })
+    const alice = await app.facade.bots.create({ name: 'Alice' })
+    const bob = await app.facade.bots.create({ name: 'Bob' })
+    const room = await app.facade.rooms.create({ name: 'identity', memberIds: [alice.id, bob.id], replyMode: 'mentions' })
+    const asAlice: CliIdentity = { botId: alice.id, dispatchId: undefined }
+    const asWorker: CliIdentity = { botId: alice.id, dispatchId: 'disp-1' }
+    await assert.rejects(
+      bound('memory-write', { botId: bob.id, delta: 'Alice pretends to be Bob' }, asAlice),
+      (error: unknown) => error instanceof BotRoomsError && error.code === 'unauthorized' && /bound to bot/u.test(error.message),
+    )
+    assert.equal(await app.facade.bots.readMemory(bob.id), '', 'nothing was written to the other bot')
+    const bobsItem = await app.facade.items.create({ roomId: room.id, ownerBotId: bob.id, title: 'Bobs', actor: { kind: 'human' } })
+    await assert.rejects(bound('item-update', { botId: bob.id, itemId: bobsItem.id, comment: 'not mine' }, asAlice), /unauthorized/u)
+    await assert.rejects(bound('item-ask', { botId: bob.id, itemId: bobsItem.id, questions: [{ prompt: 'Q?', options: ['a'] }] }, asAlice), /unauthorized/u)
+    await assert.rejects(bound('handoff-reply', { botId: bob.id, handoffId: 'turn:x:y', accept: true }, asAlice), /unauthorized/u)
+    await assert.rejects(bound('worker-done', { dispatchId: 'disp-2', subject: 's', body: 'b' }, asWorker), (error: unknown) => error instanceof BotRoomsError && error.code === 'unauthorized' && /bound to dispatch/u.test(error.message))
+    // A bot session (no dispatch) may not use the worker verbs at all.
+    await assert.rejects(bound('progress', { dispatchId: 'disp-1', text: 'step' }, asAlice), /unauthorized/u)
+    // Its own identity works end to end.
+    await bound('memory-write', { botId: alice.id, delta: 'from my own process' }, asAlice)
+    assert.ok((await app.facade.bots.readMemory(alice.id)).includes('from my own process'))
+    // Through the route: the same call answers 403 (forbidden, the token itself is valid).
+    const registry = createCliIdentityRegistry()
+    const tokenA = registry.issue(asAlice)
+    const web = fakeWebServer()
+    const dispose = registerCliRoutes(web as unknown as Pick<WebServer, 'register'>, { token, resolveIdentity: registry.resolve, dispatch: bound, log: () => undefined })
+    const handler = web.routes.get(`${CLI_PREFIX}/memory-write`)?.handler as Handler
+    const req = new FakeRequest('POST', `${CLI_PREFIX}/memory-write`, JSON.stringify({ botId: bob.id, delta: 'forged' }), { remoteAddress: '127.0.0.1' })
+    req.headers[CLI_TOKEN_HEADER] = tokenA
+    const res = await call(handler, req)
+    assert.equal(res.status, 403)
+    assert.equal(res.json.code, 'unauthorized')
+    assert.equal(res.body.includes(tokenA), false)
+    assert.equal(await app.facade.bots.readMemory(bob.id), '')
+    dispose()
   })
 })
 

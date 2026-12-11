@@ -219,3 +219,119 @@ Paths: `dsh/…` = deepseek-harness root；`bsb34/…` = `dsh-better-sidebar@0.3
 | F-9 | `tests/dispatch/worker-flow.test.ts`：dispatch 记录 `succeeded` 后，改为 `waitFor` 卡片 `done` 与工单 `commented` 事件，不再立刻读 | `report()` 的顺序是 记录 → 卡片 → 工单事件（I8 先保证 exactly-once），投影晚一拍是设计使然；全量并发跑时偶尔先读到旧值（单独跑 3 次全绿） | `host/dispatch/index.ts:192-217` |
 | F-10 | `tests/cli-acp/fake-acp-server.mjs`：`process.stdout` 的 `EPIPE` → `exit(0)` | worker-done 落库后 host 立即关管道，假 agent 之后的 `send` 撞 EPIPE 把子进程炸掉，在日志里留下噪声 | — |
 | F-11 | 真机复验结论：Q3（面板）、Q4（右栏两 tab 经 better-sidebar）均为 ✅，见 `VERIFICATION.md`「F · 复验」；「late betterSidebar 激活」仍只有单测（`tests/client-infra/*`），真机上是服务先于本插件就绪的路径 | 冒烟截图与控制台零错误 | `verification/smoke-*.png` |
+
+## 终审处理 · client（C，2026-12-11）
+
+意见清单：`docs/ref/review-final-client.json`（11 条；其中「系统帖重试按钮」与 host 清单同一条）。本节只处理 client 侧，外加让按钮落地所必需的最小 host / 协议改动（协议改动已登记 `CONTRACT-CHANGE-REQUESTS.md`「Applied by C」）。按任务约定 UI 行为不写单测：协议映射、store 纯函数与 host 路径各有测试，每条「修复」给出可执行的证据；**本阶段没有真机复验**。
+
+### 终审处理
+
+| 编号 | 问题一句话 | 处理（修复 / 驳回 + 证据） |
+|---|---|---|
+| C-1 | 右栏「Bot 工单」带新建表单（标题 / owner / 「新建工单」，发 `item.create`），违反决定 6「右栏只做概览」 | 修复。`client/tabs/ItemsTab.tsx` 删除表单与 `useState` / `runCommand`；`items.title` / `items.owner` / `items.create` 与 `toast.itemCreated` 文案删除。`item.create` 命令保留在协议里（host 已实现、`tests/protocol` 覆盖），只是不再有任何视图发送它——登记为「保留、无 UI 调用」。原型 `dsh-bots-prototype.html:421`「概览：新建 / 改状态由 bot 在消息流里完成。」现为 tab 的第一行 |
+| C-2 | ItemRow 每行有状态下拉与「标完成」「取消工单」按钮（发 `item.transition`） | 修复。同文件：只剩编号、标题、状态徽标（本地化 `items.status.*`）、owner、完成标准、链接、提问状态；`items.markDone` / `items.cancel` / `toast.itemMoved` 删除。原型 `itemHTML()`（`:429-436`）只读。人侧强制关闭仍可经协议 `item.transition{force}`，但右栏不提供入口 |
+| C-3 | 房间头切到「指定成员」时单成员自动选中，违反决定 7「必须手选」 | 修复。`client/panel/RoomHeader.tsx` 删除 `members.length === 1` 分支，任何成员数都弹同一个 `<select>`（`data-bot-rooms-designated-picker`）；未选就关闭（blur）时 toast `form.pickDesignated`，不发 `room.setReplyMode`。host 侧本就拒绝无 designated 的 bot 模式（`host/rooms/index.ts` `setReplyMode` → `NotMember`）。`VERIFICATION.md` 的「auto-picked Alice」预期已改写 |
+| C-4 | 提问卡 `choices` 是跨题共享的扁平列表：单选可累加、多题串选、多选超 5 被 schema 拒 | 修复。状态改为 `Record<题序, string[]>`（`client/cards/Cards.tsx`）：单选再次点击替换、多选 toggle（上限 = 该题选项数，即 ask 定义）；提交经 `shared/domain/items.ts` `answerEntries(questions, choices)` → **每题一条、按题序**的 `string[]`：单选 = 标签，多选 = 选项序 `a、c`，多题时 `题干 → 选择`（`quickReplyText` 语义）。协议 `answers: string[]` 形状不变，上限 `askQuestionsMax` 恰等于题数，条目加 `.min(1)` 拒空；有题未选时提交禁用并提示 `card.answerAll`。证据：`tests/domain/answer-entries.test.ts`、`tests/protocol/notice-resend.test.ts` |
+| C-5 | better-sidebar tab 在主面板 React 树外，`useToast()` 落到空实现，reveal 失败 / 命令被拒静默 | 修复。`client/tabs/tabComponents.tsx` `wrap()` 加 `<ToastProvider>`；`.br-tab { position: relative }` 让 `.br-toasts` 锚到 tab，`.br-toast` 带 token 回退值（tab 在 `.br-root` 之外） |
+| C-6 | 工单概览缺原型的完成标准 / 链接 / 提问状态 | 修复。`ItemRow` 增「完成标准：…」、链接 chip（`linkLabel`）、`AskLine`：`ask.state === 'open'` → 「🙋 在消息流作答」（`scrollToPost`，`client/stream/scroll.ts`，≤ 50 轮 × 20 ms 有界，找不到 toast `items.postNotLoaded`），提问卡 `answered` → 「✓ 已答：…」。已答与否以消息流里的提问卡为准（原因见下「遗留」） |
+| C-7 | cli-acp 后端在 UI 不可达（`NewBotForm` 硬编码 dsh-agent，`patch` 无 `agent`） | 修复。`UpdateBotCommandSchema.patch` += `agent?`；`client/panel/agentDraft.ts`（draft ↔ wire）+ `AgentFields.tsx`（选择器），`NewBotForm` 与 `BotEditor` 共用；编辑器只在绑定变化时发 `patch.agent`，cli-acp 无命令时保存禁用并提示；`backendUnavailable` 的 bot 显示原因。新建表单被拒时不再自动收起。证据：`tests/client-infra/agent-draft.test.ts`、`tests/protocol/notice-resend.test.ts`、`tests/bots/bot-agent.test.ts` |
+| C-8 | K1 补充：`ItemsTab` 文件头注释自述「A human creates items … and moves statuses here」，与决定相反 | 修复。头注释改为「只展示；新建 / 改状态在消息流」；`RoomHeader` / `Cards` / `Stream` / `tabComponents` 头注释同步到新行为 |
+| C-9 | 系统帖写着「可点重试交接」「请手动重发」，但 client 没有按钮（`handoff.retry` 无 UI 调用，重发命令不存在） | 修复（含最小 host 改动）。系统帖结构化：`Post.notice?`（domain / record / DTO；`handoff-incomplete{turnOpId}` \| `mail-failed{itemId, eventId}`），`host/rooms` F31 与 `host/items` 放弃邮标两处带上；新增命令 `item.resend{itemId,eventId}` → `items.resend`：只接受 `failed` 且 owner 在房间的邮标，重置为 owed{attempts:0} 并 `kick()`（一次点击 = 一轮有界重试，其余一律拒绝）。`Stream` 的 `SystemPost` 按 `notice.kind` 渲染「重试交接」（发 `handoff.retry`）/「重发」，host 受理后按钮停用，拒绝则 toast。证据：`tests/handoff/handoff-notice.test.ts`、`tests/items/item-resend.test.ts` |
+| C-10 | 提问卡多题答案无法对应题目（与 C-4 同一问题的另一份描述） | 修复，同 C-4 |
+| C-11 | BotLight 缺 `workerRunning`：有 worker 在跑却显示灰点 | 修复。`/state` += `dispatches?`（当前房间，`host/api/service.ts`）；store 持有 `dispatches`，`dispatch` 变更事件标脏并经 `/resource?kind=dispatch` upsert（`reducer.ts` `selectWorkerRunning`，他房间的页只清脏标记）；`Shell.tsx` BotLight 优先级改为 waiting（审批**或提问**待答，设计 4.3）> workerRunning > thinking > error > idle。证据：`tests/client-infra/store-dispatch.test.ts`、`store-reducer.test.ts`（期望已更新） |
+| C-12 | （REPORT §4 已知问题）拒发 toast 显示宿主原文 `MentionInvalid: @ at 0` | 修复。`client/panel/refusal.ts` `refusalText`：按 code 查本地化句子；`invalidRequest` 与没有句子的 code 只引用去掉 `Code: ` 前缀的 detail，无 code 的失败保留自身 message；`runCommand` 增 `t` 参数（所有调用点已改）并返回 host 是否受理。证据：`tests/client-infra/refusal.test.ts` |
+
+### 顺手修掉的问题
+
+| 现象 | 根因 | 处理 |
+|---|---|---|
+| 「重发」测试一跑，该房间的执行器卡死，直到 dispose 才报 `plugin disposed` | host 侧 F32 的新路径在**执行器内**（`wake` 处理器）调用 `items.owe(…, 'failed')`，而 `markOwed` 会 `await` 一条只有本执行器能执行的 `system-post`（I18：执行器从不等自己的队列） | `host/items/index.ts` `markOwed` 的放弃通知改为 `void systemPost(...)`（只请求、不等待；失败仍由 `systemPost` 的 catch 记日志，不吞），`owe` 的注释改为「已请求」。证据：`tests/items/item-resend.test.ts` 先红后绿 |
+
+### 遗留（未修，需 host 侧或真机）
+
+- `item.ask.state` 在人回答后仍是 `open`（`host/rooms` 的 `item-answer` 只改提问卡与追加事件），概览的「已答」只能靠消息流里的提问卡判断；要让它落在工单上需给 `ASK_STATES` 加值并在 `item-answer` 里改状态。
+- 本节的 UI 行为（概览、手选指定成员、提问卡、重试 / 重发按钮、后端选择器、右栏 toast、BotLight）只有类型检查 + 纯函数 / host 路径测试，没有真机点击。
+
+## 终审处理 · host（H，2026-12-11）
+
+意见清单：`docs/ref/review-final-host.json`（28 条，按文件顺序编号 H-1…H-28）与 `docs/ref/review-final-other.json`（H-29）。规则：block 与 major 全部修复，minor 全部修复（其中两条是同一问题的两份描述）；每个修复配单测（`tests/<module>/`），`pnpm typecheck && pnpm test` 全绿（362 / 362，连跑两遍）。本阶段没有真机复验；协议 / 冻结契约的改动登记在 `CONTRACT-CHANGE-REQUESTS.md`「Applied by H」。
+
+### 终审处理
+
+| 编号 | 问题一句话 | 处理（修复 / 驳回 + 证据） |
+|---|---|---|
+| H-1 (major) | 人在提问卡的回答不进入被唤醒 bot 的回合正文（`item-answer` 只写 `data.answers`，`wakeInfo` 退化为事件名 `commented`） | 修复。`host/rooms` `item-answer` 的 `commented` 事件带 `note: answerNote(answers)`（`host/items` 导出，`人已回答：…`，答案条目按 C-4 的「每题一条」原样拼）；`wakeInfo` 对只有 `data.answers` 的旧事件也渲染同一句。证据：`tests/app/final-review.test.ts`「the human's answer reaches the owner's wake body」断言正文含 `人已回答：dev` 且不含 `\ncommented` |
+| H-2 (major) | CLI `item-update --title/--description` 只追加 `edited` 事件、不改字段 | 修复。改走 `facade.items.edit`（`edited` 事件 + 字段 + 长度 / NotOwner 守卫，`mail:null`）。证据：`tests/cli-acp/cli-routes.test.ts`「item-update --title / --description change the record through items.edit」断言 `recordOf(itemId).title === 'final'`、恰好一条 `edited` |
+| H-3 (minor) | JSON-RPC 读循环串行 `await dispatch`，权限请求等人期间后续帧全部堆在缓冲区 | 修复。`host/backends/cli-acp/jsonrpc.ts` `dispatch` 对带 id 的对端请求不再阻塞读循环（独立 promise 写回结果 / 错误），并发对端请求 ≤ `maxPending`（超出立即回 `-32603`），通知仍内联处理；对端已关闭时的写失败走 `onHandlerError`。证据：`tests/cli-acp/jsonrpc.test.ts`「a peer request waiting for its answer never holds the read loop」「bounds concurrent peer requests」 |
+| H-4 (minor) | `outputs` Map（probeReply）只 set 不 delete，回复正文永久驻留 | 修复。两个后端（`backends/dsh-agent`、`backends/cli-acp`）都改为有界：超过 `globalPendingTurnsMax` 条时淘汰最旧一条（F18 只需要重启前最后一回合）。与 H-27 同一问题 |
+| H-5 (minor) | 进度合并 flush 竞态：定时器 flush 与 `report()` 的 flush 读到同一份 steps，后者覆盖前者 | 修复。`host/dispatch` `flush(dispatchId)` 按 DispatchId 串行（`flushing` 链），第二次 flush 在第一次的 card-patch 被执行器应用**之后**才读卡；`report()` 经 `flush` 本身清掉定时器。证据：`tests/dispatch/final-review.test.ts`「a progress flush racing worker_done keeps every step」 |
+| H-6 (minor) | 无工作目录的 cli-acp bot 默认 cwd 落在 `$DSH_HOME/dsh-bot-rooms-cwd/`，违反决定 13 | 修复。删掉适配器内的默认值（无 cwd 且无 `fallbackCwd` → `BackendOpenError('config')`）；`host/backends/index.ts` 的默认改为 `dataPath('dsh-bot-rooms', 'cwd', bot.id)`（复用 `storage/dsh-home.ts`）。证据：`tests/cli-acp/cli-acp.test.ts`「through the registry the scratch cwd is $DSH_HOME/data/dsh-bot-rooms/cwd/<botId>」 |
+| H-7 (minor) | 启动顺序：`rooms.recover()` 先 enqueue handoff-eval（会 `addPending`），`turns.recover()` 再 `pending = 0` 把它抹掉 | 修复。`rooms.recover()` 拆成 `recover()`（索引 + I10 + 过期审批卡）与 `recoverHandoffs()`（F34 补投）；`app.recover()` 顺序改为 rooms.recover → turns.recover → rooms.recoverHandoffs。先重算计数再发 handoff-eval，无窗口可抹。证据：结构修复；`tests/handoff/handoff.test.ts` F34 用例仍绿，`tests/app/final-review.test.ts` 多个用例断言恢复后 `pendingCount() === 0` |
+| H-8 (minor) | `addMember` 对「已是成员」抛 `NotMember`（语义相反） | 修复。改为 `invalidRequest`；`host/facade.ts` 注释同步。证据：`tests/app/final-review.test.ts`「addMember of a member already in the room is invalidRequest」 |
+| H-9 (**block**) | F3/F4 与投递崩溃路径不释放全局待投递预占，累计 100 次后永久 429 | 修复。`turns.settle` 成为唯一结算口：回合仍为 `reserved` 时 `releasePending(1)`（I17「恰好一次 add、恰好一次 sub」），open 失败 / bot 被删 / 成员被移出 / `pump().catch` 崩溃 / F17 耗尽 / `cancel(reserved)` 全部经它；`cancel` 去掉自己那次 sub；`recover()` 对**每个** reserved 回合先 +1 再由 settle −1（含耗尽的）。证据：`tests/app/final-review.test.ts`「block: a backend that fails to open releases the global reservation every time — N failures leave pendingCount() at 0」（5 次失败后计数 0，随后恢复可再发）、「cancelling a reserved turn releases its reservation exactly once」、I20 / F17 用例各自断言 `pendingCount() === 0` |
+| H-10 (major) | F32 `reOwe` 语义反了：wake 处理器把邮标改 owed/failed 后正常返回，泵随即 `markSent` 覆盖成 `sent` | 修复。wake 处理器不再自行退避：`GlobalTurnQueueFull`（F32）原样抛出，由泵的 catch 用 `nextMailAttempt` 做 F26 退避（先重读事件，非 `owed` 则不覆盖）；`NotMember`（owner 已不在房间）→ `owe(failed, 文案)` 并返回 `{sent:false}`，泵只在 `sent !== false` 时 `markSent`，且 `markSent` 只把仍为 `owed` 的邮标改 `sent`。放弃通知复用 `markOwed` 的 `mail-failed` 通知（带「重发」按钮），文案由调用者给出。证据：`tests/app/final-review.test.ts` 两条 F32 用例（满计数 → 仍 owed、attempts=1、有退避；owner 离开 → failed、一条通知带正确 notice、`resend` 先拒后成） |
+| H-11 (major) | cli-acp 握手失败后子进程泄漏：catch 先置 `disposed=true`，`teardown` 首行直接返回 | 修复。catch 不再预置标志，只调 `teardown(target)`（由它置位并走 stdin EOF → `waitForExit` → `terminate` 阶梯，连接关闭由 `teardown` 自己做）。证据：`tests/cli-acp/cli-acp.test.ts`「F4: a handshake the agent never answers times out and the child goes through the teardown ladder」断言 stdin 已 EOF、子进程已退出或被 terminate |
+| H-12 (major) | CLI 身份完全来自请求体，所有子进程共用一个 token，可跨 bot 写记忆 / 改工单 / 替人答交接 / 冒认 worker | 修复。`host/cli` 新增 `createCliIdentityRegistry`（仅内存、≤ 128、淘汰最旧）：每次 spawn 由 cli-acp 适配器 `issueToken({botId, dispatchId})` 铸独立 token 注入 `DSH_BOT_ROOMS_TOKEN`（覆盖共享 env 里的同名项），`teardown` 时 `revokeToken`；路由把非全局 token 反查为身份，`createCliDispatcher(verb, body, identity)` 以身份为准：`botId` / `dispatchId` 与身份不符 → `unauthorized`（路由回 403）且在任何 Facade 调用之前；bot 会话（无 dispatchId）不得用 worker 动词；`host/index.ts` 的子进程 env **不再**注入全局 token 与 `cli.json` 路径（全局 token 只给终端里的本机用户，ADR-13）。已知边界：同一 uid 的进程仍可直接读 `cli.json`（ADR-13 接受的「泄漏可冒充」）。证据：`tests/cli-acp/cli-routes.test.ts`「caller identity」「dispatcher with a bound identity」（bot A 的 token 改 bot B 记忆 → 403、B 的记忆为空）、`tests/cli-acp/cli-acp.test.ts`「each spawn gets its own CLI token…teardown revokes it」 |
+| H-13 (major) | F17「attempts ≥ 3 → failed + 系统帖」未实现；重放并发 ≤ 8、退避未实现 | 修复。`turns.recover()` 对 `reserved && attempts ≥ turnAttemptsMax` 的回合 `settle(failed)` 并投系统帖「重放 3 次仍未完成」；重放改为 `replayQueue` + `replaying` 信号量，≤ `replayConcurrencyMax`（8）个在途，每个 settle 后放下一个（`replayRetryDelaysMs` 删除：重放期间的重试退避就是 `openSession` 的 `backendOpenRetryDelaysMs`，同为 2 s / 6 s，登记契约变更）。证据：`tests/app/final-review.test.ts`「F17: a reserved turn that already used its replays…」「F17: the startup replay keeps at most `replayConcurrencyMax` turns in flight」（10 个 bot、100 个 reserved，重启后恰好 8 个投递，计数 100 − 8） |
+| H-14 (major) | handoff-eval 多目标部分失败：先 reserve 的回合被丢弃，重试时 `reserveFresh` 把它当已存在过滤，永不投递 | 修复。成功路径改 `pushReservedHandoffTargets`：对 plan 的**全部**目标取仍为 `reserved` 的回合入 FIFO（含上次失败留下的、F34 启动重放已持有的）；重复入队至多一次，pump 对已离开 `reserved` 的孪生条目直接丢弃（I-5 的计数不变）。失败路径仍不 push（F31：无人被 commit，目标回合留给重试 / F17，正文不会缺 mail 事实）。证据：`tests/app/final-review.test.ts`「F31: when the second target cannot be reserved, the retry delivers both targets」（计数卡在 99 → 第二个 `GlobalTurnQueueFull` → 重试后两目标各投递一次，Bob 的正文含 `Alice mentioned you`） |
+| H-15 (major) | 重启后 pending 审批卡永不结算（resolver 表是进程内存），按钮点了 `UnknownApproval` | 修复。`rooms.recover()` 扫每房间帖子，对 `approval && pending` 的卡投 `card-patch {state:'cancelled'}`（经执行器，唯一写卡路径）；重启后 `probeReply` 必为 unreadable（outputs 在内存），不存在「本可完成」的 pending 卡。BotLight 的 waiting 随之不再被过期卡点亮。证据：`tests/app/final-review.test.ts`「design 4.3 审批等待表: a card still `pending` after a restart is cancelled」（已决定的卡不动） |
+| H-16 (major) | F31/F32 的系统帖没有「重试交接 / 重发」按钮 | 修复（client 半边由 C-9 完成：`Post.notice` 结构化 + `item.resend` 命令 + `Stream` 按钮）。H 侧补上遗漏的一环：`host/rooms` 的 `system-post` 处理器此前丢弃了 `cmd.notice`，现转交 `appendSystem`，否则 C 的通知永远落不了帖。证据：`tests/handoff/handoff-notice.test.ts`、`tests/items/item-resend.test.ts`（C）与 H-10 的 notice 断言 |
+| H-17 (major) | 同 H-2，并指出 `--note/--comment` 的 `mail:true` 让 owner 自己唤醒自己 | 修复。`--to` + `--note` 仍是 `transition`（owner 自己不欠 mail）；无 `--to` 的 `--note` 与 `--comment` 改为 `mail:false`（与工具描述「Comments do not wake anyone」一致；CLI 的调用者只能是 owner，I7）。证据：`tests/cli-acp/cli-routes.test.ts`「item-update --title / --description …」（两条 commented 事件 `mail === null`） |
+| H-18 (major) | F2 超时结算为 `cancelled`，没有重试按钮 | 修复。`deliver` 的 abort 分支区分原因：`controller.signal.reason === 'timeout'` → `{kind:'failed', reason:'timeout'}`；`turnFinished` 对 failed+timeout 写「已超时取消（…分钟内未回复），可点「重试」」。`TurnsDeps.turnRunMaxMs`（`AppOptions.turnRunMaxMs`）仅供测试缩短预算。证据：`tests/app/final-review.test.ts`「F2: a turn that runs out of its budget is settled `failed`…」（`error === 'timeout'`、通知文案、随后 `retry` 成功） |
+| H-19 (major) | F3/F4 路径 `attempts` 不 +1，人可无限重试 | 修复。`settle(operationId, settlement, {countAttempt})`：回合仍为 `reserved` 时 `attempts+1` 并落盘；open 失败、bot 被删、崩溃路径传 `countAttempt:true`（已 `delivered` 的回合不重复计数）。证据：`tests/app/final-review.test.ts`「F3 / F4: an open failure counts as an attempt…」（三次失败后 `retry` 抛 `attempts 3 >= 3`） |
+| H-20 (minor) | 审批 callId 信任 agent 值：同 callId 覆盖前一个 resolver；`DuplicateApproval` 在卡落盘后才抛，留下孤儿 pending 卡；回退 target 不校验 botId | 修复。卡 id 由 host 铸：`<turnOpId>#<toolCallId>`（两个 agent 都说 `call-1` 也不再共享一张卡）；同一回合同一 call 再次请求返回同一个 Promise（`resolvers` 存 promise）；`approval-requested` 处理器先查 `pending()`，已有即返回原 postId，不再在卡落盘后抛 `DuplicateApproval`，`record` 失败则把卡改 `cancelled`；回退 target 仅当其 `botId` 等于本 bot。`tests/cli-acp/approval-loop.test.ts` 改为从卡上读 callId（浏览器就是这么做的） |
+| H-21 (minor) | 系统队列满时用无上限的 25 ms `setTimeout` 轮询等待，dispose 后仍可能推进去 | 修复。改为每房间有界等待列表（≤ `roomSystemQueueMax`，再多的立即 `RoomQueueFull`），`drain` 每轮先 `admit()`；`dispose()` 拒绝全部等待者。无单独用例：需要把 16 个系统槽全部占满并卡住执行器，结构上不再有定时器与无界等待 |
+| H-22 (minor) | worker 池 check-then-act（计数与 `table.create` 之间 await 了 `worktree.prepare`）；`create` 之后的写失败不走 `failOpen`；worktree 建好后无回滚 | 修复。`reservedSlots` 在首个 await 前占位（失败 / 记录存在后释放）；`table.create` 之后的任何失败：记录仍 `running` 则 `failOpen`，并 `worktree.remove`（只有从未跑过 worker 的 dispatch 才删目录，跑过的不删——未提交的工作是用户的）。未做：5.3「扫 worktree 目录」的孤儿清理（需要 dsh-home 下的目录扫描，且 `unknown` 的 dispatch 其 worker 可能仍活着），记为 open issue。证据：`tests/dispatch/final-review.test.ts`「pool: four concurrent starts…admit three」「a dispatch whose worker never opened gives its worktree back」 |
+| H-23 (minor) | ask 开卡超时后重试会再投一条 `item-ask`，超时的那条稍后写出第二张永远无法 attach 的孤儿卡；启动恢复只重投一次 | 修复。`rooms` 的 `item-ask` 处理器：该 ask 已有 `open` 卡时直接返回它的 postId（不再写第二张）；`items.attachQuestion` 把同一物品其他 `open` 提问卡 patch 为 `cancelled`（经执行器）；`ask()` 与 `recover()` 共用 `writeQuestionCard`（30 s 开卡超时 + 3 次 5/15/45 s 退避）。证据：结构修复；`tests/items/items.test.ts` ask 用例仍绿 |
+| H-24 (minor) | `importPack` 整文件覆盖 MEMORY 绕过每 bot 串行队列（I13） | 修复。`enqueueMemoryWrite(botId, write)` 成为 MEMORY.md 唯一入口（append 与 import 都经它、同一 `memoryQueueMax` 上限、同一 tails 链）。证据：`tests/bots/bots.test.ts`「importPack's whole-file MEMORY write runs in the per-bot serial queue」（append 在途时 import 等待，最终内容 = import；满队列拒绝 import） |
+| H-25 (minor) | F22 去重只对已完成的命令生效，在途期间同 commandId 会执行两次 | 修复。`host/api/service.ts` `dispatch` 维护 `inFlight: Map<commandId, Promise>`，重复到达返回同一 Promise，settle 后清理。证据：`tests/api/final-review.test.ts`（在途的 `bot.import` 派发两次只写一次 SOUL、同结果；抛错的命令不记录、同 id 可重跑） |
+| H-26 (minor) | 同 H-3，并指出设计 4.4「解析队列 64 + 背压」不存在 | 修复，同 H-3：对端请求的并发上限就是 64（`DEFAULT_MAX_PENDING`），超出的立即回 `-32603`；通知内联处理、请求不阻塞读流，所以不需要暂停读流的背压 |
+| H-27 (minor) | 同 H-4（cli-acp 侧 `outputs`） | 修复，同 H-4 |
+| H-28 (minor) | 成员被移出后，其已 reserve / 已在 FIFO 的回合仍会投递并在该房间落回复 | 修复。`deliver` 开头核对 `roomMembers(roomId)`：房间不在 → `cancelled('room removed')`，bot 已非成员 → `cancelled('bot left the room')`，经 `endUndelivered`（settle + `turn-finished` → 系统帖「已取消（…）」），不记 attempt、预占释放。证据：`tests/app/final-review.test.ts`「I20: a member removed between reserve and delivery keeps no claim on the room」 |
+| H-29 (other, minor) | `package.json`：host bundle 运行时 import `dsh-brand` / `dsh-llm`，但二者只在 devDependencies | 修复。两者加入 `peerDependencies`，范围同 `engines.dsh`（`>=0.2.2-rc.3 <0.3.0`；本机 checkout 两者都是 0.2.3-alpha.4）。`tests/scaffold/package.test.ts` 仍绿 |
+
+### 修复中暴露并一并处理的问题
+
+| 现象 | 根因 | 处理 |
+|---|---|---|
+| F32「owner 已不在房间」用例一跑就卡 5 s | 见 C「顺手修掉的问题」：从执行器内 `owe(…,'failed')` 不得 `await` 本执行器的 `system-post` | 保留 C 的 `void systemPost`；H-10 的 wake 处理器改为把文案交给 `owe(…, 'failed', postText)`，不再自己另写一条帖（否则同一事件两条放弃通知） |
+| 单测「F4 握手失败」等不到子进程 `exitCode` | 被 SIGTERM 结束的子进程 `exitCode` 保持 `null`、`signalCode` 为 `SIGTERM` | 断言改为 `exitCode !== null || signalCode !== null` |
+| `turns.recover()` 若只对「将重放」的回合 +1，耗尽回合 settle 时会多减一次 | `settle` 对 reserved 回合一律 `releasePending(1)` | `recover()` 对每个 reserved 回合都 +1（含耗尽的），由 settle 对称地 −1 |
+
+### 遗留（未修）
+
+- H-22 的一半：5.3「扫 worktree 目录」的孤儿清理未做；跑过 worker 的 dispatch 结束后不删 worktree（可能含未提交工作，删了是数据丢失）。
+- H-12 的边界：同一 uid 的子进程仍能直接读 `~/.dsh/dsh-bot-rooms/cli.json` 拿到全局 token；要彻底封死需把全局 token 也按 profile / 会话隔离（REPORT 已知问题 F-8 同根）。
+- H-21 无专门用例（需要占满 16 个系统槽并卡住执行器）。
+- 真机：每个子进程独立 token 后 `bin/bot-rooms.mjs` 走 env token 的路径只在假 agent（`tests/dispatch/worker-flow.test.ts`）上验过，真实 ACP agent 未验（REPORT 未验证项 #7）。
+
+## 终审处理 · V 终验收（2026-12-11）
+
+输入：`docs/ref/review-final-host.json`（H-1…H-28）、`review-final-other.json`（H-29）、`review-final-client.json`（C-1…C-11，含两条重复描述）、`review-final-issues.json`（终审前的原始清单：client 16 条 + host 23 条，是上面三份的子集与重排）。做法：逐条回到代码与测试核对，而不是只读 C / H 两节的结论；漏掉的补修，驳回的写明理由。真机复验记录在 `VERIFICATION.md`「终审复验」与 `docs/verification/smoke-2026-12-11-v/`。
+
+### 逐条核对结果
+
+- **host 29 条**：每条声称的测试名都在全量运行里以 ✔ 出现（H-9 `releases the global reservation every time`、H-19 `an open failure counts as an attempt`、H-18 `runs out of its budget`、H-13 两条 `F17`、H-28 `I20`、H-14 `F31`、H-15 `pending\` after a restart`、H-1 `human's answer reaches the owner`、H-2 / H-17 `item-update --title`、H-3 / H-26 `never holds the read loop` + `bounds concurrent peer requests`、H-5 `keeps every step`、H-6 `scratch cwd`、H-8 `already in the room is invalidRequest`、H-22 `pool: four concurrent` + `gives its worktree back`、H-24 `importPack's whole-file`、H-12 `each spawn gets its own CLI token` + `caller identity` + `bound identity`、H-11 `handshake the agent never answers`、H-10 两条 `F32`、H-25 `tests/api/final-review.test.ts`）；代码侧抽查了 `host/turns` 的 `settle`（reserved → `releasePending(1)`，`countAttempt` 只对 reserved 生效）、`recover`（耗尽回合 `settle(failed)` + 重放信号量 ≤ 8）、`deliver` 开头的成员核对与 `signal.reason === 'timeout'`，以及 `host/rooms` 的 `admit` / `waiting` / `markSent` / `pushReservedHandoffTargets` / `recoverHandoffs`。H-21 是唯一没有测试的一条，见 V-1。
+- **client 11 条**：`client/tabs/ItemsTab.tsx` 内没有 `runCommand` / `<form>` / `<select>` / `<button type=submit>`，`client/` 全目录没有 `'item.create'` / `'item.transition'` 的发送方；`RoomHeader` 无 `members.length === 1` 分支，`data-bot-rooms-designated-picker` 在任何成员数下弹出；`Cards` 的选择按题存（`Record<number, readonly string[]>`）并经 `answerEntries` 提交；`tabComponents` 的 `wrap()` 自带 `ToastProvider`；`Stream` 的 `SystemPost` 按 `notice.kind` 发 `handoff.retry` / `item.resend`；`Shell` 的灯经 `selectWorkerRunning`；`agentDraft` / `AgentFields` 提供后端选择；`refusalText` 负责本地化拒发。真机上被服务的 bundle 含 `data-bot-rooms-designated-picker`、`item.resend`、`cli-acp`，不含 `data-bot-rooms-form="item"`。
+
+### 终审处理
+
+| 编号 | 问题一句话 | 处理（修复 / 驳回 + 证据） |
+|---|---|---|
+| V-1 | H-21（系统队列满时的有界等待列表）修了但没有测试 | 修复（补测试）。`tests/app/final-review.test.ts`「final review · rooms executor (H-21)」两条：① 卡住执行器后依次投 1 条在跑 + 16 条入队 + 16 条等待，第 33 条立刻 `RoomQueueFull: … 16 system waiters`，放行后 33 条**按序**落地，随后队列恢复可用；② 同样占满后 `dispose()`，全部等待者以 `plugin disposed` 被拒、不挂起，重启后的新执行器照常服务。执行器是用 `facade.posts.append`（`rooms` 持有的同一个 posts 对象）上的闸门卡住的，不引入新的测试钩子。反向证据：把 `enqueue` 里的上限判断临时改成恒假，第一条用例即红（第 33 条不再被拒，直到清理时才以 `plugin disposed` 结束），还原后恢复绿 |
+| V-2 | 真机复验新发现：成员行在 better-sidebar 的宽栏（680 px）里「移出」被推到最右边，且落在路径行的下一行（F-6 只按 300 px 主面板修过） | 修复。`client/styles.css` `.br-member`：轨道改为 `20px minmax(0, max-content) auto` + `justify-content: start`（名字列不再吃掉剩余宽度），按钮加 `grid-row: 1`（自动布局原本会把它放到跨整行的目录行之后），名字加省略号。真机量过：宽栏里按钮 x 从 1446 变为 1009（名字右缘 911），与名字同一行；300 px 主面板里名字 y 316 / 按钮 y 312。截图 `verification/final-13`、`final-10` |
+| V-3 | H-22 后半：5.3「扫 worktree 目录」的孤儿清理未做 | 驳回（本阶段不做，保留为已知问题）。理由：① `GitWorktree` 端口只有 `prepare(repo, branch)` / `remove(path)`，没有枚举；worktree 在 `<repo>/.agents/worktrees/<branch>`，没有 dispatch 记录就不知道它属于哪个仓库，也就无从 `git worktree remove`。② 能安全判定为孤儿的只有「连 dispatch 记录都没有」这一种（`worktree.prepare` 与 `table.create` 之间的崩溃窗口），其余留下的都是 `unknown` / `succeeded` 的派工，其目录里可能有 worker 未提交的工作——决定 12 把 worktree 交给 bot，自动删除是数据丢失。③ 新增目录扫描 + 端口方法属于设计级改动，终审阶段不做。H-22 已修的三部分（池子预占、`create` 之后失败回滚、从未跑过 worker 的 dispatch 回滚 worktree）有测试 |
+| V-4 | H-12 边界：同一 uid 的子进程仍可自己读 `~/.dsh/dsh-bot-rooms/cli.json` 拿全局 token | 驳回（遗留）。与已知问题 F-8 同根（token 文件跨 profile 共享）；要封死需把全局 token 也按会话隔离，属下一阶段。本阶段把能在真机上验的那一半验了：见 V-7 |
+| V-5 | C 遗留：人回答后 `item.ask.state` 仍是 `open`，概览的「已答」靠消息流里的提问卡 | 驳回（遗留）。`ASK_STATES` 是四层相等的状态枚举（I15，`tests/protocol/enums`），加 `answered` 牵动关闭守卫、F27 过期与客户端显示三处判断，而概览已经从提问卡派生出「✓ 已答」，对人不缺信息 |
+| V-6 | C 的 UI 行为「没有真机复验」 | 修复（复验）。真机点过：工单概览只读（主面板与 better-sidebar 两处都是 0 个 input / select / textarea / form / button）、指定成员必须手选（单成员也弹选择器、不选关闭即提示、手选后生效并落到 `/state`）、开头的无效 @（提示 + 本地化 toast、不落帖）、`@` 补全与「将唤醒」提示、代码块内 `@` 不唤醒、后端选择器、成员 tab 的路径（以上 toast 都出现在主面板）。better-sidebar tab 内的 toast（C-5）在右栏里没有触发场景，未验。仍未在真机出现：提问卡 / 审批卡 / worker 卡、系统帖的「重试交接」「重发」按钮、`workerRunning` 灯——都需要模型或真实 agent。见 `VERIFICATION.md`「终审复验」 |
+| V-7 | H 遗留：每个子进程独立 token 之后，cli-acp 的真实 spawn 路径只在假 agent 上跑过 | 修复（复验）。真机上从插件内部 spawn 了一个真实的 ACP 进程（`dsh --profile acp`，经新的后端选择器建 bot）：`backend.open {kind:"cli-acp"}` 握手成功 → `turn.delivered` → agent 以 `-32603` 回答 prompt（无模型凭据）→ `turn.failed` 映射正确 → 回合失败徽标 + 重试；`kill -TERM` dsh 后 `plugin.unloaded` → `backend.closed {clean:true}`，子进程数 0；日志里没有任何 token 形状的字符串。仍未验：Claude Code / Codex（本机没有）、agent 主动调用随包 CLI 的六个动词（需要模型） |
+| V-8 | `item.create` / `item.transition` 留在协议里但没有 UI 调用 | 驳回（保留，已登记）。host 已实现且有测试；本次复验正是用 `POST /api/cmd item.create` 给只读概览造数据，说明它作为脚本 / 宿主入口仍有用。产品决定禁止的是**右栏里的写入口**，不是命令本身 |
+| V-9 | REPORT / README / VERIFICATION 的测试数与状态停在终审前 | 修复。三份文档改为终审后的数字（365 / 365）与本次复验结论；`VERIFICATION.md` 新增「终审复验」一节，C 节里「未真机复验」的行指向它 |
+| V-10 | REPORT §1 一直标着 ⚠️ 的 I21「设默认路径后 bots 表无写事件」没有专门用例 | 修复（补测试）。`tests/app/final-review.test.ts`「I21: setting and clearing the room default path writes the rooms table only…」：给成员设自己的工作目录后设 / 清 / 再设房间默认路径，成员的 `workingDirs` 不变、房间默认已写、日志里没有 `bot.*` 事件且有 3 条 `room.defaultWorkingDir.set`；相对路径 → `invalidRequest` |
+| V-11 | 全量测试连跑时 `tests/dispatch/dispatch.test.ts` 偶发两条红（A5 读到邮标 `owed`、F12 读到卡片 `running`），单跑是绿的 | 修复（测试，产品代码不变）。两处都是「先落记录、投影晚一拍」的同一类时序（F-9 记过）：泵在 wake 命令返回之后才 `markSent`，而 wake 的 reserve 已经让投递开始；预算超时是先结算 dispatch 记录、卡片补丁再经执行器。三处立即读取（A5、F12、同一类的 F14 idle 卡片）改为 `waitFor` 投影。证据：修前 5 次全量里红 2 次（各一条），修后 dispatch 套件连跑 8 次、全量连跑 3 次全绿（365 / 365） |
+
+### 复验中的观察（未改代码）
+
+- cli-acp 回合失败（agent 的 `-32603`）后子进程**不**退出，是设计如此：失败在模型侧，agent 本身健康，留给 30 min 空闲拆卸；卸载时确认被干净拆掉（V-7）。
+- 系统队列的等待列表有界之后，极端饱和（执行器被卡住且已有 16 条在等）时新来的 `turn-finished` 会以 `RoomQueueFull` 被拒；`deliver` 的 catch 把该回合结算为 `failed`（原因即该错误，可重试）并记 `console.error`，不吞错、不丢回合，回复正文丢失。这是把「无上限轮询等待」换成有界等待的代价，记录在此。
+- 为到达 dsh 会话页，点了侧栏「新建会话」，在隔离 profile 的工作区「反代」下留下两个空会话（测试数据）。

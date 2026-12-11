@@ -57,6 +57,14 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   /** Progress coalescing (design 4.3): steps buffered per card, flushed at most once per second. */
   const buffered = new Map<string, ProgressStep[]>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** The flush in flight per dispatch (see `flush`). */
+  const flushing = new Map<string, Promise<void>>()
+  /**
+   * Pool slots taken by a `start` that has not written its record yet (the `git worktree add`
+   * await): the record count alone is check-then-act, so concurrent starts could both pass 3 / bot
+   * and 8 global. Released when the record exists (running or failed) or the start gave up.
+   */
+  const reservedSlots = new Map<string, string>()
 
   const requireRunning = (dispatchId: string): DispatchRecord => {
     const record = table.get(dispatchId)
@@ -65,20 +73,32 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     return record
   }
 
-  async function flush(dispatchId: string): Promise<void> {
-    const timer = timers.get(dispatchId)
-    if (timer !== undefined) clearTimeout(timer)
-    timers.delete(dispatchId)
-    const steps = buffered.get(dispatchId) ?? []
-    buffered.delete(dispatchId)
-    const record = table.get(dispatchId)
-    if (record === undefined || record.progressPostId === undefined) return
-    const card = deps.storage.posts.get(record.roomId, record.progressPostId)?.card
-    const existing = card?.type === 'worker' ? card.steps ?? [] : []
-    await deps.enqueueSystem(record.roomId, {
-      type: 'card-patch', roomId: record.roomId, postId: record.progressPostId,
-      patch: { steps: [...existing, ...steps.map((step) => ({ ...step }))] },
-    })
+  /**
+   * One card-patch per flush, serialized per dispatch: a timer flush still awaiting its executor
+   * slot and a `report()` flush would otherwise read the same card steps and the later patch would
+   * overwrite the earlier one (progress lines lost). The second flush reads the card only after the
+   * first patch has been applied (the enqueue resolves when the executor ran it).
+   */
+  function flush(dispatchId: string): Promise<void> {
+    const run = (flushing.get(dispatchId) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(async () => {
+        const timer = timers.get(dispatchId)
+        if (timer !== undefined) clearTimeout(timer)
+        timers.delete(dispatchId)
+        const steps = buffered.get(dispatchId) ?? []
+        buffered.delete(dispatchId)
+        const record = table.get(dispatchId)
+        if (record === undefined || record.progressPostId === undefined) return
+        const card = deps.storage.posts.get(record.roomId, record.progressPostId)?.card
+        const existing = card?.type === 'worker' ? card.steps ?? [] : []
+        await deps.enqueueSystem(record.roomId, {
+          type: 'card-patch', roomId: record.roomId, postId: record.progressPostId,
+          patch: { steps: [...existing, ...steps.map((step) => ({ ...step }))] },
+        })
+      })
+    flushing.set(dispatchId, run.then(() => undefined, () => undefined))
+    return run
   }
 
   const scheduleFlush = (dispatchId: string): void => {
@@ -127,66 +147,82 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       if (repo === undefined) throw new BotRoomsError('NoDefaultWorkingDir', input.roomId)
       if (input.repo !== undefined && !bot.workingDirs.includes(input.repo)) throw new BotRoomsError('NotYourRepo', input.repo)
       const live = table.list().filter((record) => record.state === 'running')
-      if (live.filter((record) => record.botId === botId).length >= LIMITS.workersPerBotMax) throw new BotRoomsError('TooManyWorkers', `${botId} >= ${LIMITS.workersPerBotMax}`)
-      if (live.length >= LIMITS.workersGlobalMax) throw new BotRoomsError('TooManyWorkers', `global >= ${LIMITS.workersGlobalMax}`)
+      const liveForBot = live.filter((record) => record.botId === botId).length + [...reservedSlots.values()].filter((owner) => owner === botId).length
+      if (liveForBot >= LIMITS.workersPerBotMax) throw new BotRoomsError('TooManyWorkers', `${botId} >= ${LIMITS.workersPerBotMax}`)
+      if (live.length + reservedSlots.size >= LIMITS.workersGlobalMax) throw new BotRoomsError('TooManyWorkers', `global >= ${LIMITS.workersGlobalMax}`)
       if (deps.worktree === undefined) throw new BotRoomsError('WorktreeFailed', 'no git worktree backend is configured')
       const id = newId('disp')
-      // F10 / F11: a failing `git worktree add` fails the dispatch before any worker exists.
-      const prepared = await deps.worktree.prepare(repo, `bot-rooms/${id}`)
       const branch = `bot-rooms/${id}`
-      const at = now()
-      const record: DispatchRecord = {
-        id, roomId: input.roomId, botId, ...(input.itemId === undefined ? {} : { itemId: input.itemId }), repo, task: input.task, branch,
-        worktreePath: prepared.path, baseCommit: prepared.baseCommit, state: 'running', worker: { pid: undefined, sessionId: undefined },
-        progressPostId: undefined, startedAt: at,
-      }
-      await withStorageRetry(() => table.create(id, record), retry)
-      const postId = await deps.enqueueSystem(input.roomId, {
-        type: 'worker-card', roomId: input.roomId, dispatchId: id, task: input.task, branch, botId,
-      })
-      await withStorageRetry(() => table.update(id, (current) => ({ ...current, progressPostId: String(postId) })), retry)
-      log('dispatch.start', { dispatchId: id, botId, repo, branch })
-      // F3 / F4 shape: no worker may exist after a failed open, so the record and card fail first.
-      const failOpen = async (reason: string): Promise<void> => {
-        await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason })), retry)
-        await settleCard(table.get(id) as DispatchRecord, 'failed')
-        log('dispatch.failed', { dispatchId: id, reason })
-      }
-      if (deps.openWorker === undefined) {
-        await failOpen('no worker backend')
-        throw new BotRoomsError('BackendUnavailable', `agent kind '${bot.agent.kind}' cannot run workers`)
-      }
-      let session: WorkerSession
+      // The pool slot is taken in memory before the first await; the record only counts once it exists.
+      reservedSlots.set(id, botId)
       try {
-        session = await deps.openWorker({ bot, cwd: prepared.path }, {
-          worktreePath: prepared.path, task: input.task, dispatchId: id,
-          sink: {
-            // The run ended without a report: idle = the worker stopped, error = it crashed (F14).
-            onStatus: (state) => {
-              if (state.kind === 'open') return
-              const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
-              void settleWithoutReport(id, 'unknown', reason, 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
-            },
-            // Workers never ask a human in v1: a permission request fails closed.
-            onApproval: () => Promise.resolve('unavailable' as const),
-            onProgress: (step) => module.progress(id, step),
-          },
-        })
-      } catch (error) {
-        await failOpen(`worker open failed: ${error instanceof Error ? error.message : String(error)}`)
-        throw error
+        // F10 / F11: a failing `git worktree add` fails the dispatch before any record, card or worker exists.
+        const prepared = await deps.worktree.prepare(repo, branch)
+        const at = now()
+        const record: DispatchRecord = {
+          id, roomId: input.roomId, botId, ...(input.itemId === undefined ? {} : { itemId: input.itemId }), repo, task: input.task, branch,
+          worktreePath: prepared.path, baseCommit: prepared.baseCommit, state: 'running', worker: { pid: undefined, sessionId: undefined },
+          progressPostId: undefined, startedAt: at,
+        }
+        await withStorageRetry(() => table.create(id, record), retry)
+        // F3 / F4 shape: no worker may exist after a failed open, so the record and card fail first.
+        const failOpen = async (reason: string): Promise<void> => {
+          await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason })), retry)
+          await settleCard(table.get(id) as DispatchRecord, 'failed')
+          log('dispatch.failed', { dispatchId: id, reason })
+        }
+        try {
+          const postId = await deps.enqueueSystem(input.roomId, {
+            type: 'worker-card', roomId: input.roomId, dispatchId: id, task: input.task, branch, botId,
+          })
+          await withStorageRetry(() => table.update(id, (current) => ({ ...current, progressPostId: String(postId) })), retry)
+          log('dispatch.start', { dispatchId: id, botId, repo, branch })
+          if (deps.openWorker === undefined) {
+            await failOpen('no worker backend')
+            throw new BotRoomsError('BackendUnavailable', `agent kind '${bot.agent.kind}' cannot run workers`)
+          }
+          let session: WorkerSession
+          try {
+            session = await deps.openWorker({ bot, cwd: prepared.path }, {
+              worktreePath: prepared.path, task: input.task, dispatchId: id,
+              sink: {
+                // The run ended without a report: idle = the worker stopped, error = it crashed (F14).
+                onStatus: (state) => {
+                  if (state.kind === 'open') return
+                  const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
+                  void settleWithoutReport(id, 'unknown', reason, 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
+                },
+                // Workers never ask a human in v1: a permission request fails closed.
+                onApproval: () => Promise.resolve('unavailable' as const),
+                onProgress: (step) => module.progress(id, step),
+              },
+            })
+          } catch (error) {
+            await failOpen(`worker open failed: ${error instanceof Error ? error.message : String(error)}`)
+            throw error
+          }
+          workers.set(id, session)
+          // F12: the budget is ours, so the dispatch and its card settle even when the adapter only aborts its prompt.
+          const timer = setTimeout(() => {
+            void (async () => {
+              await settleWithoutReport(id, 'failed', `worker run exceeded ${String(workerRunMaxMs)} ms`, 'terminated')
+              await (workers.get(id) ?? session).cancel('timeout').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
+            })()
+          }, workerRunMaxMs)
+          timer.unref?.()
+          budgets.set(id, timer)
+          return toDispatch(table.get(id) as DispatchRecord)
+        } catch (error) {
+          // Anything that failed after the record existed leaves no `running` record without a budget: the
+          // card enqueue and the progressPostId write fail the dispatch too, and a dispatch whose worker
+          // never ran gives its worktree back (nothing was produced in it).
+          if (table.get(id)?.state === 'running') await failOpen(`dispatch start failed: ${error instanceof Error ? error.message : String(error)}`)
+          await deps.worktree.remove(record.worktreePath).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
+          throw error
+        }
+      } finally {
+        reservedSlots.delete(id)
       }
-      workers.set(id, session)
-      // F12: the budget is ours, so the dispatch and its card settle even when the adapter only aborts its prompt.
-      const timer = setTimeout(() => {
-        void (async () => {
-          await settleWithoutReport(id, 'failed', `worker run exceeded ${String(workerRunMaxMs)} ms`, 'terminated')
-          await (workers.get(id) ?? session).cancel('timeout').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
-        })()
-      }, workerRunMaxMs)
-      timer.unref?.()
-      budgets.set(id, timer)
-      return toDispatch(table.get(id) as DispatchRecord)
     },
 
     async report(dispatchId, workerDone: WorkerDoneInput) {

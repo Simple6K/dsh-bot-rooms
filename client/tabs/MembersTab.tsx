@@ -50,10 +50,10 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
                   type="button"
                   className="br-btn br-btn--sm"
                   disabled={!defaultPath.startsWith('/')}
-                  onClick={() => { void runCommand(store, notify, { type: 'room.setDefaultWorkingDir', roomId, path: defaultPath.trim() }, props.t('toast.roomDefaultSaved')).then(() => { setDefaultPath('') }) }}
+                  onClick={() => { void runCommand(store, notify, { type: 'room.setDefaultWorkingDir', roomId, path: defaultPath.trim() }, props.t, props.t('toast.roomDefaultSaved')).then((accepted) => { if (accepted) setDefaultPath('') }) }}
                 >{props.t('members.setDefault')}</button>
                 {roomDefault !== undefined ? (
-                  <button type="button" className="br-btn br-btn--sm" onClick={() => { void runCommand(store, notify, { type: 'room.setDefaultWorkingDir', roomId }, props.t('toast.roomDefaultCleared')) }}>{props.t('members.clearDefault')}</button>
+                  <button type="button" className="br-btn br-btn--sm" onClick={() => { void runCommand(store, notify, { type: 'room.setDefaultWorkingDir', roomId }, props.t, props.t('toast.roomDefaultCleared')) }}>{props.t('members.clearDefault')}</button>
                 ) : null}
               </div>
               <div className="br-dim">{props.t('members.defaultHint')}</div>
@@ -79,7 +79,7 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
                       type="button"
                       className="br-btn br-btn--ghost br-btn--sm"
                       title={props.t('members.removeHint')}
-                      onClick={() => { void runCommand(store, notify, { type: 'room.removeMember', roomId, botId }, props.t('toast.memberRemoved')) }}
+                      onClick={() => { void runCommand(store, notify, { type: 'room.removeMember', roomId, botId }, props.t, props.t('toast.memberRemoved')) }}
                     >{props.t('members.remove')}</button>
                   </li>
                 )
@@ -87,7 +87,7 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
             </ul>
             {memberIds.length < LIMITS.membersPerRoomMax ? (
               <div className="br-form__row">
-                <select className="br-input br-input--sm" value="" onChange={(event) => { if (event.target.value !== '') void runCommand(store, notify, { type: 'room.addMember', roomId, botId: event.target.value }, props.t('toast.memberAdded')) }}>
+                <select className="br-input br-input--sm" value="" onChange={(event) => { if (event.target.value !== '') void runCommand(store, notify, { type: 'room.addMember', roomId, botId: event.target.value }, props.t, props.t('toast.memberAdded')) }}>
                   <option value="">{props.t('members.add')}</option>
                   {bots.filter((bot) => !memberIds.includes(bot.id)).map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
                 </select>

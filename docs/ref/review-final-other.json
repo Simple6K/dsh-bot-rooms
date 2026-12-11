@@ -1,0 +1,9 @@
+[
+ {
+  "file": "/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/package.json:51-65",
+  "problem": "host bundle（lib/index.js）运行时 `import` 了 `@deepseek-ai/dsh-brand`（brandString）与 `@deepseek-ai/dsh-llm`（createUserMessage），但两者只在 devDependencies（link: 本机 checkout），既不在 dependencies 也不在 peerDependencies；非 link 安装（registry / 其他机器的 link）时无法解析，dsh 的 DSH peers 版本检查也不会覆盖它们。",
+  "evidence": "lib/index.js 头部 `import { brandString } from \"@deepseek-ai/dsh-brand\"` / `from \"@deepseek-ai/dsh-llm\"`；package.json:55-60 peerDependencies 只有 cordis / dsh-host-webserver / dsh-better-sidebar / react；plugin-manager README:54「Linked packages use that checkout's dependencies and peers」。",
+  "fix": "把 `@deepseek-ai/dsh-brand` 与 `@deepseek-ai/dsh-llm` 加入 peerDependencies（范围与 `engines.dsh` 一致 `>=0.2.2-rc.3 <0.3.0`），或在 dsh-agent 适配器里改用结构化 `{ kind: 'user' }` 消息与 `sessionId as SessionId` 断言去掉这两个运行时导入。",
+  "severity": "minor"
+ }
+]

@@ -45,6 +45,7 @@ export function createPosts(deps: PostsDeps): PostsFacade {
     ...(post.itemId === undefined ? {} : { itemId: post.itemId }),
     ...(post.dispatchId === undefined ? {} : { dispatchId: post.dispatchId }),
     ...(post.turnOpId === undefined ? {} : { turnOpId: post.turnOpId }),
+    ...(post.notice === undefined ? {} : { notice: post.notice as PostRecord['notice'] }),
   })
 
   /** Finds the room of a post: the in-memory index first, then a scan of every room's chunks. */

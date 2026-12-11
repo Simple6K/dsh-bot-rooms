@@ -12,7 +12,7 @@ export { handoffTargets, mailId } from './handoff.ts'
 export { operationIdFor } from './ids.ts'
 export { buildTurnBody, HANDOFF_REPLY_TOOL } from './turnBody.ts'
 export {
-  isOpenItem, itemTransition, closeGuard, validateWorkerDone, validateAsk, askText, quickReplyText, owedMail, nextMailAttempt
+  isOpenItem, itemTransition, closeGuard, validateWorkerDone, validateAsk, askText, quickReplyText, answerEntries, owedMail, nextMailAttempt
 } from './items.ts'
 export { cardTransition } from './cards.ts'
 export * from './protocol-mapping.ts'

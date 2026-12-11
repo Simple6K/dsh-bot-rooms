@@ -98,7 +98,7 @@ export interface RoomsFacade extends RoomScheduler {
   post(cmd: { readonly roomId: string; readonly authorId: string; readonly text: string; readonly commandId: string }): Promise<PostResult>
   /** Throws RoomNotFound. Clears the unread counter of the current room only. */
   markRead(roomId: string): void
-  /** Throws RoomNotFound / BotNotFound / NotMember (already a member) / RoomFull. */
+  /** Throws RoomNotFound / BotNotFound / invalidRequest (already a member — `NotMember` keeps meaning "is not a member") / RoomFull. */
   addMember(roomId: string, botId: string): Promise<void>
   /**
    * Throws RoomNotFound / NotMember. When `replyMode='bot'` and `designatedBotId=botId`, the same
@@ -168,7 +168,11 @@ export interface TurnsFacade {
   addPending(count: number): boolean
   /** Releases a reservation the caller made through `addPending` (step 2 / 3 failure or after delivery). */
   releasePending(count: number): void
-  /** Terminal transition (F1 / F2 / F5 / F18): writes state, settles pending approval resolvers with `cancelled` (F9), frees the slot. */
+  /**
+   * Terminal transition (F1 / F2 / F5 / F18): writes state, settles pending approval resolvers with
+   * `cancelled` (F9), frees the slot. A turn still `reserved` gives its global reservation back
+   * here — the one settlement entry for every path that never delivered (I17).
+   */
   settle(operationId: string, settlement: TurnSettlement): Promise<void>
   /** Single-record atomic write of `handedTo` (append-only) and `handoffEvaluated=true`; idempotent; throws TurnNotFound. */
   markHanded(operationId: string, handedTo: readonly string[]): Promise<void>

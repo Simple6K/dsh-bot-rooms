@@ -1,13 +1,16 @@
 /**
  * Bot editor (design 2.2 client/editor, decisions 4 / 9 / 12 / 13): name, pause, working
- * directories (one per line, authoritative — the room default never lands here, I21), SOUL.md
+ * directories (one per line, authoritative — the room default never lands here, I21), the backend
+ * binding (built-in dsh agent or an external CLI agent over ACP — never a model), SOUL.md
  * (≤ 8 000 code units, rejected above), MEMORY.md (read; an import replaces it as a whole) and a
- * skill import. Nothing here selects a model. Rendered in the right column of the main panel.
+ * skill import. Rendered in the right column of the main panel.
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
+import { AgentFields } from '../panel/AgentFields.tsx'
+import { agentDraftOf, agentRefOf, sameAgent, type AgentDraft } from '../panel/agentDraft.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
 
@@ -18,47 +21,55 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
   const { notify } = useToast()
   const [name, setName] = useState('')
   const [dirs, setDirs] = useState('')
+  const [agent, setAgent] = useState<AgentDraft>(agentDraftOf({ kind: 'dsh-agent' }))
   const [soul, setSoul] = useState('')
   const [memory, setMemory] = useState('')
   const [skillName, setSkillName] = useState('')
   const [skillText, setSkillText] = useState('')
   const botName = bot?.name
   const botDirs = bot?.workingDirs.join('\n')
+  const botAgentKey = bot === undefined ? undefined : JSON.stringify(bot.agent)
 
   useEffect(() => {
     if (bot === undefined) return
     setName(bot.name)
     setDirs(bot.workingDirs.join('\n'))
+    setAgent(agentDraftOf(bot.agent))
     void store.readBotFiles(botId).then((files) => { setSoul(files.soul); setMemory(files.memory) }, () => undefined)
-    // Reload on identity / rename / directory change only; the SSE-driven bots list re-renders far more often.
+    // Reload on identity / rename / directory / backend change only; the SSE-driven bots list re-renders far more often.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId, botName, botDirs])
+  }, [botId, botName, botDirs, botAgentKey])
 
   if (bot === undefined) return <p className="br-empty">{props.t('shell.noBots')}</p>
   const dirtyName = name.trim() !== '' && name.trim() !== bot.name
   const nextDirs = dirs.split('\n').map((line) => line.trim()).filter((line) => line !== '')
   const dirtyDirs = nextDirs.join('\n') !== bot.workingDirs.join('\n')
+  // `patch.agent` goes out only for a complete draft that differs from the stored binding.
+  const nextAgent = agentRefOf(agent)
+  const dirtyAgent = nextAgent !== undefined && !sameAgent(bot.agent, nextAgent)
   const soulTooLong = soul.length > LIMITS.soulMax
   return (
     <section className="br-editor" data-bot-rooms-editor={botId}>
       <header className="br-tab__head">
         <span className="br-ava" style={{ background: bot.avatarColor }}>{bot.name.slice(0, 1)}</span>
         <input className="br-input br-input--sm" value={name} maxLength={64} onChange={(event) => { setName(event.target.value) }} />
-        <label className="br-check"><input type="checkbox" checked={bot.paused} onChange={(event) => { void runCommand(store, notify, { type: 'bot.update', botId, patch: { paused: event.target.checked } }) }} /><span>{props.t('editor.paused')}</span></label>
+        <label className="br-check"><input type="checkbox" checked={bot.paused} onChange={(event) => { void runCommand(store, notify, { type: 'bot.update', botId, patch: { paused: event.target.checked } }, props.t) }} /><span>{props.t('editor.paused')}</span></label>
       </header>
       <div className="br-tab__body">
         <div className="br-form__label">{props.t('editor.workingDirs')}</div>
         <textarea className="br-input" rows={2} value={dirs} onChange={(event) => { setDirs(event.target.value) }} placeholder="/absolute/path" />
         <div className="br-dim">{props.t('editor.homeDir', { path: bot.homeDir })}</div>
+        {bot.backendUnavailable === true ? <div className="br-hint br-hint--warn">{props.t('editor.backendUnavailable')}</div> : null}
+        <AgentFields draft={agent} onChange={setAgent} t={props.t} />
         <button
           type="button"
           className="br-btn br-btn--primary br-btn--sm"
-          disabled={!dirtyName && !dirtyDirs}
+          disabled={!dirtyName && !dirtyDirs && !dirtyAgent}
           onClick={() => {
             void runCommand(store, notify, {
               type: 'bot.update', botId,
-              patch: { ...(dirtyName ? { name: name.trim() } : {}), ...(dirtyDirs ? { workingDirs: nextDirs } : {}) },
-            }, props.t('toast.botSaved'))
+              patch: { ...(dirtyName ? { name: name.trim() } : {}), ...(dirtyDirs ? { workingDirs: nextDirs } : {}), ...(dirtyAgent && nextAgent !== undefined ? { agent: nextAgent } : {}) },
+            }, props.t, props.t('toast.botSaved'))
           }}
         >{props.t('editor.saveProfile')}</button>
 
@@ -69,7 +80,7 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
           type="button"
           className="br-btn br-btn--primary br-btn--sm"
           disabled={soulTooLong}
-          onClick={() => { void runCommand(store, notify, { type: 'bot.import', botId, soul }, props.t('toast.soulSaved')) }}
+          onClick={() => { void runCommand(store, notify, { type: 'bot.import', botId, soul }, props.t, props.t('toast.soulSaved')) }}
         >{props.t('editor.saveSoul')}</button>
 
         <div className="br-form__label">{props.t('editor.memory')}</div>
@@ -78,7 +89,7 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
         <button
           type="button"
           className="br-btn br-btn--sm"
-          onClick={() => { void runCommand(store, notify, { type: 'bot.import', botId, memory }, props.t('toast.memorySaved')) }}
+          onClick={() => { void runCommand(store, notify, { type: 'bot.import', botId, memory }, props.t, props.t('toast.memorySaved')) }}
         >{props.t('editor.replaceMemory')}</button>
 
         <div className="br-form__label">{props.t('editor.skillImport')}</div>
@@ -88,7 +99,7 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
           type="button"
           className="br-btn br-btn--sm"
           disabled={skillName.trim() === '' || skillText.trim() === ''}
-          onClick={() => { void runCommand(store, notify, { type: 'bot.import', botId, skills: [{ name: skillName.trim(), content: skillText }] }, props.t('toast.skillSaved')) }}
+          onClick={() => { void runCommand(store, notify, { type: 'bot.import', botId, skills: [{ name: skillName.trim(), content: skillText }] }, props.t, props.t('toast.skillSaved')) }}
         >{props.t('editor.importSkill')}</button>
       </div>
     </section>
