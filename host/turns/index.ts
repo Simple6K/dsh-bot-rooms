@@ -64,6 +64,8 @@ export interface TurnsModule extends TurnsFacade {
   pendingCount(): number
   /** operationId of the bot's delivered turn, if any (BotLight / I2). */
   slotOf(botId: string): string | undefined
+  /** Whether the bot has a queued or running turn (a backend idle dispose checks this first, design 4.3). */
+  hasPending(botId: string): boolean
   /** 5.3 startup: rebuild the pending count, replay `reserved`, settle `delivered` through `probeReply` (F17 / F18). */
   recover(): Promise<void>
   dispose(): Promise<void>
@@ -150,7 +152,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const mail = deps.mailOf(turn.trigger.mailId)
         const body = buildTurnBody({
           roomName, botName: name, original: messageOf(post), catchUp,
-          handoff: { requesterName: mail === undefined ? name : botName(mail.fromBotId) },
+          handoff: { requesterName: mail === undefined ? name : botName(mail.fromBotId), handoffId: turn.trigger.mailId },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
       }
@@ -397,6 +399,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     recordOf,
     pendingCount: () => pending,
     slotOf: (botId) => slots.get(botId),
+    hasPending: (botId) => slots.has(botId) || (fifo.get(botId)?.length ?? 0) > 0,
 
     async reserve(trigger, botIds, snapshots, opts: ReserveOptions | undefined) {
       const members = deps.roomMembers(trigger.roomId)

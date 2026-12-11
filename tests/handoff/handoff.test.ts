@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { HANDOFF_REPLY_TOOL } from '../../shared/domain/index.ts'
 import { turnKey } from '../../host/storage/records.ts'
 import { commandId, createAppHarness, disposeAll, tick, waitFor, type AppHarness } from '../helpers/app-harness.ts'
 
@@ -36,7 +37,8 @@ describe('handoff (S4)', () => {
       assert.equal(h.app().handoff.infoOf(`turn:${posted.post.id}:${alice.id}:${bob.id}`)?.type, 'handoff')
       const bobInput = h.backend.deliveries.find((delivery) => delivery.botId === bob.id)!.input
       assert.ok(bobInput.body.includes('Alice mentioned you with @Bob'))
-      assert.ok(bobInput.body.includes('handoff_reply(accept=true)'))
+      // The reply tool is named per ADR-11 and the body carries the mail id to answer (3.4 `ToolContext.botId`).
+      assert.ok(bobInput.body.includes(`${HANDOFF_REPLY_TOOL}(handoff_id="${bobTurns[0]!.trigger.kind === 'handoff' ? bobTurns[0]!.trigger.mailId : ''}", accept=true)`))
       await facade.rooms.enqueue({ type: 'handoff-eval', roomId: room.id, turnOpId: aliceTurn.operationId }, 'user')
       await tick()
       assert.equal(facade.turns.list(room.id).filter((turn) => turn.botId === bob.id).length, 1)

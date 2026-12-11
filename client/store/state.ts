@@ -40,6 +40,14 @@ export interface ClientState {
   readonly error: string | undefined
 }
 
+/**
+ * The posts of a room the snapshot does not carry. `useClientState` selectors must hand React the
+ * same reference for an unchanged value (`useSyncExternalStore` re-renders until two reads agree);
+ * a fresh `[]` per read crashed the whole `main` slot with React #185 on the real dsh the first
+ * time a room without posts was opened.
+ */
+export const NO_POSTS: readonly PostDto[] = Object.freeze([])
+
 export const initialClientState: ClientState = Object.freeze({
   connection: 'idle',
   reconnectAttempt: 0,

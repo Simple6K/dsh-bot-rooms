@@ -9,7 +9,7 @@ import type { ApprovalDecision, ApprovalOutcome, ReplyMode } from '../shared/pro
 import type { RoomCommand } from '../shared/protocol/commands.ts'
 import type { ProgressStep } from './ports.ts'
 import type {
-  AgentRef, Bot, BotItem, Card, Dispatch, ItemActor, ItemEvent, ItemQuestion, Post, Room, Turn, TurnState, TurnTrigger,
+  AgentRef, Bot, BotItem, Card, Dispatch, ItemActor, ItemEvent, ItemLink, ItemQuestion, Post, Room, Turn, TurnState, TurnTrigger,
   WorkerDoneInput,
 } from '../shared/domain/types.ts'
 
@@ -221,8 +221,28 @@ export interface ItemEventInput {
   readonly mail: boolean
 }
 
+/** Field changes of `ItemsFacade.edit`; `addLink` appends a link (Orca `linked` event). */
+export interface ItemPatch {
+  readonly title?: string | undefined
+  readonly description?: string | undefined
+  readonly doneMeans?: string | undefined
+  readonly addLink?: ItemLink | undefined
+}
+
+/** What `ItemsFacade.detail` reads: the record fields `BotItem` does not carry plus the events. */
+export interface ItemDetail {
+  readonly item: BotItem
+  readonly number: number
+  readonly description: string | undefined
+  readonly doneMeans: string | undefined
+  readonly closedBy: ItemActor | undefined
+  readonly events: readonly ItemEvent[]
+}
+
 export interface ItemsFacade {
   get(itemId: string): BotItem | undefined
+  /** Full record view for readers (`item_show`); undefined when the item does not exist. */
+  detail(itemId: string): ItemDetail | undefined
   list(roomId?: string | undefined): readonly BotItem[]
   events(itemId: string): readonly ItemEvent[]
   /** Throws BotNotFound / RoomNotFound. */
@@ -238,6 +258,12 @@ export interface ItemsFacade {
   append(itemId: string, event: ItemEventInput, actor: ItemActor): Promise<BotItem>
   /** Status change through `domain.itemTransition` + `domain.closeGuard`; same throws as `append`. */
   transition(itemId: string, to: BotItem['status'], actor: ItemActor, note?: string | undefined, force?: boolean | undefined): Promise<BotItem>
+  /**
+   * Title / description / doneMeans change (`edited` event) and / or one appended link (`linked`
+   * event), in one record write. Precondition: the item is open for `actor` (same throws as
+   * `append`); an empty patch or an over-long field throws invalidRequest.
+   */
+  edit(itemId: string, patch: ItemPatch, actor: ItemActor): Promise<BotItem>
   /** Precondition: open item, 1–5 questions, ≤ 8 options each. Returns the question-card post id. Opening times out after 30 s; card write retries 3× (5 / 15 / 45 s) via the items pump; exhausted → `ask.state='failed'` + system post. */
   ask(itemId: string, questions: readonly ItemQuestion[], actor: ItemActor): Promise<string>
   /** Precondition: `ask.state='open'`; throws AskClosed. The executor then reserves the wake turn and patches the card. */

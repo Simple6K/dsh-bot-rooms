@@ -1,0 +1,324 @@
+/**
+ * host/cli (design 3.4 `host/cli` route row, ADR-13): the private token file (0600), the
+ * constant-time token check, loopback-only admission, the 401 `{code:'badToken'}` answer that
+ * never echoes the presented value, the verb dispatcher over the real composition root, and the
+ * shipped `bin/bot-rooms.mjs` end to end against a real local HTTP server.
+ */
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { after, describe, it, type TestContext } from 'node:test'
+import { CLI_TOKEN_HEADER, type CliTokenFile } from '../../shared/protocol/cli.ts'
+import { CLI_PREFIX } from '../../shared/protocol/constants.ts'
+import { CLI_VERBS } from '../../shared/protocol/routes.ts'
+import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
+import type { ApiRequest, ApiResponse } from '../../host/api/routes.ts'
+import {
+  CLI_LOG_PREFIX, createCliDispatcher, generateToken, isLoopback, registerCliRoutes, removeTokenFile, tokenFilePath, tokenMatches, writeTokenFile, type CliDispatcher,
+} from '../../host/cli/index.ts'
+import { createAppHarness, type AppHarness } from '../helpers/app-harness.ts'
+
+class FakeRequest extends EventEmitter implements ApiRequest {
+  readonly headers: Record<string, string | string[]> = {}
+  readonly method: string
+  readonly url: string
+  readonly body: string | undefined
+  readonly socket: { readonly remoteAddress?: string | undefined } | undefined
+  constructor(method: string, url: string, body?: string, socket?: { readonly remoteAddress?: string | undefined }) {
+    super()
+    this.method = method
+    this.url = url
+    this.body = body
+    this.socket = socket
+  }
+  send(): void {
+    if (this.body !== undefined) this.emit('data', Buffer.from(this.body))
+    this.emit('end')
+  }
+}
+
+class FakeResponse implements ApiResponse {
+  status = 0
+  body = ''
+  writeHead(status: number): void { this.status = status }
+  end(chunk?: string): void { this.body = chunk ?? '' }
+  get json(): { readonly ok: boolean; readonly code?: string; readonly result?: unknown } { return JSON.parse(this.body) as never }
+}
+
+type Handler = (req: ApiRequest, res: ApiResponse) => void | Promise<void>
+
+function fakeWebServer() {
+  const routes = new Map<string, { readonly handler: Handler; readonly auth: string | undefined }>()
+  return {
+    routes,
+    register(route: { path: string; handler: Handler; auth?: string | undefined }) {
+      if (routes.has(route.path)) throw new Error(`duplicate route ${route.path}`)
+      routes.set(route.path, { handler: route.handler, auth: route.auth })
+      return () => { routes.delete(route.path) }
+    },
+  }
+}
+
+async function call(handler: Handler, req: FakeRequest): Promise<FakeResponse> {
+  const res = new FakeResponse()
+  const done = handler(req, res)
+  // The body arrives after the handler has subscribed (as on a socket).
+  req.send()
+  await done
+  return res
+}
+
+const token = generateToken()
+
+describe('host/cli token and file', () => {
+  it('compares tokens in constant time over digests; missing / empty / array headers are refused', () => {
+    assert.equal(tokenMatches(token, token), true)
+    assert.equal(tokenMatches(token, [token]), true)
+    assert.equal(tokenMatches(token, `${token}x`), false)
+    assert.equal(tokenMatches(token, token.slice(0, -1)), false)
+    assert.equal(tokenMatches(token, undefined), false)
+    assert.equal(tokenMatches(token, ''), false)
+    assert.equal(tokenMatches(token, []), false)
+    assert.notEqual(generateToken(), generateToken())
+  })
+
+  it('loopback detection', () => {
+    for (const address of ['127.0.0.1', '127.1.2.3', '::1', '::ffff:127.0.0.1']) assert.equal(isLoopback(address), true, address)
+    for (const address of ['10.0.0.1', '192.168.1.2', '::', 'localhost', undefined, '']) assert.equal(isLoopback(address), false, String(address))
+  })
+
+  it('writes the token file under $DSH_HOME with mode 0600, re-chmods an existing one, and removes it', async (t: TestContext) => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-bot-rooms-cli-'))
+    t.after(() => rm(home, { recursive: true, force: true }))
+    const path = tokenFilePath({ DSH_HOME: home })
+    assert.equal(path, join(home, 'dsh-bot-rooms', 'cli.json'))
+    await writeTokenFile(path, { url: 'http://127.0.0.1:3080', token })
+    assert.equal((await stat(path)).mode & 0o777, 0o600)
+    assert.equal((await stat(join(home, 'dsh-bot-rooms'))).mode & 0o777, 0o700)
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as CliTokenFile
+    assert.deepEqual(parsed, { url: 'http://127.0.0.1:3080', token })
+    await writeFile(path, '{"token":"stale","url":""}\n')
+    await chmod(path, 0o644)
+    assert.equal((await stat(path)).mode & 0o777, 0o644)
+    await writeTokenFile(path, { token })
+    assert.equal((await stat(path)).mode & 0o777, 0o600, 'an existing file is re-chmodded')
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')) as CliTokenFile, { token })
+    await removeTokenFile(path)
+    await assert.rejects(stat(path))
+    await removeTokenFile(path)
+  })
+})
+
+describe('host/cli routes', () => {
+  function registered(dispatch: CliDispatcher, logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }>) {
+    const web = fakeWebServer()
+    const dispose = registerCliRoutes(web as unknown as Pick<WebServer, 'register'>, { token, dispatch, log: (event, data) => { logs.push({ event, data }) } })
+    return { web, dispose }
+  }
+
+  it('registers every verb as an anonymous exact route under /dsh-bot-rooms/cli', () => {
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    const { web, dispose } = registered(async () => undefined, logs)
+    assert.deepEqual([...web.routes.keys()].sort(), CLI_VERBS.map((verb) => `${CLI_PREFIX}/${verb}`).sort())
+    for (const route of web.routes.values()) assert.equal(route.auth, 'anonymous')
+    dispose()
+    assert.equal(web.routes.size, 0)
+  })
+
+  it('refuses non-loopback peers with 403 before looking at the token', async () => {
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    const { web, dispose } = registered(async () => undefined, logs)
+    const handler = web.routes.get(`${CLI_PREFIX}/memory-write`)?.handler as Handler
+    const remote = await call(handler, new FakeRequest('POST', `${CLI_PREFIX}/memory-write`, '{}', { remoteAddress: '10.0.0.9' }))
+    assert.equal(remote.status, 403)
+    assert.equal(remote.json.code, 'unauthorized')
+    const unknown = await call(handler, new FakeRequest('POST', `${CLI_PREFIX}/memory-write`, '{}'))
+    assert.equal(unknown.status, 403)
+    assert.equal(logs.length, 2)
+    assert.ok(logs.every((entry) => entry.event === `${CLI_LOG_PREFIX}auth.fail`))
+    dispose()
+  })
+
+  it('answers 401 {code:badToken} for a missing or wrong token and never logs the presented value', async () => {
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    let called = 0
+    const { web, dispose } = registered(async () => { called += 1; return undefined }, logs)
+    const handler = web.routes.get(`${CLI_PREFIX}/progress`)?.handler as Handler
+    for (const presented of [undefined, 'wrong-token', `${token}x`]) {
+      const req = new FakeRequest('POST', `${CLI_PREFIX}/progress`, '{}', { remoteAddress: '::1' })
+      if (presented !== undefined) req.headers[CLI_TOKEN_HEADER] = presented
+      const res = await call(handler, req)
+      assert.equal(res.status, 401)
+      assert.deepEqual(res.json, { ok: false, code: 'badToken' })
+    }
+    assert.equal(called, 0)
+    assert.equal(logs.length, 3)
+    assert.equal(JSON.stringify(logs).includes(token), false)
+    assert.equal(JSON.stringify(logs).includes('wrong-token'), false)
+    dispose()
+  })
+
+  it('405 for non-POST, 400 for a body that fails the verb schema, 503 when storage is down, Facade codes otherwise', async () => {
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    const { web, dispose } = registered(createCliDispatcher({ app: undefined }), logs)
+    const handler = web.routes.get(`${CLI_PREFIX}/worker-done`)?.handler as Handler
+    const get = await call(handler, new FakeRequest('GET', `${CLI_PREFIX}/worker-done`, undefined, { remoteAddress: '127.0.0.1' }))
+    assert.equal(get.status, 405)
+    const downReq = new FakeRequest('POST', `${CLI_PREFIX}/worker-done`, '{"dispatchId":"d","subject":"s","body":"b"}', { remoteAddress: '127.0.0.1' })
+    downReq.headers[CLI_TOKEN_HEADER] = token
+    const down = await call(handler, downReq)
+    assert.equal(down.status, 503)
+    assert.equal(down.json.code, 'storageUnavailable')
+    dispose()
+    const web2 = fakeWebServer()
+    const dispose2 = registerCliRoutes(web2 as unknown as Pick<WebServer, 'register'>, { token, dispatch: createCliDispatcher({ app: undefined }), log: () => undefined })
+    const handler2 = web2.routes.get(`${CLI_PREFIX}/worker-done`)?.handler as Handler
+    const badReq = new FakeRequest('POST', `${CLI_PREFIX}/worker-done`, '{"dispatchId":"d"}', { remoteAddress: '127.0.0.1' })
+    badReq.headers[CLI_TOKEN_HEADER] = token
+    const bad = await call(handler2, badReq)
+    assert.equal(bad.status, 400)
+    assert.equal(bad.json.code, 'invalidRequest')
+    dispose2()
+  })
+})
+
+describe('host/cli dispatcher over the composition root', () => {
+  let h: AppHarness | undefined
+  after(async () => { await h?.cleanup() })
+
+  async function harness(): Promise<AppHarness> {
+    h ??= await createAppHarness()
+    return h
+  }
+
+  it('memory-write appends through the per-bot queue; item-update comments / transitions as the bot; worker-done on an unknown dispatch is UnknownDispatch', async () => {
+    const app = (await harness()).app()
+    const dispatch = createCliDispatcher({ app })
+    const bot = await app.facade.bots.create({ name: 'Ada' })
+    const room = await app.facade.rooms.create({ name: 'cli-room', memberIds: [bot.id], replyMode: 'mentions' })
+    assert.deepEqual(await dispatch('memory-write', { botId: bot.id, delta: 'prefers terse answers', opKey: 'op-1' }), { botId: bot.id })
+    await dispatch('memory-write', { botId: bot.id, delta: 'prefers terse answers', opKey: 'op-1' })
+    const memory = await app.facade.bots.readMemory(bot.id)
+    assert.equal(memory.match(/prefers terse answers/gu)?.length, 1, 'the same opKey is idempotent')
+    const item = await app.facade.items.create({ roomId: room.id, ownerBotId: bot.id, title: 'ship it', actor: { kind: 'human' } })
+    const updated = await dispatch('item-update', { botId: bot.id, itemId: item.id, comment: 'looking into it' }) as { readonly id: string; readonly status: string }
+    assert.equal(updated.id, item.id)
+    const commented = app.facade.items.events(item.id).filter((event) => event.kind === 'commented')
+    assert.equal(commented.length, 1)
+    assert.equal(commented[0]?.actor.kind === 'bot' ? commented[0].actor.botId : undefined, bot.id)
+    await dispatch('item-update', { botId: bot.id, itemId: item.id, to: 'working', note: 'started' })
+    assert.equal(app.facade.items.get(item.id)?.status, 'working')
+    await assert.rejects(dispatch('worker-done', { dispatchId: 'nope', subject: 's', body: 'b' }), /UnknownDispatch/u)
+    await assert.rejects(dispatch('progress', { dispatchId: 'nope', text: 'step' }), /UnknownDispatch/u)
+    await assert.rejects(dispatch('memory-write', { botId: 'ghost', delta: 'x' }), /BotNotFound/u)
+  })
+
+  it('item-ask opens a question card; handoff-reply for an unknown mail fails with a Facade error', async () => {
+    const app = (await harness()).app()
+    const dispatch = createCliDispatcher({ app })
+    const bot = await app.facade.bots.create({ name: 'Grace' })
+    const room = await app.facade.rooms.create({ name: 'cli-room-2', memberIds: [bot.id], replyMode: 'mentions' })
+    const item = await app.facade.items.create({ roomId: room.id, ownerBotId: bot.id, title: 'design', actor: { kind: 'human' } })
+    const asked = await dispatch('item-ask', { botId: bot.id, itemId: item.id, questions: [{ prompt: 'Which?', options: ['a', 'b'] }] }) as { readonly postId: string }
+    assert.equal(typeof asked.postId, 'string')
+    const post = app.facade.posts.get(asked.postId)
+    assert.equal(post?.card?.type, 'question')
+    await assert.rejects(dispatch('handoff-reply', { botId: bot.id, handoffId: 'ghost', accept: true }), /NotAddressee/u)
+  })
+})
+
+/* -------------------------------------------------------------------- bin/bot-rooms.mjs end to end */
+
+const BIN = fileURLToPath(new URL('../../bin/bot-rooms.mjs', import.meta.url))
+
+describe('bin/bot-rooms.mjs', () => {
+  let h: AppHarness | undefined
+  let server: Server | undefined
+  let origin = ''
+  let home: string | undefined
+  after(async () => {
+    if (server !== undefined) {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => { server?.close(() => { resolve() }) })
+    }
+    await h?.cleanup()
+    if (home !== undefined) await rm(home, { recursive: true, force: true })
+  })
+
+  let tokenFile = ''
+  async function start(): Promise<{ readonly harness: AppHarness; readonly tokenFile: string }> {
+    if (server !== undefined) return { harness: h as AppHarness, tokenFile }
+    h = await createAppHarness()
+    home = await mkdtemp(join(tmpdir(), 'dsh-bot-rooms-cli-bin-'))
+    tokenFile = tokenFilePath({ DSH_HOME: home })
+    const web = fakeWebServer()
+    registerCliRoutes(web as unknown as Pick<WebServer, 'register'>, { token, dispatch: createCliDispatcher({ app: h.app() }), log: () => undefined })
+    server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const route = web.routes.get(new URL(req.url ?? '/', 'http://dsh.invalid').pathname)
+      if (route === undefined) {
+        res.writeHead(404).end()
+        return
+      }
+      void route.handler(req as unknown as ApiRequest, res as unknown as ApiResponse)
+    })
+    await new Promise<void>((resolve) => { server?.listen(0, '127.0.0.1', () => { resolve() }) })
+    const address = server.address()
+    origin = typeof address === 'object' && address !== null ? `http://127.0.0.1:${String(address.port)}` : ''
+    await writeTokenFile(tokenFile, { url: origin, token })
+    return { harness: h, tokenFile }
+  }
+
+  function run(args: readonly string[], env: Record<string, string | undefined> = {}): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'dsh-bot-rooms', 'cli.json'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8') })
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
+      child.on('error', reject)
+      child.on('exit', (code) => { resolve({ code: code ?? -1, stdout, stderr }) })
+    })
+  }
+
+  it('memory-write / item-update reach the Facade through the token route; a wrong token is refused without leaking the real one', async () => {
+    const { harness, tokenFile } = await start()
+    const { facade } = harness.app()
+    const bot = await facade.bots.create({ name: 'Hopper' })
+    const room = await facade.rooms.create({ name: 'bin-room', memberIds: [bot.id], replyMode: 'mentions' })
+    const ok = await run(['memory-write', '--bot-id', bot.id, '--text', 'learned from the CLI'])
+    assert.equal(ok.code, 0, ok.stderr)
+    assert.deepEqual(JSON.parse(ok.stdout), { ok: true, result: { botId: bot.id } })
+    assert.ok((await facade.bots.readMemory(bot.id)).includes('learned from the CLI'))
+    const item = await facade.items.create({ roomId: room.id, ownerBotId: bot.id, title: 'from bin', actor: { kind: 'human' } })
+    const updated = await run(['item-update', `--bot-id=${bot.id}`, '--item-id', item.id, '--comment', 'noted'])
+    assert.equal(updated.code, 0, updated.stderr)
+    assert.equal(facade.items.events(item.id).filter((event) => event.kind === 'commented').length, 1)
+    const wrong = await run(['memory-write', '--bot-id', bot.id, '--text', 'nope'], { DSH_BOT_ROOMS_TOKEN: 'forged-token' })
+    assert.equal(wrong.code, 1)
+    assert.ok(wrong.stderr.includes('badToken'))
+    assert.equal(wrong.stderr.includes(token), false)
+    assert.equal((await readFile(tokenFile, 'utf8')).includes('forged-token'), false)
+    const unknown = await run(['worker-done', '--dispatch-id', 'nope', '--subject', 's', '--body', 'b'])
+    assert.equal(unknown.code, 1)
+    assert.ok(unknown.stderr.includes('UnknownDispatch'))
+  })
+
+  it('usage errors exit 2 without a request; --help exits 0', async () => {
+    await start()
+    const help = await run(['--help'])
+    assert.equal(help.code, 0)
+    assert.ok(help.stdout.includes('memory-write'))
+    assert.equal((await run(['nope'])).code, 2)
+    assert.equal((await run(['memory-write', '--bot-id', 'b'])).code, 2, 'missing --text')
+    assert.equal((await run(['handoff-reply', '--bot-id', 'b', '--handoff-id', 'h', '--accept', 'maybe'])).code, 2)
+    assert.equal((await run([])).code, 2)
+    const noTarget = await run(['memory-write', '--bot-id', 'b', '--text', 'x', '--url', 'http://127.0.0.1:9'], { DSH_BOT_ROOMS_TOKEN: undefined, DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'missing.json') })
+    assert.equal(noTarget.code, 1)
+    assert.ok(/no token/u.test(noTarget.stderr))
+  })
+})

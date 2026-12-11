@@ -197,8 +197,8 @@ export interface TurnBodyInput {
   readonly botName: string
   readonly original: RoomMessage
   readonly catchUp: string
-  /** Present for handoff turns: names the requester and asks for a turn (Orca handoff prefix). */
-  readonly handoff?: { readonly requesterName: string } | undefined
+  /** Present for handoff turns: names the requester and asks for a turn (Orca handoff prefix); `handoffId` is the mail the reply tool answers. */
+  readonly handoff?: { readonly requesterName: string; readonly handoffId?: string | undefined } | undefined
   /** Present for wake turns: the item summary replaces the post instruction. */
   readonly wake?: { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string } | undefined
   /** Present for `handoff_result` turns: the target declined; the catch-up is empty for these (3.4). */

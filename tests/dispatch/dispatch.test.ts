@@ -1,0 +1,304 @@
+/**
+ * host/dispatch (S6, design 3.4 `DispatchFacade`, I8, A4.1 progress card chain, A5 F10–F14):
+ * the guards of `start`, the worker card, the coalesced `card-patch` writes, the once-only
+ * `worker_done`, the item wake after a report, open failures, a worker that ends without a report
+ * (`unknown`), the F12 budget, startup recovery and disposal. Real composition root over the
+ * storage double; fake git worktree and fake workers (`./helpers.ts`).
+ */
+import assert from 'node:assert/strict'
+import { describe, it, type TestContext } from 'node:test'
+import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
+import type { Step } from '../../shared/domain/types.ts'
+import { BackendOpenError } from '../../host/ports.ts'
+import { ScriptedBackend, waitFor } from '../helpers/app-harness.ts'
+import { createHarness } from '../storage/helpers/harness.ts'
+import { FakeWorktree, FakeWorkers } from './helpers.ts'
+
+interface Built {
+  readonly app: BotRoomsApp
+  readonly backend: ScriptedBackend
+  readonly logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }>
+  readonly worktree: FakeWorktree
+  readonly workers: FakeWorkers
+}
+
+async function setup(t: TestContext, options: { readonly worktree?: boolean; readonly workers?: boolean; readonly workerRunMaxMs?: number } = {}): Promise<Built> {
+  const storage = await createHarness()
+  const worktree = new FakeWorktree()
+  const workers = new FakeWorkers()
+  const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+  const log: Log = (event, data) => { logs.push({ event, data }) }
+  const backend = new ScriptedBackend()
+  const openWorker = options.workers === false ? undefined : workers.openWorker
+  const app = createApp(await storage.open(), {
+    backendFor: () => backend,
+    openWorker,
+    worktree: options.worktree === false ? undefined : worktree,
+  }, { log, sleep: async () => {}, ...(options.workerRunMaxMs === undefined ? {} : { workerRunMaxMs: options.workerRunMaxMs }) })
+  await app.recover()
+  t.after(async () => {
+    await app.dispose()
+    await storage.cleanup()
+  })
+  return { app, backend, logs, worktree, workers }
+}
+
+async function roomWithBot(app: BotRoomsApp, name: string, workingDirs: string[] = ['/repos/alpha']) {
+  const bot = await app.facade.bots.create({ name, workingDirs })
+  const room = await app.facade.rooms.create({ name: `room-${name}`, memberIds: [bot.id], replyMode: 'mentions' })
+  return { botId: bot.id, roomId: room.id }
+}
+
+const workerCard = async (app: BotRoomsApp, roomId: string, dispatchId: string) =>
+  (await app.facade.posts.page(roomId)).find((post) => post.dispatchId === dispatchId && post.card?.type === 'worker')
+
+describe('host/dispatch', () => {
+  it('start: worktree → record → worker card → openWorker(worktree cwd, dispatchId); the card is linked to the dispatch', async (t) => {
+    const { app, logs, worktree, workers } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 'fix the flaky test' })
+    assert.equal(dispatch.state, 'running')
+    assert.equal(dispatch.branch, `bot-rooms/${dispatch.id}`)
+    assert.equal(dispatch.baseCommit, worktree.baseCommit)
+    assert.deepEqual(worktree.prepares, [{ repo: '/repos/alpha', branch: `bot-rooms/${dispatch.id}` }])
+    assert.equal(workers.opened.length, 1)
+    const opened = workers.opened[0]!
+    assert.equal(opened.input.bot.id, botId)
+    assert.equal(opened.input.cwd, dispatch.worktreePath, 'the worker cwd is the worktree, never the home (R6)')
+    assert.equal(opened.worker.worktreePath, dispatch.worktreePath)
+    assert.equal(opened.worker.task, 'fix the flaky test')
+    assert.equal(opened.worker.dispatchId, dispatch.id)
+    const card = (await workerCard(app, roomId, dispatch.id))!
+    assert.equal(card.author.kind === 'bot' && card.author.botId === botId, true)
+    assert.deepEqual(card.card, { type: 'worker', state: 'running', task: 'fix the flaky test', branch: dispatch.branch })
+    assert.equal(app.storage.dispatches.get(dispatch.id)?.progressPostId, card.id)
+    assert.ok(logs.some((entry) => entry.event === 'dispatch.start' && entry.data.dispatchId === dispatch.id))
+  })
+
+  it('start guards: repo omitted → room default (decision 12); explicit repo outside workingDirs → NotYourRepo; no default → NoDefaultWorkingDir; unknown bot / room', async (t) => {
+    const { app, workers } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NoDefaultWorkingDir')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: '/repos/other', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    await assert.rejects(app.facade.dispatch.start('bot-nope', { roomId, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'BotNotFound')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId: 'room-nope', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'RoomNotFound')
+    assert.equal(workers.opened.length, 0)
+    await app.facade.rooms.setDefaultWorkingDir(roomId, '/repos/default')
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, task: 'use the default' })
+    assert.equal(dispatch.repo, '/repos/default')
+    assert.equal(dispatch.branch, `bot-rooms/${dispatch.id}`)
+  })
+
+  it('pool: 3 per bot and 8 global → TooManyWorkers; the 4th is refused before any worktree is made', async (t) => {
+    const { app, worktree } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const other = await app.facade.bots.create({ name: 'Grace', workingDirs: ['/repos/beta'] })
+    await app.facade.rooms.addMember(roomId, other.id)
+    for (let index = 0; index < 3; index += 1) await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: `job ${String(index)}` })
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 'job 4' }), (error: unknown) => (error as { code?: string }).code === 'TooManyWorkers')
+    for (let index = 0; index < 3; index += 1) await app.facade.dispatch.start(other.id, { roomId, repo: '/repos/beta', task: `job ${String(index)}` })
+    const third = await app.facade.bots.create({ name: 'Hopper', workingDirs: ['/repos/gamma'] })
+    await app.facade.rooms.addMember(roomId, third.id)
+    for (let index = 0; index < 2; index += 1) await app.facade.dispatch.start(third.id, { roomId, repo: '/repos/gamma', task: `job ${String(index)}` })
+    assert.equal(worktree.prepares.length, 8)
+    const fourth = await app.facade.bots.create({ name: 'Ida', workingDirs: ['/repos/delta'] })
+    await app.facade.rooms.addMember(roomId, fourth.id)
+    await assert.rejects(app.facade.dispatch.start(fourth.id, { roomId, repo: '/repos/delta', task: 'job 9' }), (error: unknown) => (error as { code?: string }).code === 'TooManyWorkers' && /global/u.test(String(error)))
+    assert.equal(worktree.prepares.length, 8, 'the global refusal happens before any worktree is made')
+    assert.equal(app.facade.dispatch.list().filter((entry) => entry.state === 'running').length, 8)
+  })
+
+  it('F10 / F11: a failing git worktree add fails before any record, card or worker exists', async (t) => {
+    const { app, worktree, workers } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    worktree.failPrepare = new (await import('../../host/ports.ts')).WorktreeFailed('fatal: branch already exists')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' }), /branch already exists/)
+    assert.equal(app.facade.dispatch.list().length, 0)
+    assert.equal((await app.facade.posts.page(roomId)).length, 0)
+    assert.equal(workers.opened.length, 0)
+  })
+
+  it('no worktree backend → WorktreeFailed; no worker backend → the dispatch and card fail with BackendUnavailable', async (t) => {
+    const noGit = await setup(t, { worktree: false })
+    const a = await roomWithBot(noGit.app, 'Ada')
+    await assert.rejects(noGit.app.facade.dispatch.start(a.botId, { roomId: a.roomId, repo: '/repos/alpha', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'WorktreeFailed')
+    const noWorker = await setup(t, { workers: false })
+    const b = await roomWithBot(noWorker.app, 'Bea')
+    await assert.rejects(noWorker.app.facade.dispatch.start(b.botId, { roomId: b.roomId, repo: '/repos/alpha', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'BackendUnavailable')
+    const failed = noWorker.app.facade.dispatch.list()[0]!
+    assert.equal(failed.state, 'failed')
+    assert.equal(failed.reason, 'no worker backend')
+    assert.equal((await workerCard(noWorker.app, b.roomId, failed.id))?.card?.state, 'failed')
+  })
+
+  it('F3 / F4 shape: an openWorker rejection fails the dispatch and its card, rethrows, and leaves no live worker', async (t) => {
+    const { app, workers, logs } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    workers.failNextWith = new BackendOpenError('spawn', true, 'spawn failed')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' }), /spawn failed/)
+    const failed = app.facade.dispatch.list()[0]!
+    assert.equal(failed.state, 'failed')
+    assert.match(failed.reason ?? '', /worker open failed/)
+    assert.equal((await workerCard(app, roomId, failed.id))?.card?.state, 'failed')
+    assert.ok(logs.some((entry) => entry.event === 'dispatch.failed'))
+    await assert.rejects(app.facade.dispatch.progress(failed.id, { at: 0, text: 'late' }), (error: unknown) => (error as { code?: string }).code === 'AlreadyReported')
+  })
+
+  it('A4.1 progress chain: steps coalesce into one card-patch per second and the buffered tail is flushed by worker_done', async (t) => {
+    const { app } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' })
+    await app.facade.dispatch.progress(dispatch.id, { at: 1, text: 'cloning' })
+    await app.facade.dispatch.progress(dispatch.id, { at: 2, text: 'running tests' })
+    await app.facade.dispatch.progress(dispatch.id, { at: 3, text: 'fixing' })
+    // ≥ 1 s per card: nothing is written before the window passes.
+    await new Promise((resolve) => { setTimeout(resolve, 30) })
+    const stepsOf = async (): Promise<readonly Step[] | undefined> => {
+      const card = (await workerCard(app, roomId, dispatch.id))?.card
+      return card?.type === 'worker' ? card.steps : undefined
+    }
+    assert.equal(await stepsOf(), undefined, 'nothing is written before the window passes')
+    const withSteps = await waitFor(stepsOf, (steps) => steps !== undefined && steps.length === 3, 'coalesced steps')
+    assert.deepEqual(withSteps?.map((step) => step.text), ['cloning', 'running tests', 'fixing'])
+    await app.facade.dispatch.progress(dispatch.id, { at: 4, text: 'done' })
+    await app.facade.dispatch.report(dispatch.id, { dispatchId: dispatch.id, subject: 'fixed', body: 'a\nb\nc' })
+    const card = (await workerCard(app, roomId, dispatch.id))!
+    assert.equal(card.card?.state, 'done')
+    assert.ok(card.card?.type === 'worker')
+    assert.deepEqual(card.card.steps?.map((step) => step.text), ['cloning', 'running tests', 'fixing', 'done'], 'report flushes the pending step before settling')
+    assert.equal(app.facade.dispatch.get(dispatch.id)?.state, 'succeeded')
+    assert.equal(app.facade.dispatch.get(dispatch.id)?.reason, 'a\nb\nc')
+    assert.equal(app.storage.dispatches.get(dispatch.id)?.settledAt !== undefined, true)
+  })
+
+  it('I8 / F13: worker_done takes effect once; a second report is AlreadyReported; progress after it too; invalid outcome → InvalidOutcome; subject infers the legacy outcome', async (t) => {
+    const { app, workers, logs } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const first = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' })
+    await assert.rejects(app.facade.dispatch.report(first.id, { dispatchId: first.id, subject: 's', body: 'b', outcome: 'maybe' }), (error: unknown) => (error as { code?: string }).code === 'InvalidOutcome')
+    await app.facade.dispatch.report(first.id, { dispatchId: first.id, subject: 'all green', body: '' })
+    assert.equal(app.facade.dispatch.get(first.id)?.state, 'succeeded', 'a plain subject reads as succeeded')
+    await assert.rejects(app.facade.dispatch.report(first.id, { dispatchId: first.id, subject: 'again', body: '' }), (error: unknown) => (error as { code?: string }).code === 'AlreadyReported')
+    await assert.rejects(app.facade.dispatch.progress(first.id, { at: 0, text: 'late' }), (error: unknown) => (error as { code?: string }).code === 'AlreadyReported')
+    await assert.rejects(app.facade.dispatch.report('disp-nope', { dispatchId: 'disp-nope', subject: 's', body: '' }), (error: unknown) => (error as { code?: string }).code === 'UnknownDispatch')
+    await assert.rejects(app.facade.dispatch.progress('disp-nope', { at: 0, text: 'x' }), (error: unknown) => (error as { code?: string }).code === 'UnknownDispatch')
+    const second = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't2' })
+    await app.facade.dispatch.report(second.id, { dispatchId: second.id, subject: 'Failed: tests still red', body: 'why' })
+    assert.equal(app.facade.dispatch.get(second.id)?.state, 'failed')
+    assert.equal((await workerCard(app, roomId, second.id))?.card?.state, 'failed')
+    assert.ok(logs.some((entry) => entry.event === 'dispatch.done' && entry.data.state === 'failed'))
+    assert.equal(workers.opened.length, 2, 'the finished worker is released (a later start gets a fresh one)')
+  })
+
+  it('A5: worker_done on a dispatch linked to an item appends a commented event that wakes the owner bot; the bot then replies in the room', async (t) => {
+    const { app, backend } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const item = await app.facade.items.create({ roomId, ownerBotId: botId, title: 'ship it', actor: { kind: 'human' } })
+    // Drain the wake the item creation itself owed before the worker runs.
+    await waitFor(() => backend.deliveries.length, (count) => count === 1, 'creation wake')
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't', itemId: item.id })
+    assert.equal(app.facade.dispatch.get(dispatch.id)?.itemId, item.id)
+    await app.facade.dispatch.report(dispatch.id, { dispatchId: dispatch.id, subject: 'fixed', body: 'did, found, remains' })
+    const events = app.facade.items.events(item.id)
+    const commented = events.filter((event) => event.kind === 'commented')
+    assert.equal(commented.length, 1)
+    assert.equal(commented[0]?.actor.kind, 'system')
+    assert.equal(commented[0]?.data.dispatchId, dispatch.id)
+    assert.equal(commented[0]?.data.outcome, 'succeeded')
+    assert.equal(commented[0]?.data.note, 'worker succeeded: fixed')
+    // ADR-8: the event owes a mail → the pump posts a wake → the owner bot gets a wake turn.
+    const delivery = (await waitFor(() => backend.deliveries, (all) => all.length === 2, 'wake turn')).at(-1)!
+    assert.equal(delivery.botId, botId)
+    assert.equal(delivery.input.trigger.kind, 'wake')
+    assert.ok(delivery.input.body.includes('ship it'), 'the wake body names the item')
+    assert.ok(delivery.input.body.includes('worker succeeded: fixed'), 'and the worker note')
+    assert.equal(app.facade.items.events(item.id).find((event) => event.kind === 'commented')?.mail?.state, 'sent')
+  })
+
+  it('A closed item is not woken by its worker (I6 forced close); a failing item note surfaces as a system post', async (t) => {
+    const { app, backend } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const item = await app.facade.items.create({ roomId, ownerBotId: botId, title: 'closed first', actor: { kind: 'human' } })
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't', itemId: item.id })
+    await app.facade.items.transition(item.id, 'canceled', { kind: 'human' }, 'not needed', true)
+    await app.facade.dispatch.report(dispatch.id, { dispatchId: dispatch.id, subject: 'fixed', body: '' })
+    assert.equal(app.facade.items.events(item.id).filter((event) => event.kind === 'commented').length, 0)
+    assert.equal(app.facade.dispatch.get(dispatch.id)?.state, 'succeeded', 'the report itself still settles')
+    // The human's forced close still wakes the owner (status change, ADR-8); the worker does not add a third.
+    assert.equal(backend.deliveries.length, 2)
+    assert.equal(backend.deliveries.some((entry) => entry.input.body.includes('worker succeeded')), false)
+  })
+
+  it('F14: a worker whose run ends without a report (sink idle) or crashes (sink error) becomes unknown with an unknown card; after a report the status is a no-op', async (t) => {
+    const { app, workers, logs } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const idle = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't1' })
+    workers.sink(0).onStatus({ kind: 'open' })
+    assert.equal(app.facade.dispatch.get(idle.id)?.state, 'running', 'open changes nothing')
+    workers.sink(0).onStatus({ kind: 'idle' })
+    await waitFor(() => app.facade.dispatch.get(idle.id)?.state, (state) => state === 'unknown', 'unknown after idle')
+    assert.match(app.facade.dispatch.get(idle.id)?.reason ?? '', /without worker_done/)
+    assert.equal((await workerCard(app, roomId, idle.id))?.card?.state, 'unknown')
+    const crashed = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't2' })
+    workers.sink(1).onStatus({ kind: 'error', reason: 'exit 3' })
+    await waitFor(() => app.facade.dispatch.get(crashed.id)?.state, (state) => state === 'unknown', 'unknown after crash')
+    assert.match(app.facade.dispatch.get(crashed.id)?.reason ?? '', /exit 3/)
+    assert.ok(logs.some((entry) => entry.event === 'dispatch.settled' && entry.data.state === 'unknown'))
+    // The human decides: "mark failed" is a transition through report? No — report needs running; the record stays unknown until re-dispatch.
+    await assert.rejects(app.facade.dispatch.report(crashed.id, { dispatchId: crashed.id, subject: 'late', body: '' }), (error: unknown) => (error as { code?: string }).code === 'AlreadyReported')
+    const reported = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't3' })
+    await app.facade.dispatch.report(reported.id, { dispatchId: reported.id, subject: 'done', body: '' })
+    workers.sink(2).onStatus({ kind: 'idle' })
+    await new Promise((resolve) => { setTimeout(resolve, 20) })
+    assert.equal(app.facade.dispatch.get(reported.id)?.state, 'succeeded', 'a status after the report never reopens it')
+    assert.equal((await workerCard(app, roomId, reported.id))?.card?.state, 'done')
+    assert.deepEqual(app.dispatch.openWorkOf('item-none'), { workers: [] })
+  })
+
+  it('I6 close guard: while the dispatch runs the owner cannot close the item (ItemHasOpenWork with the live worker); a human may force', async (t) => {
+    const { app } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const item = await app.facade.items.create({ roomId, ownerBotId: botId, title: 'guarded', actor: { kind: 'human' } })
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't', itemId: item.id })
+    assert.deepEqual(app.dispatch.openWorkOf(item.id), { workers: [{ dispatchId: dispatch.id, state: 'working' }] })
+    await assert.rejects(app.facade.items.transition(item.id, 'done', { kind: 'bot', botId }), (error: unknown) => (error as { code?: string }).code === 'ItemHasOpenWork')
+    await assert.rejects(app.facade.items.transition(item.id, 'canceled', { kind: 'human' }), (error: unknown) => (error as { code?: string }).code === 'ItemHasOpenWork')
+    await app.facade.dispatch.report(dispatch.id, { dispatchId: dispatch.id, subject: 'failed', body: '', outcome: 'failed' })
+    assert.deepEqual(app.dispatch.openWorkOf(item.id), { workers: [] })
+    await app.facade.items.transition(item.id, 'canceled', { kind: 'human' }, 'forced')
+    assert.equal(app.facade.items.get(item.id)?.status, 'canceled')
+  })
+
+  it('F12: the budget cancels the worker and fails the dispatch with a terminated card', async (t) => {
+    const { app, workers } = await setup(t, { workerRunMaxMs: 40 })
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' })
+    await waitFor(() => app.facade.dispatch.get(dispatch.id)?.state, (state) => state === 'failed', 'budget')
+    assert.match(app.facade.dispatch.get(dispatch.id)?.reason ?? '', /exceeded 40 ms/)
+    assert.equal((await workerCard(app, roomId, dispatch.id))?.card?.state, 'terminated')
+    assert.deepEqual(workers.opened[0]?.cancels, ['timeout'])
+  })
+
+  it('5.3 recover: running records without a live worker become unknown (F14); dispose cancels live workers and clears budgets', async (t) => {
+    const storage = await createHarness()
+    const workers = new FakeWorkers()
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    const backend = new ScriptedBackend()
+    const build = async (): Promise<BotRoomsApp> => {
+      const app = createApp(await storage.open(), { backendFor: () => backend, openWorker: workers.openWorker, worktree: new FakeWorktree() }, { log: (event, data) => { logs.push({ event, data }) }, sleep: async () => {} })
+      await app.recover()
+      return app
+    }
+    t.after(async () => { await storage.cleanup() })
+    const first = await build()
+    const { botId, roomId } = await roomWithBot(first, 'Ada')
+    const dispatch = await first.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' })
+    await first.dispose()
+    assert.deepEqual(workers.opened[0]?.cancels, ['plugin disposed'], 'dispose cancels the live worker')
+    const second = await build()
+    await waitFor(() => second.facade.dispatch.get(dispatch.id)?.state, (state) => state === 'unknown', 'unknown after restart')
+    assert.match(second.facade.dispatch.get(dispatch.id)?.reason ?? '', /host restarted/)
+    assert.equal((await workerCard(second, roomId, dispatch.id))?.card?.state, 'unknown')
+    await second.dispose()
+  })
+})

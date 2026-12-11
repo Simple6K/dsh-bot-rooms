@@ -1,12 +1,21 @@
 /**
  * Host entry: cordis plugin `dsh-bot-rooms` (design 5.3 启动恢复流程). Loads the storage domain,
  * builds the Facade through `host/app`, registers `/ping`, `/events`, `/cmd`, `/state`,
- * `/resource` on the dsh webserver, feeds the SSE ring from `domain/changed` + the Facade and runs
- * the startup recovery — all inside one async `ctx.effect` so unloading tears it down in reverse.
+ * `/resource` on the dsh webserver plus the token-guarded `/cli/<verb>` routes, feeds the SSE ring
+ * from `domain/changed` + the Facade and runs the startup recovery — all inside one async
+ * `ctx.effect` so unloading tears it down in reverse.
+ *
+ * S7: the cli-acp backend spawns through `ctx.subprocess` when that service is present (read
+ * optionally, like `ctx.agents` in the dsh-agent adapter — a profile without it only loses
+ * cli-acp bots, not the plugin). The CLI token is minted here, written to the private file the
+ * `bot-rooms` script reads, injected into ACP children through the explicit env, never logged.
  */
+import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import z from '@deepseek-ai/schemastery'
 import { LOG_PREFIX, PACKAGE_NAME } from '../shared/protocol/constants.ts'
+import { CLI_ENV } from '../shared/protocol/cli.ts'
 import { createApp, openAppStorage, type BotRoomsApp, type Log } from './app/index.ts'
 import { EventBus } from './api/eventBus.ts'
 import { registerFacadeRoutes } from './api/routes.ts'
@@ -14,29 +23,100 @@ import { createApiService } from './api/service.ts'
 import { registerApiRoutes } from './api/sse.ts'
 import { subscribeDomain, subscribeFacade, STORAGE_DOMAIN_NAME } from './api/subscribe.ts'
 import { createBackends } from './backends/index.ts'
+import type { SpawnLike } from './backends/cli-acp/index.ts'
+import { createCliDispatcher, generateToken, registerCliRoutes, removeTokenFile, tokenFilePath, writeTokenFile } from './cli/index.ts'
+import { ToolRegisterError } from './ports.ts'
 import { storageUnavailableReason, type StorageHost } from './storage/index.ts'
 
 export const name = PACKAGE_NAME
 
 export const inject = ['storageDomain', 'webServer'] as const
 
-export function apply(ctx: Context): void {
+export interface Config {
+  /** `false` → cli-acp bots have no backend: turns fail `BackendUnavailable`, the bot shows「后端不可用」. */
+  readonly cliAcp: { readonly enabled: boolean }
+}
+
+export const Config: z<Config> = z.object({
+  cliAcp: z.object({ enabled: z.boolean().default(true) }).default({ enabled: true }),
+})
+
+/** `bin/bot-rooms.mjs` next to `lib/` in a built checkout, next to `host/` when run from source. */
+export const CLI_SCRIPT_PATH = fileURLToPath(new URL('../bin/bot-rooms.mjs', import.meta.url))
+
+/** `ctx.subprocess` is not among our dev dependencies; read it structurally (`subprocess/src/index.ts:160`) and optionally (`ctx.get`). */
+interface SubprocessRuntimeLike {
+  spawn: SpawnLike
+}
+
+export const DEBUG_ENV = 'DSH_BOT_ROOMS_DEBUG'
+
+/**
+ * The web profile has no console log exporter at info level (REPORT known issue), so a real-machine
+ * smoke cannot see this plugin's events; `DSH_BOT_ROOMS_DEBUG=1` mirrors them to stderr (never the token).
+ */
+export function apply(ctx: Context, config: Partial<Config> = {}): void {
   const logger = ctx.logger(PACKAGE_NAME)
-  const log: Log = (event, data) => { logger.info(`${LOG_PREFIX}${event}`, data) }
+  const debug = process.env[DEBUG_ENV] === '1'
+  const log: Log = (event, data) => {
+    logger.info(`${LOG_PREFIX}${event}`, data)
+    if (debug) process.stderr.write(`${LOG_PREFIX}${event} ${JSON.stringify(data)}\n`)
+  }
   ctx.effect(() => {
-    logger.info(`${LOG_PREFIX}plugin.loaded`, { domain: STORAGE_DOMAIN_NAME })
+    log('plugin.loaded', { domain: STORAGE_DOMAIN_NAME })
     return () => {
-      logger.info(`${LOG_PREFIX}plugin.unloaded`)
+      log('plugin.unloaded', {})
     }
   }, 'bot-rooms: load marker')
 
-  ctx.effect(async () => {
-    const bus = new EventBus({ onFault: (error) => { logger.error(`${LOG_PREFIX}eventBus.fault`, { error: String(error) }) } })
+  // An effect rejection is logged by cordis at a level this profile never prints; surface it ourselves.
+  ctx.effect(() => startApp().catch((error: unknown) => {
+    logger.error(`${LOG_PREFIX}effect.failed`, { error: String(error) })
+    if (debug) console.error(`${LOG_PREFIX}effect.failed`, error)
+    throw error
+  }), 'bot-rooms: app')
+
+  async function startApp(): Promise<() => Promise<void>> {
+    log('effect.start', {})
+    const bus = new EventBus({ onFault: (error) => { logger.error(`${LOG_PREFIX}eventBus.fault`, { error: String(error) }); if (debug) console.error(`${LOG_PREFIX}eventBus.fault`, String(error)) } })
     const storage = await openAppStorage({ storageDomain: (ctx as unknown as StorageHost).storageDomain })
+    log('effect.storage', { ok: storage !== undefined })
     if (storage === undefined) {
       logger.error(`${LOG_PREFIX}storage.unavailable`, { reason: storageUnavailableReason() })
+      if (debug) console.error(`${LOG_PREFIX}storage.unavailable`, storageUnavailableReason())
     }
     let app: BotRoomsApp | undefined
+
+    /* ---- S7: local CLI token + cli-acp backend ---- */
+    const cliEnabled = config.cliAcp?.enabled !== false
+    const cliToken = generateToken()
+    const cliTokenPath = tokenFilePath()
+    const origin = (): string => {
+      try { return ctx.webServer.getOrigin() } catch { return '' }
+    }
+    const writeCliTokenFile = async (): Promise<void> => {
+      try {
+        const url = origin()
+        await writeTokenFile(cliTokenPath, { token: cliToken, ...(url === '' ? {} : { url }) })
+      } catch (error) {
+        logger.error(`${LOG_PREFIX}cli.tokenFileFailed`, { path: cliTokenPath, error: String(error) })
+      }
+    }
+    await writeCliTokenFile()
+    // The origin is unknown until the listener binds; refresh the file once the host advertises it.
+    ctx.on('webserver/entry-url', () => { void writeCliTokenFile() })
+    // Optional service: a plain property read throws "cannot get property without inject" (`vendor/cordis/src/reflect.ts:196`); `ctx.get` is the sanctioned read (`reflect.ts:280`).
+    const subprocess = ctx.get('subprocess') as SubprocessRuntimeLike | undefined
+    const cliEnv = (): Record<string, string> => {
+      const url = origin()
+      return {
+        [CLI_ENV.token]: cliToken,
+        ...(url === '' ? {} : { [CLI_ENV.url]: url }),
+        [CLI_ENV.script]: CLI_SCRIPT_PATH,
+        DSH_BOT_ROOMS_CLI_CONFIG: cliTokenPath,
+      }
+    }
+
     const backends = createBackends({
       ctx,
       log,
@@ -48,12 +128,58 @@ export function apply(ctx: Context): void {
           .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
       },
       isAllowed: (botId, toolName) => app?.facade.approval.isAllowed(botId, toolName) ?? false,
+      // 3.5 工具触达: the dsh-agent adapter calls this after create / resume; `app` exists by the first turn.
+      registrar: {
+        register: (scope, botId, binding) => {
+          if (app === undefined) throw new ToolRegisterError('the app is not built yet')
+          app.tools.register(scope, botId, binding)
+        },
+      },
+      // 3.5 skills row: the dsh-agent adapter mounts the home `skills/` per agent scope (R7: the one `ctx.skills` caller is skills-home).
+      skillsHome: {
+        readSkills: (botId) => {
+          if (app === undefined) return Promise.reject(new Error('the app is not built yet'))
+          return app.storage.home.listSkills(botId)
+        },
+        skillsDir: (botId) => {
+          if (app === undefined) throw new Error('the app is not built yet')
+          return app.storage.home.skillsDir(botId)
+        },
+      },
+      cliAcp: {
+        enabled: cliEnabled,
+        spawn: subprocess === undefined ? undefined : (spec) => subprocess.spawn(spec),
+        env: cliEnv,
+        cliPath: CLI_SCRIPT_PATH,
+        knownSession: (botId) => {
+          const record = app?.storage.backends.get(botId)
+          return record?.kind === 'cli-acp' ? record.sessionId : undefined
+        },
+        onSession: (botId, sessionId) => {
+          void app?.storage.backends.replace(botId, { botId, kind: 'cli-acp', sessionId, workers: [] })
+            .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
+        },
+      },
     })
-    app = storage === undefined ? undefined : createApp(storage, backends, { log })
-    const service = createApiService({ app, atSeq: () => bus.latest, epoch: () => bus.epoch, log })
+    app = storage === undefined ? undefined : createApp(storage, backends, {
+      log,
+      // The dsh skills registry caches completed catalogs: an import must drop the bot's catalog.
+      onBotEvent: (event, botId) => { if (event === 'skills.imported') backends.skills?.invalidate(botId) },
+    })
+    const service = createApiService({
+      app, atSeq: () => bus.latest, epoch: () => bus.epoch, log,
+      backendAvailable: (bot) => backends.backendFor(bot) !== undefined,
+    })
     const warn = (message: string): void => { logger.error(`${LOG_PREFIX}api.failed`, { message }) }
     const disposePing = registerApiRoutes(ctx.webServer, { bus })
     const disposeFacade = app === undefined ? () => undefined : registerFacadeRoutes(ctx.webServer, { service, log: warn })
+    const cliLog = (event: string, data: Record<string, unknown>): void => {
+      if (event.endsWith('.failed')) logger.error(event, data)
+      else logger.info(event, data)
+    }
+    log('effect.beforeCliRoutes', {})
+    const disposeCli = registerCliRoutes(ctx.webServer, { token: cliToken, dispatch: createCliDispatcher({ app }), log: cliLog })
+    log('effect.routes', {})
     const disposeDomain = subscribeDomain(ctx as unknown as Parameters<typeof subscribeDomain>[0], bus)
     const disposeFacadeEvents = app === undefined ? () => undefined : subscribeFacade(app.facade, bus)
     if (app !== undefined) {
@@ -61,17 +187,22 @@ export function apply(ctx: Context): void {
         await app.recover()
       } catch (error) {
         logger.error(`${LOG_PREFIX}recover.failed`, { error: String(error) })
+        if (debug) console.error(`${LOG_PREFIX}recover.failed`, error)
       }
     }
-    logger.info(`${LOG_PREFIX}routes.registered`, {
-      storage: app !== undefined, routes: app === undefined ? ['ping', 'events'] : ['ping', 'events', 'cmd', 'state', 'resource'],
+    log('routes.registered', {
+      storage: app !== undefined,
+      routes: app === undefined ? ['ping', 'events', 'cli/*'] : ['ping', 'events', 'cmd', 'state', 'resource', 'cli/*'],
+      cliAcp: cliEnabled && subprocess !== undefined,
     })
     return async () => {
       disposeFacadeEvents()
       disposeDomain()
+      disposeCli()
       disposeFacade()
       disposePing()
       await app?.dispose()
+      await removeTokenFile(cliTokenPath).catch((error: unknown) => { logger.error(`${LOG_PREFIX}cli.tokenFileRemoveFailed`, { error: String(error) }) })
     }
-  }, 'bot-rooms: app')
+  }
 }

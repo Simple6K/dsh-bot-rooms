@@ -4,15 +4,18 @@
 > ✅ row names the command or the file that proves it. Real-machine evidence: `docs/verification/smoke-2026-12-09/`
 > (`smoke-http.txt` = the HTTP / SSE session, `dsh-startup.log` = dsh's own output; the launch token is masked).
 > Environment: dsh `0.2.3-alpha.4` (the `dsh` on `$PATH`, DeepSeek Harness.app build), Node `v26.14.0`,
-> isolated profile `bot-rooms` (fresh copy of the shipped `web` template + this checkout as a `link:` bundle).
+> isolated profile `bot-rooms` (fresh copy of the shipped `web` template + this checkout as a `link:` bundle
+> + `dsh-better-sidebar@0.34.0-alpha.4` from the registry — the first build that imports on this dsh; F-1).
+> The F re-verification (2026-12-11, after the fixes) is in `docs/verification/smoke-2026-12-11-f/smoke-http.txt`
+> with the screenshots in `verification/`; it supersedes the ⚠️ / ❌ rows it names.
 
-## Full gate (run on 2026-12-11, after the last change)
+## Full gate (run on 2026-12-11, after the last F change)
 
 | Check | Command | Result |
 |---|---|---|
-| Build | `pnpm build` | ✅ `lib/index.js` 198 kB (ESM, host) + `lib/client.js` 150 kB (lazy-CJS, browser) |
-| Typecheck (strict, one program) | `pnpm typecheck` | ✅ 0 errors |
-| Tests | `pnpm test` | ✅ 201 pass / 0 fail (3 consecutive runs identical) |
+| Build | `pnpm build` | ✅ `lib/index.js` 312 kB (ESM, host) + `lib/client.js` 157 kB (lazy-CJS, browser) |
+| Typecheck (strict, one program) | `pnpm typecheck` | ✅ 0 errors (against the `dsh-better-sidebar@0.34.0-alpha.4` declarations) |
+| Tests | `pnpm test` | ✅ 318 pass / 0 fail (4 consecutive full runs identical; the two red tests found at the start of F are fixed, F-9 / F-10) |
 
 ## S0 · Scaffold (2026-12-09, re-verified 2026-12-11)
 
@@ -31,7 +34,7 @@
 | `/ping` answers `{ok, version, epoch}`; without the cookie → 401 | `smoke-http.txt` §1–§2 | ✅ |
 | Browser bundle served to the page: the index injection advertises `dsh-bot-rooms/client.js`; the combo route answers 200 with the module (`__ModuleLoader__`, `botRooms` locale, `dsh-bot-rooms:items`) | `smoke-http.txt` §6 | ✅ |
 | `/plugins/dsh-bot-rooms/client.js` direct URL (S0's original wording) | → 404; the real URL is the combo route (I-17) | ⚠️ wording corrected |
-| **Q3 / Q4** the panel, the right-column tabs and late `betterSidebar` activation | not reachable: `dsh-better-sidebar` 0.33.0 cannot import on dsh 0.2.3-alpha.4 in this machine (I-18), so the client half stays INACTIVE by design (F23) | ❌ not verified |
+| **Q3 / Q4** the panel, the right-column tabs and late `betterSidebar` activation | F: with `dsh-better-sidebar@0.34.0-alpha.4` in the profile the client half activates; sidebar entry → three-column panel (`verification/smoke-1a`, `smoke-1b`); the right column lists 「Bot 工单」「成员」 and renders both (`smoke-5a`, `smoke-5b`). Late activation (service arriving after us) only by unit test (`tests/client-infra/*`) | ✅ Q3 / Q4 (⚠️ late activation: unit only) |
 
 ## S1 · Storage + home directory (2026-12-09 / 2026-12-11)
 
@@ -45,7 +48,7 @@
 | **Real path on the real dsh**: bot home created at `~/.dsh/data/dsh-bot-rooms/bots/bot_…/{MEMORY.md,SOUL.md,skills}` | `smoke-http.txt` §12 | ✅ |
 | Bot CRUD: name unique (I9), home dir under `$DSH_HOME`, `BotInRoom` guard | `tests/bots/bots.test.ts` | ✅ |
 | MEMORY serial queue, `(botId, opKey)` idempotency, cap 16 → `MemoryWriteFailed`, delta trimming, SOUL > 8 000 → `SoulTooLong`, importPack (SOUL / MEMORY / skill), unsafe skill name refused | `tests/bots/bots.test.ts` | ✅ |
-| `bot-rooms_memory_write` tool registered into the bot's agent scope | no `host/tools` module in this build | ❌ not done |
+| `bot-rooms_memory_write` tool registered into the bot's agent scope | `tests/tools/bot-tools.test.ts` (fake Facade), `tests/tools/integration.test.ts` (real composition root); real dsh: `bot-rooms.tools.registered {"count":12,…}` on every session open (`smoke-2026-12-11-f/smoke-http.txt` §9) | ✅ registration (❌ a model actually calling it: no credentials) |
 | Crash-kill test of the real json backend | fake-domain double only (S1-13); real backend exercised through the smoke run without a kill | ⚠️ |
 
 ## S2 · Rooms / posts / @ / catch-up + dsh-agent (2026-12-11)
@@ -63,9 +66,9 @@
 | **F18 / F17** restart: a `delivered` turn with an unreadable probe → `unknown` + system post; a `reserved` turn is replayed exactly once; settled turns are never replayed | `tests/app/post-flow.test.ts` #7 | ✅ |
 | `seq` strictly monotonic under 30 overlapping appends; chunk switch at 201 | `tests/posts/posts.test.ts` | ✅ |
 | Single-command disk latency p50 / p99 (design 1.4 says S1/S2 measure it) | not measured | ⚠️ not measured |
-| `backends/dsh-agent`: `agents.create` with the bot's cwd, persona section, `followup` + `whenIdle`, reply capture, cancel, approval waterfall | real dsh: the session was created and recorded (`backends` record with `sessionId`), the turn ran and settled through the F1 failure path because the isolated profile has no model credentials (`smoke-http.txt` §10–§11). A real model reply was **not** produced | ⚠️ open path verified, happy path not |
+| `backends/dsh-agent`: `agents.create` with the bot's cwd, persona section, `followup` + `whenIdle`, reply capture, cancel, approval waterfall | real dsh: session created and recorded (`backends` record with `sessionId`), turn delivered and settled through the F1 failure path because the isolated profile has no model credentials. F found and fixed a real-machine regression on this path (`cannot get property "skills" without inject`, F-4): before the fix the session never opened; after it the log reads tools.registered → skills.mounted → backend.open → turn.delivered → turn.failed (`smoke-2026-12-11-f/smoke-http.txt` §9–§10). A real model reply was **not** produced | ⚠️ open path verified, happy path not |
 | Approval card through the dsh `approval/request` waterfall | not exercised (needs a running model) | ❌ not verified |
-| `bot-rooms_*` tools via `ToolRegistrar` (R4 / C2) | no `host/tools` module | ❌ not done |
+| `bot-rooms_*` tools via `ToolRegistrar` (R4 / C2) | `tests/tools/*` ×40 (capturing scope + real composition root); real dsh: 12 bot tools registered into the agent scope at session open, names contain `-` (`smoke-2026-12-11-f` §9) | ✅ registration (❌ model invocation) |
 
 ## S3 · Panel + stream (2026-12-11)
 
@@ -75,8 +78,8 @@
 | Global `/state` before a room is selected; `/state` for a room; buffered events replay (C6); resync → refetch bounded to 5 | `tests/client-infra/store-controller.test.ts`, `store-reducer.test.ts` | ✅ |
 | Host frames decoded by the client parser | `tests/client-infra/sse-handler.test.ts` | ✅ |
 | HTTP face: zod → dispatcher → `{ok, commandId, result}`; `MentionInvalid` → 400 `{code, message}`; F22 replay returns the first result; `/state` ± roomId; `/resource` post page with `nextBeforeSeq`; 405 / 400 | `tests/api/routes.test.ts`, `smoke-http.txt` §7–§11 | ✅ |
-| Stream, composer with 「将唤醒谁」, @ completion, room header mode switch + degrade toast, cards, editor, items / members tabs | implemented (`client/panel`, `client/stream`, `client/cards`, `client/editor`, `client/tabs`); bundle served to the page | ⚠️ compiled + served, **not clicked in a browser** (Q3 blocked by F23) |
-| Three refusals visible in the UI (decision 8) | toast path exists (`runCommand` → `notify`), not observed in a browser | ❌ not verified |
+| Stream, composer with 「将唤醒谁」, @ completion, room header mode switch + degrade toast, cards, editor, items / members tabs | F, clicked in a real browser (`verification/smoke-2b` … `smoke-5b`, console error-free): room opens (after the F-3 fix), `@Al` → `@Alice` completion, hint follows draft and mode, mode switch both ways, retry on a failed turn re-runs the turn, 成员 tab, 「Bot 设置」 editor tab. Degrade toast, approval / question / worker cards not observed (need a model / a worker) | ✅ listed paths (⚠️ degrade toast + cards) |
+| Three refusals visible in the UI (decision 8) | leading `@Nobody`: warn hint 「开头的 @ 没有匹配成员，请修正」+ toast `MentionInvalid: @ at 0` (`smoke-3a`); the toast shows the host's code + message verbatim. `@` in a code block and the ambiguous / not-member cases: unit only | ⚠️ one of three clicked |
 
 ## S4 · Hand-off (2026-12-11)
 
@@ -86,7 +89,7 @@
 | Decline → `handoff_result` mail owed → `handoff-result` command → source bot's turn with the decliner + reason and empty catch-up; `handoffEvaluated` preset; no second hand-off; `AlreadyAnswered` / `NotAddressee`; same decline idempotent | `tests/handoff/handoff.test.ts` #2 | ✅ |
 | **F34**: a done turn whose evaluation was lost is re-evaluated at startup (commit only; the existing target turn is not pushed twice) | `tests/handoff/handoff.test.ts` #3 | ✅ |
 | `markDone` → kill before `commit` with a reserved-but-unpushed target → F17 replays it | covered indirectly (#3); no dedicated kill test | ⚠️ |
-| `bot-rooms_handoff_reply` tool | no `host/tools` module (the test calls `Facade.handoff.reply` directly) | ❌ not done |
+| `bot-rooms_handoff_reply` tool (NotAddressee / AlreadyAnswered / NoPendingHandoff mapped to model-readable text) | `tests/tools/bot-tools.test.ts`, `tests/tools/integration.test.ts` #2; registered on the real dsh with the other 11 | ✅ (model invocation ❌) |
 
 ## S5 · Items + question card (2026-12-11)
 
@@ -98,40 +101,72 @@
 | Status enum sets equal across the four layers (I15) | `tests/protocol/enums.test.ts` | ✅ |
 | Pump back-off 30 / 60 / 120 s, give-up at 5 → system post (F26 / F32); ask open timeout 30 s + 3 card retries | `nextMailAttempt` unit-tested (`tests/domain/items.test.ts`); the 30 s timers are not waited for in tests | ⚠️ timers not exercised |
 | Close guard with a live worker (`ItemHasOpenWork`) | `closeGuard` unit-tested; no dispatch in the app tests | ⚠️ |
-| `bot-rooms_item_*` tools | no `host/tools` module | ❌ not done |
+| `bot-rooms_item_*` tools (add / set / show / list / link / comment / done / ask; I7 actor closure) | `tests/tools/bot-tools.test.ts` (ItemClosed / NotOwner / ItemHasOpenWork), `tests/tools/integration.test.ts` #1; registered on the real dsh | ✅ (model invocation ❌) |
 
 ## S6 · Dispatch workers (2026-12-11)
 
 | Check | Evidence | Result |
 |---|---|---|
-| `host/dispatch` + `backends/git` written (pool 3 / 8, worktree prepare, progress card, coalesced progress, once-only `worker_done`, F14 `unknown`) | code only | ⚠️ no tests |
-| A real worker on a temp repo | needs `BotBackend.openWorker` (cli-acp) — not available | ❌ not verified |
+| `host/dispatch` + `backends/git`: pool 3 / 8, worktree prepare, progress card, coalesced progress, once-only `worker_done`, F14 `unknown` | `tests/dispatch/dispatch.test.ts` ×14, `tests/dispatch/worker-backend.test.ts` ×6 | ✅ |
+| S6 end to end: real git repo → `dispatch.start` → `git worktree add` → worker card → cli-acp worker (fake ACP agent) runs the shipped `bin/bot-rooms.mjs` against a real local HTTP server → `progress` ×2 (one card patch) → `worker-done` → dispatch `succeeded` + card `done` → item `commented` event owing a mail → wake turn → bot reply; second `worker-done` → `AlreadyReported`; close guard then `done` | `tests/dispatch/worker-flow.test.ts` (real composition root; the test now waits for the card / item projections, F-9) | ✅ |
+| A real worker (dsh-agent or a real ACP agent) on a temp repo | dsh-agent workers need a model; no third-party ACP agent installed | ❌ not verified |
 
 ## S7 · CLI (ACP) backend + approval card (2026-12-11)
 
 | Check | Evidence | Result |
 |---|---|---|
-| `host/approval` (pending table, `annotate`, allowlist, `approval-resolved` executor path, F9 cancelled sweep) | code + turns tests touch `settle`; `approval.decide` end-to-end not exercised | ⚠️ |
-| `backends/cli-acp`, `host/cli` + token route (ADR-13), persona in the task text | not implemented | ❌ not done |
+| Approval card loop with a cli-acp bot over the real composition root: `session/request_permission` → card → `approval.decide('allow')` → agent receives `allow_once` → reply post, card `allowed`; `reject` → `reject_once`, card `rejected` | `tests/cli-acp/approval-loop.test.ts` #1 (fake ACP agent, Node stdio JSON-RPC) | ✅ |
+| F9: cancel the turn while the card is pending → resolver settled `cancelled`, turn `cancelled`, card `cancelled`, approval table empty, system post「已取消」, no reply post (the card transition had no executor before — test went red first, S7-15) | `tests/cli-acp/approval-loop.test.ts` #2 | ✅ |
+| "Always allow" writes the allowlist; the next permission is answered without a card | `tests/cli-acp/approval-loop.test.ts` #3 | ✅ |
+| `backends/cli-acp`: handshake `initialize` → `authenticate` → `session/load` / `resume` / `new` (fallback to new on a stale id), unknown protocol version → `BackendOpenError('protocol')`, no spawn → `no-factory` | `tests/cli-acp/cli-acp.test.ts`「handshake」×5 | ✅ |
+| Three turns on one process; persona at the head of every prompt (R11); memory only when changed; CLI section only with a script path; token env reaches the child; cwd = working dir, else scratch dir (R6); `session/update` → `onProgress` | `tests/cli-acp/cli-acp.test.ts`「conversation」×3 | ✅ |
+| Permissions always go to the human: allow / reject / unavailable (→ reject option, F8) / allowlist shortcut / option mapping | `tests/cli-acp/cli-acp.test.ts`「permissions」×6 | ✅ |
+| Cancel: acknowledged (`session/cancel` → `stopReason cancelled`, process kept); ignored (dispose ladder after the grace); during a pending permission (agent gets `cancelled`); `BackendSession.cancel(cause)` | `tests/cli-acp/cli-acp.test.ts`「cancel」×4 | ✅ |
+| F5 crash → `TurnFailed`, fresh spawn next open; F6a bad frames counted, 10 in a row close; error budget ≥ 5 / min → `TurnFailed` + dispose; empty reply → `TurnFailed` | `tests/cli-acp/cli-acp.test.ts`「failure handling」×4 | ✅ |
+| Idle dispose (30 min, postponed while `hasPending`), `dispose()` ladder, `probeReply` in-memory only, workers (own process, dispatch id in env, CLI contract in prompt, cancel), config switch → backend-less bot / `no-factory` | `tests/cli-acp/cli-acp.test.ts`「lifecycle」×5 | ✅ |
+| JSON-RPC connection: request / notification / peer request / handler errors vs bad frames / in-flight bound / close semantics / F6a streak (only a handled frame resets) | `tests/cli-acp/jsonrpc.test.ts` ×7 | ✅ |
+| `host/cli`: token file 0600 (dir 0700, re-chmod), constant-time compare, loopback only (403 incl. unknown peer), 401 `{ok:false, code:'badToken'}` without the presented value in logs, 405 / 400 / 503 mapping, six anonymous routes, dispatcher over the real app (memory-write idempotent on `opKey`, item-update, worker-done / progress → `UnknownDispatch`, item-ask opens a card, handoff-reply → `NotAddressee`) | `tests/cli-acp/cli-routes.test.ts` ×8 | ✅ |
+| `bin/bot-rooms.mjs` end to end through a real local `node:http` server: memory-write / item-update reach the Facade; forged token → exit 1 `badToken` (real token never printed); usage errors exit 2; `--help` exit 0; no token → exit 1 | `tests/cli-acp/cli-routes.test.ts`「bin」×2 | ✅ |
+| Real machine: `dsh --profile acp` as the ACP server — handshake (`initialize` → `session/new`) over the real wire; `session/prompt` answered with the agent's `-32603` (no model credentials) → `TurnFailed('ACP prompt failed (-32603): …')`; teardown by stdin EOF, child exit 0 | `docs/verification/smoke-2026-12-11-acp-handshake.txt` | ✅ (handshake + error mapping) |
+| Real third-party ACP agent (Claude Code / Codex): three turns, permission card, worker CLI report | none installed locally | ❌ not verified (#8) |
 
 ## S8 · Members tab paths + import (2026-12-11)
 
 | Check | Evidence | Result |
 |---|---|---|
 | `setDefaultWorkingDir` writes the `rooms` table only (I21); absolute-path check | code; no dedicated 「bots 表无写事件」test | ⚠️ |
-| Members tab: room default on top, member rows with own dirs or 「用房间默认」, reveal via `revealPath` (F25), add / remove | code + `tests/client-infra/tabs-registration.test.ts` (reveal guards) | ⚠️ not clicked in a browser |
+| Members tab: room default on top, member rows with own dirs or 「用房间默认」, reveal via `revealPath` (F25), add / remove | F, clicked: room default form, member row 「Alice · 无工作目录 · 移出」, 添加成员 (`smoke-4a`); the row's remove button was squeezed to one glyph per column — fixed (F-6). Reveal, set / clear default, add / remove member not exercised | ⚠️ rendered; actions not clicked |
 | Import SOUL / MEMORY / skill (reserved import surface, no templates) | `tests/bots/bots.test.ts` #3 | ✅ |
 | `backends/skills-home` skills provider | not implemented | ❌ not done |
+
+## F · Re-verification on the real dsh (2026-12-11, after the fixes)
+
+Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open --port 3099`), browser = ego-browser (Chromium) on the printed launch URL. Transcript: `docs/verification/smoke-2026-12-11-f/smoke-http.txt`; screenshots: `verification/smoke-*.png`. Every row below was executed in that session.
+
+| Check | Evidence | Result |
+|---|---|---|
+| Startup: `plugin.loaded` → `effect.storage {ok:true}` → `app.recovered` → `routes.registered {storage:true, routes:[ping, events, cmd, state, resource, cli/*], cliAcp:true}` | `smoke-http.txt` §0 | ✅ (closes the earlier「`plugin.loaded` not visible」gap through the debug mirror) |
+| `/ping` 200 with the cookie, 401 without; `/cli/progress` without token → 401 `badToken`; `/state` lists 2 bots / 3 rooms; `/events` `: connected` + `resync`; combo route serves both client bundles (6.68 MB, 200) | §1–§6 | ✅ |
+| `cli.json` 0600 under `~/.dsh/dsh-bot-rooms/`, bot home + six storage record dirs on disk | §7 | ✅ |
+| **Regression found**: opening a room with 0 posts blanked the whole panel (React #185) → fixed (F-3) → the same room renders header / empty stream / composer / hint | §8 step 2, `smoke-1b`, `smoke-2b` | ✅ after fix |
+| **Regression found**: a post failed at backend open (`cannot get property "skills" without inject`) → fixed (F-4) → `tools.registered ×12` → `skills.mounted` → `backend.open` → `turn.delivered` → `turn.failed` (F1, no model credentials) | §9–§10 | ✅ open path / ❌ happy path |
+| Composer: `@Nobody hi` → warn hint + toast `MentionInvalid: @ at 0`; `@Al` → completion `@Alice`; `@Alice …` → 「将唤醒：Alice（被 @）」 | `smoke-3a`, `smoke-3b` | ✅ |
+| Failed turn: 「回合失败」badge + 重试 on the triggering post (F-5) → click → toast 「已重试该回合」→ the turn is re-delivered and fails again through F1 | `smoke-3c`, §9 | ✅ |
+| Room header mode switch 只回被@的 ⇄ 指定成员 (one member → auto-picked Alice); hint 「无人（只有 @ 才唤醒）」 | `smoke-4b` | ✅ |
+| 成员 tab, 「Bot 设置」 editor tab (name / 暂停 / working dirs / home dir / SOUL.md / MEMORY.md / 导入技能) | `smoke-4a`, `smoke-4c` | ✅ rendered (actions not clicked) |
+| better-sidebar right column: toolbar lists 「Bot 工单」「成员」; both open as tabs of the same store (no room selected → 「选择左侧房间开始群聊」) | `smoke-5a`, `smoke-5b` | ✅ Q4 |
+| Console errors during the whole session (hooked `console.error` / `error` / `unhandledrejection`) | §8 last line: none | ✅ |
+| New bot / new room forms, designated-member picker | earlier smoke run of the same day, before the F client fixes (`smoke-1a`, `smoke-2a`, `smoke-2b`); not re-clicked after the fixes | ⚠️ not re-run |
 
 ## Not verified on a real machine (summary)
 
 | # | What | Why | How to verify |
 |---|---|---|---|
-| 1 | Main panel, right-column tabs, composer hint, cards, editor in a browser | `dsh-better-sidebar` 0.33.0 does not import on dsh 0.2.3-alpha.4 here (F23 keeps the client half inactive) | install a compatible better-sidebar (or any build whose `inject` resolves), open the web UI, click through: new bot → new room → post → reply → @ completion → mode switch → approval / question cards |
+| 1 | What the F session did not click: new bot / new room forms after the fixes, item create / answer / close, reveal, set / clear room default, add / remove member, degrade toast, approval / question / worker cards, late `betterSidebar` activation | cards need a model or a worker; the rest is time | same session recipe (`smoke-http.txt` §8), extend the step list |
 | 2 | A real model reply through `backends/dsh-agent` | the isolated profile has no model credentials (none were added on purpose) | give the profile a model, post `@Alice hello`, expect a bot reply post and `turn.state = done` |
 | 3 | Approval card from a live `approval/request` | needs 2 | run a tool that asks permission, click 允许 / 拒绝 on the card |
 | 4 | `bot-rooms.plugin.loaded` in the dsh log | the web profile prints nothing below warning on stdout and no file carried the marker | run with a log level that shows info, or check `routes.registered` |
 | 5 | Single-command disk p50 / p99 | not measured | time `rooms.post` over 100 posts with 1 / 3 / 10 audience members |
 | 6 | SSE `resync` after the 1024 ring wraps | would need 1025 writes | script 1025 posts, keep one `/events` connection open, expect `event: resync` |
 | 7 | Desktop (Electron) profile | not attempted | `dsh-desktop` with the same bundle |
-EOF
+| 8 | Real third-party ACP agent (Claude Code / Codex): three-turn conversation, permission request surfaced as a card and answered by a human, worker reporting `progress` / `worker-done` through the CLI | no ACP agent is installed on this machine; `dsh --profile acp` only proved the handshake and the error mapping (no model credentials) | install Claude Code with its ACP mode, create a cli-acp bot (`agent: { kind:'cli-acp', command, args }`), post three `@` turns, trigger a permission-asking command, dispatch one worker and watch `worker-done` |

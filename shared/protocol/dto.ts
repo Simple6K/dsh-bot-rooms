@@ -37,6 +37,8 @@ export const BotDtoSchema = z.object({
   workingDirs: z.array(z.string()),
   agent: AgentRefDtoSchema,
   paused: z.boolean(),
+  /** Host-only: the bot's agent kind has no backend in this installation (cli-acp disabled / no subprocess). */
+  backendUnavailable: z.boolean().optional(),
 })
 export type BotDto = z.infer<typeof BotDtoSchema>
 

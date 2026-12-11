@@ -1,0 +1,727 @@
+/**
+ * `BotBackend` adapter for an external CLI agent over ACP (design 3.5 column `cli-acp`, ADR-4 /
+ * ADR-13; A5 F5–F9). One child process per bot: `ctx.subprocess.spawn` (`dsh/packages/subprocess/
+ * subprocess/src/index.ts:160`, handle `types.ts:169-196`) with a credential-scrubbed env plus our
+ * explicit `DSH_BOT_ROOMS_*` entries; handshake `initialize` → (`authenticate`) → `session/load` |
+ * `session/resume` | `session/new`; one `session/prompt` per turn; `session/update` chunks become
+ * the reply text and `BackendSink.onProgress`; `session/request_permission` is answered by the
+ * human through `sink.onApproval` (I19 — the Promise turns holds), never by a policy here.
+ *
+ * ACP has no system-prompt entry point: the persona (SOUL) is written at the head of every turn
+ * (R11) and the memory file when it changed since the last turn.
+ */
+import { mkdir } from 'node:fs/promises'
+import type { Readable, Writable } from 'node:stream'
+import type { ApprovalOutcome } from '../../../shared/protocol/enums.ts'
+import { CLI_ENV } from '../../../shared/protocol/cli.ts'
+import { LIMITS } from '../../../shared/protocol/limits.ts'
+import type { Bot } from '../../../shared/domain/types.ts'
+import {
+  BackendOpenError, TurnCancelled, TurnFailed,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type TurnOutput, type WorkerSession,
+} from '../../ports.ts'
+import { ConnectionClosed, JsonRpcConnection, JsonRpcError } from './jsonrpc.ts'
+
+/** `PROTOCOL_VERSION` of `@agentclientprotocol/sdk` 1.4.0 (`dist/schema/index.js:51`). */
+export const ACP_PROTOCOL_VERSION = 1
+
+export const ACP_METHODS = {
+  initialize: 'initialize',
+  authenticate: 'authenticate',
+  sessionNew: 'session/new',
+  sessionLoad: 'session/load',
+  sessionResume: 'session/resume',
+  sessionPrompt: 'session/prompt',
+  sessionCancel: 'session/cancel',
+  sessionUpdate: 'session/update',
+  requestPermission: 'session/request_permission',
+} as const
+
+/** Structural mirror of the dsh subprocess seam (`dsh/packages/subprocess/subprocess/src/types.ts:77-107,169-196`). */
+export interface SubprocessOutcomeLike {
+  readonly exitCode: number | null
+  readonly signal: string | null
+}
+
+export interface SubprocessHandleLike {
+  readonly stdin: Writable | undefined
+  readonly stdout: Readable | undefined
+  readonly done: Promise<SubprocessOutcomeLike>
+  terminate(): void
+  waitForExit(signal?: AbortSignal | undefined): Promise<boolean>
+}
+
+export interface SubprocessSpecLike {
+  readonly argv: readonly string[]
+  readonly cwd: string
+  readonly stdio: { readonly stdin: 'pipe'; readonly stdout: 'pipe'; readonly stderr: 'inherit' }
+  readonly graceMs: number
+  readonly env?: Readonly<Record<string, string>> | undefined
+}
+
+export type SpawnLike = (spec: SubprocessSpecLike) => SubprocessHandleLike
+
+export type Log = (event: string, data: Record<string, unknown>) => void
+
+export type EnvSource = Readonly<Record<string, string>> | (() => Readonly<Record<string, string>>)
+
+export interface CliAcpLimits {
+  /** Idle dispose of a bot's process (the bot's FIFO is checked first). */
+  readonly idleDisposeMs: number
+  /** Re-check interval when the idle dispose was skipped because work is pending. */
+  readonly idleRecheckMs: number
+  /** Per phase of the handshake. */
+  readonly handshakeTimeoutMs: number
+  /** How long a cancelled prompt may take to acknowledge before the process is terminated. */
+  readonly cancelGraceMs: number
+  /** stdin EOF grace before SIGTERM escalation (`subagent-acp/src/run.ts:192-212`). */
+  readonly eofGraceMs: number
+  readonly terminateGraceMs: number
+  /** 3.4 BackendSink row: `onStatus` errors per window before the turn fails and the process closes. */
+  readonly statusErrorMaxPerMinute: number
+  readonly statusErrorWindowMs: number
+  readonly workerRunMaxMs: number
+}
+
+export const CLI_ACP_LIMITS: CliAcpLimits = {
+  idleDisposeMs: 30 * 60_000,
+  idleRecheckMs: 60_000,
+  handshakeTimeoutMs: 30_000,
+  cancelGraceMs: 3_000,
+  eofGraceMs: 6_000,
+  terminateGraceMs: 3_000,
+  statusErrorMaxPerMinute: LIMITS.sinkStatusErrorMaxPerMinute,
+  statusErrorWindowMs: 60_000,
+  workerRunMaxMs: LIMITS.workerRunMaxMs,
+}
+
+export interface CliAcpBackendOptions {
+  /** `ctx.subprocess.spawn`; undefined → every open fails `BackendOpenError('no-factory')`. */
+  readonly spawn?: SpawnLike | undefined
+  /**
+   * Explicit env merged after the seam's scrub: `DSH_BOT_ROOMS_TOKEN`, `…_CLI_URL`, `…_CLI`.
+   * A function is read at every spawn (the webserver origin is unknown before it listens).
+   */
+  readonly env?: EnvSource | undefined
+  readonly readSoul: (botId: string) => Promise<string>
+  readonly readMemory: (botId: string) => Promise<string>
+  /** Last session id of the bot (`backends` table, weak): `session/load` / `session/resume` before `session/new`. */
+  readonly knownSession?: ((botId: string) => string | undefined) | undefined
+  readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
+  readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
+  /** Whether the bot has queued or running turns; an idle dispose is postponed while true. */
+  readonly hasPending?: ((botId: string) => boolean) | undefined
+  /** cwd for a bot without working dirs (never the home directory, R6); default: a per-bot scratch dir. */
+  readonly fallbackCwd?: ((bot: Bot) => string) | undefined
+  /** Absolute path of the `bot-rooms` CLI script told to the agent; omitted from prompts when absent. */
+  readonly cliPath?: string | undefined
+  readonly now?: (() => number) | undefined
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined
+  readonly log?: Log | undefined
+  readonly limits?: Partial<CliAcpLimits> | undefined
+}
+
+export interface CliAcpBackend extends BotBackend {
+  /** Plugin unload: every bot process and worker goes through the teardown ladder; failures aggregate. */
+  dispose(): Promise<void>
+}
+
+interface PermissionOption {
+  readonly optionId: string
+  readonly kind: string
+}
+
+export interface PermissionParams {
+  readonly toolCallId: string
+  readonly toolName: string
+  readonly title: string | undefined
+  readonly options: readonly PermissionOption[]
+}
+
+export type PermissionVerdict =
+  | { readonly outcome: { readonly outcome: 'cancelled' } }
+  | { readonly outcome: { readonly outcome: 'selected'; readonly optionId: string } }
+
+type LiveKind = 'turn' | 'worker'
+
+interface Live {
+  readonly kind: LiveKind
+  readonly botId: string
+  readonly child: SubprocessHandleLike
+  readonly conn: JsonRpcConnection
+  sessionId: string
+  readonly cwd: string
+  sink: BackendSink
+  /** operationId of the in-flight turn ('' for workers). */
+  turnOpId: string
+  output: string
+  lastMemory: string
+  /** Abort = the in-flight prompt must end: `TurnFailed` (F5 / error budget / timeout) or a cancel cause string. */
+  inflight: AbortController | undefined
+  /** Settles when the in-flight prompt request settles (any way). */
+  promptSettled: Promise<void> | undefined
+  crash: Error | undefined
+  idleTimer: ReturnType<typeof setTimeout> | undefined
+  readonly statusErrors: number[]
+  disposed: boolean
+}
+
+const CANCELLED: PermissionVerdict = { outcome: { outcome: 'cancelled' } }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function toError(value: unknown): Error {
+  return value instanceof Error ? value : new Error(String(value))
+}
+
+function pickOption(options: readonly PermissionOption[], kinds: readonly string[]): string | undefined {
+  for (const kind of kinds) {
+    const option = options.find((candidate) => candidate.kind === kind)
+    if (option !== undefined) return option.optionId
+  }
+  return undefined
+}
+
+/**
+ * Human outcome → ACP option. `allowed-once` picks `allow_once` before `allow_always`; `rejected`
+ * and `unavailable` (F8: the tool is refused, fail-closed) pick `reject_once` before `reject_always`
+ * so the agent can continue another way; `cancelled` (F9: the turn ended) cancels, as does a
+ * refusal when the agent offered no reject option.
+ */
+export function permissionVerdict(outcome: ApprovalOutcome, options: readonly PermissionOption[]): PermissionVerdict {
+  const optionId = outcome === 'allowed-once'
+    ? pickOption(options, ['allow_once', 'allow_always'])
+    : outcome === 'rejected' || outcome === 'unavailable' ? pickOption(options, ['reject_once', 'reject_always']) : undefined
+  return optionId === undefined ? CANCELLED : { outcome: { outcome: 'selected', optionId } }
+}
+
+/** Strict read of `session/request_permission` params (schema `RequestPermissionRequest`); null = malformed. */
+export function parsePermission(params: unknown): PermissionParams | null {
+  if (!isRecord(params) || !isRecord(params.toolCall) || !Array.isArray(params.options)) return null
+  const toolCall = params.toolCall
+  const toolCallId = toolCall.toolCallId
+  if (typeof toolCallId !== 'string' || toolCallId.length === 0) return null
+  const options: PermissionOption[] = []
+  for (const option of params.options) {
+    if (!isRecord(option) || typeof option.optionId !== 'string' || typeof option.kind !== 'string') return null
+    options.push({ optionId: option.optionId, kind: option.kind })
+  }
+  const title = typeof toolCall.title === 'string' ? toolCall.title : undefined
+  const toolName = typeof toolCall.name === 'string' && toolCall.name.length > 0
+    ? toolCall.name
+    : typeof toolCall.kind === 'string' ? toolCall.kind : 'other'
+  return { toolCallId, toolName, title, options }
+}
+
+export type StopReason = 'end_turn' | 'max_tokens' | 'refusal' | 'cancelled' | 'max_turn_requests'
+
+export function isStopReason(value: unknown): value is StopReason {
+  return value === 'end_turn' || value === 'max_tokens' || value === 'refusal' || value === 'cancelled' || value === 'max_turn_requests'
+}
+
+/** Text of a streamed content block; non-text blocks contribute nothing (`run.ts:249-251`). */
+export function contentText(content: unknown): string {
+  if (!isRecord(content)) return ''
+  return content.type === 'text' && typeof content.text === 'string' ? content.text : ''
+}
+
+/** One `session/update` → a progress line, or undefined for updates the sink does not care about. */
+export function progressOf(update: Record<string, unknown>): string | undefined {
+  switch (update.sessionUpdate) {
+    case 'agent_thought_chunk':
+      return contentText(update.content).trim() || undefined
+    case 'tool_call': {
+      const title = typeof update.title === 'string' ? update.title : typeof update.name === 'string' ? update.name : ''
+      return `tool: ${title.length > 0 ? title : String(update.kind ?? 'other')}`
+    }
+    case 'tool_call_update': {
+      const status = update.status
+      return status === 'completed' || status === 'failed' ? `tool ${status}` : undefined
+    }
+    case 'plan': {
+      const entries = Array.isArray(update.entries) ? update.entries.filter(isRecord) : []
+      const titles = entries.map((entry) => (typeof entry.content === 'string' ? entry.content : '')).filter((text) => text.length > 0)
+      return titles.length === 0 ? undefined : `plan: ${titles.join(' · ')}`
+    }
+    default:
+      return undefined
+  }
+}
+
+/** Persona at the head of every turn (R11), memory when it changed, CLI reach, then the turn body. */
+export function composeTurnPrompt(parts: { readonly soul: string; readonly memory: string | undefined; readonly cli: string | undefined; readonly body: string }): string {
+  const sections: string[] = []
+  if (parts.soul.trim().length > 0) sections.push(parts.soul.trim())
+  if (parts.memory !== undefined && parts.memory.trim().length > 0) {
+    sections.push(`## Persistent memory (MEMORY.md — change it only through the bot-rooms CLI)\n${parts.memory.trim()}`)
+  }
+  if (parts.cli !== undefined) sections.push(parts.cli)
+  sections.push(parts.body)
+  return sections.join('\n\n---\n\n')
+}
+
+export function cliSection(botId: string, cliPath: string): string {
+  return [
+    '## bot-rooms CLI (local; already authenticated through the environment — never print the token)',
+    `- Remember something: node "${cliPath}" memory-write --bot-id ${botId} --text "<note>"`,
+    `- Update a work item: node "${cliPath}" item-update --bot-id ${botId} --item-id <itemId> [--to <status>] [--note "<text>"] [--comment "<text>"]`,
+    `- Ask the human about an item: node "${cliPath}" item-ask --bot-id ${botId} --item-id <itemId> --questions '<json array of {prompt, options}>'`,
+    `- Answer a hand-off: node "${cliPath}" handoff-reply --bot-id ${botId} --handoff-id <id> --accept <true|false> [--reason "<text>"]`,
+  ].join('\n')
+}
+
+export function workerPrompt(parts: { readonly botName: string; readonly task: string; readonly cliPath: string | undefined; readonly dispatchId: string | undefined }): string {
+  const cli = parts.cliPath === undefined || parts.dispatchId === undefined
+    ? ''
+    : [
+        `Report each step with: node "${parts.cliPath}" progress --dispatch-id ${parts.dispatchId} --text "<step>"`,
+        `When finished (or failed) report exactly once with: node "${parts.cliPath}" worker-done --dispatch-id ${parts.dispatchId} --subject "<summary>" --body "<details>" [--outcome failed]`,
+      ].join('\n')
+  return [
+    `You are a dispatched worker of bot "${parts.botName}". Work only inside the current working directory (a git worktree prepared for this task).`,
+    ...(cli.length === 0 ? [] : [cli]),
+    `## Task\n${parts.task}`,
+  ].join('\n\n')
+}
+
+export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBackend {
+  const limits: CliAcpLimits = { ...CLI_ACP_LIMITS, ...options.limits }
+  const now = options.now ?? (() => Date.now())
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) }))
+  const log = options.log ?? (() => undefined)
+  const bots = new Map<string, Live>()
+  const workers = new Set<Live>()
+  const outputs = new Map<string, string>()
+  const cliSections = new Map<string, string>()
+  const baseEnv = (): Readonly<Record<string, string>> => (typeof options.env === 'function' ? options.env() : options.env ?? {})
+  const fallbackCwd = options.fallbackCwd ?? ((bot: Bot) => `${process.env.DSH_HOME ?? process.env.HOME ?? '/tmp'}/dsh-bot-rooms-cwd/${bot.id}`)
+
+  const cliFor = (botId: string): string | undefined => {
+    if (options.cliPath === undefined) return undefined
+    let section = cliSections.get(botId)
+    if (section === undefined) {
+      section = cliSection(botId, options.cliPath)
+      cliSections.set(botId, section)
+    }
+    return section
+  }
+
+  const causeOf = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason))
+
+  /* ------------------------------------------------------------------ teardown ladder */
+
+  async function teardown(target: Live): Promise<Error[]> {
+    if (target.disposed) return []
+    target.disposed = true
+    if (target.idleTimer !== undefined) clearTimeout(target.idleTimer)
+    target.idleTimer = undefined
+    bots.delete(target.botId)
+    workers.delete(target)
+    target.conn.close('process disposed')
+    const failures: Error[] = []
+    // stdin EOF is the child's window to flush and reap its own descendants (run.ts:192-212).
+    target.child.stdin?.end()
+    let exited = false
+    try {
+      exited = await target.child.waitForExit(AbortSignal.timeout(limits.eofGraceMs))
+    } catch (error) {
+      failures.push(toError(error))
+    }
+    if (!exited) {
+      target.child.terminate()
+      try {
+        await target.child.waitForExit(AbortSignal.timeout(limits.terminateGraceMs))
+      } catch (error) {
+        failures.push(toError(error))
+      }
+    }
+    log('backend.closed', { botId: target.botId, kind: target.kind, clean: failures.length === 0 })
+    return failures
+  }
+
+  async function teardownLogging(target: Live): Promise<void> {
+    for (const failure of await teardown(target)) log('backend.teardownFailed', { botId: target.botId, reason: String(failure) })
+  }
+
+  /**
+   * F5: the process is gone / unusable — end the in-flight prompt with `reason`. An in-flight prompt
+   * disposes the process on its own way out (so its `TurnFailed` is what the turn reports); an idle
+   * one is disposed here.
+   */
+  async function failLive(target: Live, reason: TurnFailed): Promise<void> {
+    target.crash ??= reason
+    if (target.inflight !== undefined) {
+      target.inflight.abort(reason)
+      return
+    }
+    await teardownLogging(target)
+  }
+
+  /* ------------------------------------------------------------------ error budget (3.4 BackendSink row) */
+
+  function countStatusError(target: Live, error: unknown): void {
+    const at = now()
+    target.statusErrors.push(at)
+    const since = at - limits.statusErrorWindowMs
+    while (target.statusErrors.length > 0 && (target.statusErrors[0] as number) < since) target.statusErrors.shift()
+    try {
+      target.sink.onStatus({ kind: 'error', reason: causeOf(error) })
+    } catch (sinkError) {
+      log('backend.statusSinkFailed', { botId: target.botId, reason: causeOf(sinkError) })
+    }
+    if (target.statusErrors.length < limits.statusErrorMaxPerMinute) return
+    const reason = new TurnFailed(`ACP backend error budget exceeded (${String(target.statusErrors.length)} errors in ${String(limits.statusErrorWindowMs)} ms)`)
+    log('backend.errorBudget', { botId: target.botId, kind: target.kind, count: target.statusErrors.length })
+    void failLive(target, reason)
+  }
+
+  /* ------------------------------------------------------------------ idle dispose */
+
+  function scheduleIdle(target: Live, delay = limits.idleDisposeMs): void {
+    if (target.disposed || target.kind !== 'turn') return
+    if (target.idleTimer !== undefined) clearTimeout(target.idleTimer)
+    const timer = setTimeout(() => {
+      target.idleTimer = undefined
+      if (target.disposed) return
+      if (target.inflight !== undefined || options.hasPending?.(target.botId) === true) {
+        scheduleIdle(target, limits.idleRecheckMs)
+        return
+      }
+      log('backend.idleDispose', { botId: target.botId })
+      void teardownLogging(target)
+    }, delay)
+    timer.unref?.()
+    target.idleTimer = timer
+  }
+
+  /* ------------------------------------------------------------------ ACP messages from the agent */
+
+  async function onNotification(target: Live, method: string, params: unknown): Promise<void> {
+    if (method !== ACP_METHODS.sessionUpdate) return
+    if (!isRecord(params) || !isRecord(params.update)) throw new Error('malformed session/update: params.update missing')
+    if (params.sessionId !== target.sessionId) return
+    const update = params.update
+    if (update.sessionUpdate === 'agent_message_chunk') {
+      target.output += contentText(update.content)
+      return
+    }
+    const text = progressOf(update)
+    if (text === undefined) return
+    await target.sink.onProgress({ at: now(), text })
+  }
+
+  async function onRequest(target: Live, method: string, params: unknown): Promise<PermissionVerdict> {
+    // We advertise no fs / terminal capabilities (the child self-serves); anything but a permission request is method-not-found.
+    if (method !== ACP_METHODS.requestPermission) throw new JsonRpcError(-32601, `unsupported client request ${method}`, undefined)
+    const request = parsePermission(params)
+    if (request === null) throw new JsonRpcError(-32602, 'malformed session/request_permission', undefined)
+    const controller = target.inflight
+    // F8: no live turn / worker owns the request → fail closed, never a default allow.
+    if (target.disposed || controller === undefined) return CANCELLED
+    if (options.isAllowed?.(target.botId, request.toolName) === true) return permissionVerdict('allowed-once', request.options)
+    const cancelled = new Promise<ApprovalOutcome>((resolve) => {
+      controller.signal.addEventListener('abort', () => { resolve('cancelled') }, { once: true })
+    })
+    let outcome: ApprovalOutcome
+    try {
+      // I19: the Promise turns holds — the human decides through `approval.decide` → `turns.resolveApproval`.
+      outcome = await Promise.race([
+        target.sink.onApproval({
+          callId: request.toolCallId, toolName: request.toolName, turnOpId: target.turnOpId,
+          ...(request.title === undefined ? {} : { reason: request.title }),
+        }),
+        cancelled,
+      ])
+    } catch (error) {
+      countStatusError(target, error)
+      outcome = 'unavailable'
+    }
+    // ACP: a pending permission request is answered `cancelled` once the prompt turn was cancelled.
+    if (controller.signal.aborted) return CANCELLED
+    return permissionVerdict(outcome, request.options)
+  }
+
+  /* ------------------------------------------------------------------ start (spawn + handshake) */
+
+  function openError(error: unknown, stage: 'spawn' | 'initialize' | 'authenticate' | 'session'): BackendOpenError {
+    if (error instanceof BackendOpenError) return error
+    if (error instanceof ConnectionClosed) return new BackendOpenError('protocol', false, `${stage}: ${error.message}`)
+    if (error instanceof JsonRpcError) return new BackendOpenError('config', false, `${stage}: agent error ${String(error.code)}: ${error.message}`)
+    return new BackendOpenError('protocol', false, `${stage}: ${causeOf(error)}`)
+  }
+
+  async function withTimeout<T>(work: Promise<T>, what: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => { reject(new BackendOpenError('protocol', true, `${what} timed out after ${String(limits.handshakeTimeoutMs)} ms`)) }, limits.handshakeTimeoutMs)
+      timer.unref?.()
+    })
+    try {
+      return await Promise.race([work, timeout])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  function extractSessionId(response: unknown): string {
+    const id = isRecord(response) ? response.sessionId : undefined
+    if (typeof id !== 'string' || id.length === 0) throw new BackendOpenError('protocol', false, 'ACP agent published without a session id')
+    return id
+  }
+
+  async function start(input: BotBackendInput, kind: LiveKind, cwd: string, env: Readonly<Record<string, string>>): Promise<Live> {
+    const bot = input.bot
+    if (bot.agent.kind !== 'cli-acp') throw new BackendOpenError('config', false, `bot ${bot.id} is not a cli-acp bot`)
+    if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
+    if (bot.agent.command.trim().length === 0) throw new BackendOpenError('config', false, `bot ${bot.id} has an empty cli-acp command`)
+    try {
+      await mkdir(cwd, { recursive: true })
+    } catch (error) {
+      throw new BackendOpenError('config', false, `working directory ${cwd}: ${causeOf(error)}`)
+    }
+    let child: SubprocessHandleLike
+    try {
+      child = options.spawn({ argv: [bot.agent.command, ...bot.agent.args], cwd, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' }, graceMs: limits.terminateGraceMs, env })
+    } catch (error) {
+      throw new BackendOpenError('spawn', true, causeOf(error))
+    }
+    // A clean exit must never surface as an unhandled rejection; the connection observes the stream end.
+    void child.done.catch(() => undefined)
+    if (child.stdin === undefined || child.stdout === undefined) {
+      child.terminate()
+      throw new BackendOpenError('spawn', false, 'subprocess implementation dropped a piped protocol stream')
+    }
+    let target: Live
+    const conn = new JsonRpcConnection({
+      streams: { input: child.stdout, output: child.stdin },
+      onNotification: (method, params) => onNotification(target, method, params),
+      onRequest: (method, params) => onRequest(target, method, params),
+      onHandlerError: (error) => { countStatusError(target, error) },
+      onBadFrame: (error) => { log('backend.badFrame', { botId: bot.id, message: error.message }) },
+      onClose: (error) => {
+        void failLive(target, new TurnFailed(`ACP connection closed: ${error === undefined ? 'stream ended' : error.message}`))
+      },
+    })
+    target = {
+      kind, botId: bot.id, child, conn, sessionId: '', cwd,
+      sink: { onStatus: () => undefined, onApproval: () => Promise.resolve('unavailable' as const), onProgress: () => Promise.resolve() },
+      turnOpId: '', output: '', lastMemory: '', inflight: undefined, promptSettled: undefined, crash: undefined, idleTimer: undefined, statusErrors: [], disposed: false,
+    }
+    try {
+      const initialized = await withTimeout(conn.request<{
+        readonly protocolVersion?: unknown
+        readonly authMethods?: unknown
+        readonly agentCapabilities?: Record<string, unknown>
+      }>(ACP_METHODS.initialize, {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: {},
+        clientInfo: { name: 'dsh-bot-rooms', version: '0.1.0' },
+      }), 'initialize')
+      const version = initialized?.protocolVersion
+      if (typeof version !== 'number' || version > ACP_PROTOCOL_VERSION) {
+        throw new BackendOpenError('protocol', false, `unsupported ACP protocol version ${JSON.stringify(version ?? null)}`)
+      }
+      const authMethods = Array.isArray(initialized.authMethods) ? initialized.authMethods.filter(isRecord) : []
+      // A terminal auth method needs a TTY we do not have; an agent method is a request the agent answers itself.
+      const agentMethod = authMethods.find((method) => method.type !== 'terminal' && typeof method.id === 'string')
+      if (agentMethod !== undefined && typeof agentMethod.id === 'string') {
+        try {
+          await withTimeout(conn.request(ACP_METHODS.authenticate, { methodId: agentMethod.id }), 'authenticate')
+        } catch (error) {
+          throw openError(error, 'authenticate')
+        }
+      }
+      const caps = initialized.agentCapabilities ?? {}
+      const sessionCaps = isRecord(caps.sessionCapabilities) ? caps.sessionCapabilities : {}
+      const known = kind === 'turn' ? options.knownSession?.(bot.id) : undefined
+      const sessionParams = { cwd, mcpServers: [] }
+      let sessionId: string | undefined
+      if (known !== undefined && caps.loadSession === true) {
+        try {
+          sessionId = extractSessionId(await withTimeout(conn.request(ACP_METHODS.sessionLoad, { ...sessionParams, sessionId: known }), 'session/load'))
+        } catch (error) {
+          if (error instanceof BackendOpenError && error.retryable) throw error
+          log('backend.sessionReloadFailed', { botId: bot.id, reason: causeOf(error) })
+        }
+      }
+      if (sessionId === undefined && known !== undefined && isRecord(sessionCaps.resume)) {
+        try {
+          sessionId = extractSessionId(await withTimeout(conn.request(ACP_METHODS.sessionResume, { ...sessionParams, sessionId: known }), 'session/resume'))
+        } catch (error) {
+          if (error instanceof BackendOpenError && error.retryable) throw error
+          log('backend.sessionResumeFailed', { botId: bot.id, reason: causeOf(error) })
+        }
+      }
+      target.sessionId = sessionId ?? extractSessionId(await withTimeout(conn.request(ACP_METHODS.sessionNew, sessionParams), 'session/new'))
+    } catch (error) {
+      target.disposed = true
+      conn.close('handshake failed')
+      for (const failure of await teardown(target)) log('backend.teardownFailed', { botId: bot.id, reason: String(failure) })
+      throw openError(error, 'session')
+    }
+    log('backend.open', { botId: bot.id, kind: 'cli-acp', session: kind })
+    return target
+  }
+
+  /* ------------------------------------------------------------------ prompt */
+
+  /** `session/cancel`, then a bounded wait for the agent to acknowledge; a silent child is terminated (F5). */
+  async function cancelPrompt(target: Live, cause: string): Promise<void> {
+    if (target.disposed) return
+    await target.conn.notify(ACP_METHODS.sessionCancel, { sessionId: target.sessionId }).catch((error: unknown) => {
+      log('backend.cancelNotifyFailed', { botId: target.botId, reason: causeOf(error) })
+    })
+    const acknowledged = await Promise.race([
+      (target.promptSettled ?? Promise.resolve()).then(() => true),
+      sleep(limits.cancelGraceMs).then(() => false),
+    ])
+    if (acknowledged) return
+    log('backend.cancelForced', { botId: target.botId, kind: target.kind, cause })
+    await teardownLogging(target)
+  }
+
+  async function prompt(target: Live, text: string, signal: AbortSignal): Promise<TurnOutput> {
+    if (target.disposed || target.conn.isClosed) throw new TurnFailed(`the ACP process is gone${target.crash === undefined ? '' : `: ${target.crash.message}`}`)
+    target.output = ''
+    const controller = new AbortController()
+    target.inflight = controller
+    target.crash = undefined
+    const settled = Promise.withResolvers<void>()
+    target.promptSettled = settled.promise
+    const onAbort = (): void => { controller.abort(signal.reason) }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    const aborted = new Promise<void>((resolve) => {
+      controller.signal.addEventListener('abort', () => { resolve() }, { once: true })
+    })
+    const interrupted = (async (): Promise<never> => {
+      await aborted
+      const reason: unknown = controller.signal.reason
+      if (reason instanceof TurnFailed) {
+        // F5 / error budget / worker timeout: the process is not trusted any more.
+        await teardownLogging(target)
+        throw reason
+      }
+      await cancelPrompt(target, causeOf(reason))
+      throw new TurnCancelled(causeOf(reason))
+    })()
+    void interrupted.catch(() => undefined)
+    // The raw request keeps its map entry until the agent answers (or the process dies), so a late answer is still drained.
+    const request = target.conn.request<{ readonly stopReason?: unknown }>(ACP_METHODS.sessionPrompt, { sessionId: target.sessionId, prompt: [{ type: 'text', text }] })
+    // `promptSettled` is what a cancel waits for: the agent's answer, whichever way it goes.
+    void request.then(() => { settled.resolve() }, () => { settled.resolve() })
+    try {
+      const result = await Promise.race([request, interrupted])
+      if (controller.signal.aborted) return interrupted
+      const stopReason = result?.stopReason
+      if (!isStopReason(stopReason)) throw new TurnFailed(`ACP agent answered with an unknown stop reason ${JSON.stringify(stopReason ?? null)}`)
+      if (stopReason === 'cancelled') throw new TurnCancelled('cancelled by the agent')
+      if (stopReason !== 'end_turn') throw new TurnFailed(`ACP agent stopped with '${stopReason}'${target.output.length > 0 ? ` (partial reply: ${target.output.slice(0, 200)})` : ''}`)
+      if (target.output.trim().length === 0) throw new TurnFailed('the ACP agent finished its turn without a text reply')
+      return { text: target.output }
+    } catch (error) {
+      // An abort disposes the process, which closes the connection: the abort's own reason is the truth.
+      if (controller.signal.aborted) return interrupted
+      if (error instanceof ConnectionClosed) throw new TurnFailed(`ACP connection closed: ${error.message}`)
+      if (error instanceof JsonRpcError) throw new TurnFailed(`ACP prompt failed (${String(error.code)}): ${error.message.replace(/^JsonRpcError\([^)]*\): /u, '')}`)
+      throw error
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      settled.resolve()
+      target.inflight = undefined
+      if (target.kind === 'turn') scheduleIdle(target)
+    }
+  }
+
+  function sessionOf(target: Live): BackendSession {
+    return {
+      async deliver(turn: TurnInput, signal: AbortSignal): Promise<TurnOutput> {
+        target.turnOpId = turn.operationId
+        const memory = await options.readMemory(target.botId)
+        const memorySection = memory.length > 0 && memory !== target.lastMemory ? memory : undefined
+        if (memorySection !== undefined) target.lastMemory = memory
+        const soul = await options.readSoul(target.botId)
+        if (signal.aborted) throw new TurnCancelled(causeOf(signal.reason))
+        const output = await prompt(target, composeTurnPrompt({ soul, memory: memorySection, cli: cliFor(target.botId), body: turn.body }), signal)
+        outputs.set(turn.operationId, output.text)
+        return output
+      },
+      async cancel(cause) {
+        target.inflight?.abort(cause)
+        await cancelPrompt(target, cause)
+      },
+    }
+  }
+
+  /* ------------------------------------------------------------------ Facade */
+
+  return {
+    async open(input, sink): Promise<BackendSession> {
+      const botId = input.bot.id
+      const existing = bots.get(botId)
+      if (existing !== undefined) {
+        existing.sink = sink
+        return sessionOf(existing)
+      }
+      const cwd = input.cwd ?? fallbackCwd(input.bot)
+      const target = await start(input, 'turn', cwd, { ...baseEnv(), [CLI_ENV.botId]: botId })
+      bots.set(botId, target)
+      target.sink = sink
+      scheduleIdle(target)
+      options.onSession?.(botId, target.sessionId)
+      return sessionOf(target)
+    },
+
+    async openWorker(input, worker): Promise<WorkerSession> {
+      const env = {
+        ...baseEnv(), [CLI_ENV.botId]: input.bot.id,
+        ...(worker.dispatchId === undefined ? {} : { [CLI_ENV.dispatchId]: worker.dispatchId }),
+      }
+      const target = await start({ bot: input.bot, cwd: worker.worktreePath }, 'worker', worker.worktreePath, env)
+      target.sink = worker.sink
+      workers.add(target)
+      const controller = new AbortController()
+      const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)
+      timer.unref?.()
+      const text = workerPrompt({ botName: input.bot.name, task: worker.task, cliPath: options.cliPath, dispatchId: worker.dispatchId })
+      const report = (status: BackendStatus): void => {
+        try { worker.sink.onStatus(status) } catch { /* reported above when it came from the sink itself */ }
+      }
+      void prompt(target, text, controller.signal)
+        // The run ended without a report (F14 for host/dispatch); a cancel reports nothing.
+        .then(() => { if (!controller.signal.aborted) report({ kind: 'idle' }) })
+        .catch((error: unknown) => {
+          if (!(error instanceof TurnCancelled) && !controller.signal.aborted) report({ kind: 'error', reason: causeOf(error) })
+        })
+        .then(() => {
+          clearTimeout(timer)
+          return teardownLogging(target)
+        })
+      return {
+        async cancel(cause) {
+          clearTimeout(timer)
+          controller.abort(cause)
+          await cancelPrompt(target, cause)
+        },
+      }
+    },
+
+    async probeReply(_bot, operationId): Promise<ProbeReply> {
+      // In-process outputs only: after a restart the ACP transcript is the agent's own format → `unreadable` (F18 asks the human).
+      const text = outputs.get(operationId)
+      return text === undefined ? { kind: 'unreadable' } : { kind: 'text', text }
+    },
+
+    async dispose(): Promise<void> {
+      const failures: Error[] = []
+      for (const target of [...bots.values(), ...workers]) {
+        target.inflight?.abort('plugin disposed')
+        failures.push(...await teardown(target))
+      }
+      if (failures.length === 1) throw failures[0] as Error
+      if (failures.length > 1) throw new AggregateError(failures, 'cli-acp teardown failed')
+    },
+  }
+}

@@ -18,7 +18,7 @@ export interface BotsDeps {
   readonly inAnyRoom?: ((botId: string) => boolean) | undefined
   readonly now?: (() => number) | undefined
   readonly retry?: RetryOptions | undefined
-  readonly onEvent?: ((event: 'bot.saved' | 'memory.write', botId: string) => void) | undefined
+  readonly onEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
 }
 
 const PALETTE = ['#7c6ff0', '#2f9e7e', '#d97a3a', '#3a7bd9', '#c2506e', '#5a8f2d', '#8a6d3b', '#4a8fa6']
@@ -167,7 +167,10 @@ export function createBots(deps: BotsDeps): BotsFacade {
       requireBot(botId)
       if (pack.soul !== undefined) await home.writeSoul(botId, pack.soul)
       if (pack.memory !== undefined) await home.writeMemory(botId, pack.memory)
-      for (const skill of pack.skills ?? []) await home.writeSkill(botId, skill.name, skill.content)
+      const skills = pack.skills ?? []
+      for (const skill of skills) await home.writeSkill(botId, skill.name, skill.content)
+      // The dsh skills registry caches completed catalogs; the L4 mount drops them on this event (design 4.3 skills row).
+      if (skills.length > 0) deps.onEvent?.('skills.imported', botId)
     },
   }
 }

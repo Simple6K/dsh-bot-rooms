@@ -2,10 +2,14 @@
  * The built host entry is a plain ESM cordis plugin: `apply(ctx)` registers the load-marker effect
  * and the app effect (storage → Facade → routes → recovery, design 5.3). A fake context stands in
  * for cordis; without a storage facility the app effect logs `storage.unavailable` and still
- * registers the liveness routes.
+ * registers the liveness routes and the token-guarded CLI routes.
  */
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import test from 'node:test'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { waitFor } from '../helpers/app-harness.ts'
 
 interface HostPlugin {
   name: string
@@ -17,18 +21,43 @@ interface HostPlugin {
 const plugin = (await import(new URL('../../lib/index.js', import.meta.url).href)) as HostPlugin
 
 interface FakeEffect {
-  label: string | undefined
-  dispose: () => void
+  readonly label: string | undefined
+  /** Waits for a still-starting effect, then runs its disposer (cordis settles a `Promise<Disposable>` first). */
+  dispose: () => Promise<void>
 }
 
-interface FakeEffectAsync extends FakeEffect {
-  readonly dispose: () => void | Promise<void>
+interface FakeHost {
+  readonly ctx: Record<string, unknown>
+  readonly logs: unknown[][]
+  readonly errors: unknown[][]
+  readonly effects: FakeEffect[]
+  readonly routes: string[]
+  /** `$DSH_HOME/dsh-bot-rooms/cli.json` of this fake host. */
+  readonly tokenFile: string
 }
 
-function fakeContext(): { ctx: Record<string, unknown>; logs: unknown[][]; errors: unknown[][]; effects: FakeEffectAsync[]; routes: string[] } {
+/**
+ * `apply` mints the CLI token and writes `$DSH_HOME/dsh-bot-rooms/cli.json`; `$DSH_HOME` is the real
+ * `~/.dsh` for every profile, so the test points it at a temp dir — otherwise it would overwrite the
+ * token file of a dsh running on this machine — and removes the dir afterwards.
+ */
+async function withFakeHost(run: (host: FakeHost) => Promise<void> | void): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-bot-rooms-home-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    await run(fakeHost(home))
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+function fakeHost(home: string): FakeHost {
   const logs: unknown[][] = []
   const errors: unknown[][] = []
-  const effects: FakeEffectAsync[] = []
+  const effects: FakeEffect[] = []
   const routes: string[] = []
   const ctx = {
     logger: () => ({
@@ -36,17 +65,22 @@ function fakeContext(): { ctx: Record<string, unknown>; logs: unknown[][]; error
       error: (...args: unknown[]) => { errors.push(args) },
     }),
     effect: (execute: () => unknown, label?: string) => {
-      const disposed = execute() as { dispose?: () => unknown } | (() => unknown) | undefined
-      const dispose = typeof disposed === 'function' ? disposed : () => (disposed as { dispose?: () => unknown } | undefined)?.dispose?.()
-      effects.push({ label, dispose: () => { void dispose() } })
-      return dispose
+      let dispose: () => unknown = () => undefined
+      const started = Promise.resolve(execute()).then((result) => {
+        dispose = typeof result === 'function' ? (result as () => unknown) : () => (result as { dispose?: () => unknown } | undefined)?.dispose?.()
+      })
+      const runDispose = async (): Promise<void> => { await started; await dispose() }
+      effects.push({ label, dispose: runDispose })
+      return runDispose
     },
     on: () => () => undefined,
+    // `ctx.get(name)` is cordis' optional service read (`reflect.ts:280`); no `subprocess` service here.
+    get: () => undefined,
     // No `storageDomain`: the app effect reports the outage instead of throwing (F16).
     storageDomain: undefined,
     webServer: { register: (route: { path: string }) => { routes.push(route.path); return () => undefined } },
   }
-  return { ctx, logs, errors, effects, routes }
+  return { ctx, logs, errors, effects, routes, tokenFile: join(home, 'dsh-bot-rooms', 'cli.json') }
 }
 
 test('exports the plugin shape dsh loads', () => {
@@ -55,24 +89,38 @@ test('exports the plugin shape dsh loads', () => {
   assert.equal(typeof plugin.apply, 'function')
 })
 
-test('apply registers the load marker, then the app effect (routes even without storage) and logs the outage', async () => {
-  const { ctx, logs, errors, effects, routes } = fakeContext()
-  plugin.apply(ctx)
-  assert.equal(effects.length, 2)
-  assert.equal(effects[0]?.label, 'bot-rooms: load marker')
-  assert.equal(logs[0]?.[0], 'bot-rooms.plugin.loaded')
-  assert.equal(effects[1]?.label, 'bot-rooms: app')
-  await new Promise((resolve) => { setTimeout(resolve, 20) })
-  assert.ok(routes.includes('/dsh-bot-rooms/api/ping') && routes.includes('/dsh-bot-rooms/api/events'))
-  assert.equal(routes.includes('/dsh-bot-rooms/api/cmd'), false, 'no Facade routes without storage')
-  assert.ok(errors.some((entry) => entry[0] === 'bot-rooms.storage.unavailable'))
-  assert.ok(logs.some((entry) => entry[0] === 'bot-rooms.routes.registered'))
+test('apply registers the load marker, then the app effect (liveness + CLI routes even without storage) and logs the outage', async () => {
+  await withFakeHost(async (host) => {
+    const { ctx, logs, errors, effects, routes, tokenFile } = host
+    plugin.apply(ctx)
+    assert.equal(effects.length, 2)
+    assert.equal(effects[0]?.label, 'bot-rooms: load marker')
+    assert.equal(logs[0]?.[0], 'bot-rooms.plugin.loaded')
+    assert.equal(effects[1]?.label, 'bot-rooms: app')
+    await waitFor(() => logs.map((entry) => entry[0]), (events) => events.includes('bot-rooms.routes.registered'), 'routes registered', 5_000)
+    assert.ok(routes.includes('/dsh-bot-rooms/api/ping') && routes.includes('/dsh-bot-rooms/api/events'))
+    assert.equal(routes.includes('/dsh-bot-rooms/api/cmd'), false, 'no Facade routes without storage')
+    assert.equal(routes.filter((path) => path.startsWith('/dsh-bot-rooms/cli/')).length, 6, 'the six CLI verbs are registered without the Facade')
+    assert.ok(errors.some((entry) => entry[0] === 'bot-rooms.storage.unavailable'))
+    // The token file exists for the whole run, owner-only, and its token never reaches a log line.
+    assert.ok(existsSync(tokenFile), 'cli.json is written under $DSH_HOME')
+    assert.equal(statSync(tokenFile).mode & 0o777, 0o600)
+    const token = (JSON.parse(readFileSync(tokenFile, 'utf8')) as { token: string }).token
+    assert.ok(token.length >= 40)
+    assert.equal(JSON.stringify([logs, errors]).includes(token), false, 'the token is never logged')
+    await effects[1]?.dispose()
+    assert.equal(existsSync(tokenFile), false, 'the token file is removed on unload')
+    assert.equal(errors.some((entry) => entry[0] === 'bot-rooms.cli.tokenFileRemoveFailed'), false)
+  })
 })
 
-test('disposing the effect logs bot-rooms.plugin.unloaded', () => {
-  const { ctx, logs, effects } = fakeContext()
-  plugin.apply(ctx)
-  void effects[0]?.dispose()
-  assert.deepEqual(logs.map(entry => entry[0]).slice(0, 1), ['bot-rooms.plugin.loaded'])
-  assert.ok(logs.some((entry) => entry[0] === 'bot-rooms.plugin.unloaded'))
+test('disposing the load marker logs bot-rooms.plugin.unloaded', async () => {
+  await withFakeHost(async ({ ctx, logs, effects }) => {
+    plugin.apply(ctx)
+    await effects[0]?.dispose()
+    const events = logs.map((entry) => entry[0])
+    assert.equal(events[0], 'bot-rooms.plugin.loaded')
+    assert.ok(events.includes('bot-rooms.plugin.unloaded'), 'the app effect keeps logging its own startup lines meanwhile')
+    await effects[1]?.dispose()
+  })
 })

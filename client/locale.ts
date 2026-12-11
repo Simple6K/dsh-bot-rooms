@@ -17,6 +17,7 @@ export type BotRoomsLocaleKey =
   | 'toast.itemMoved' | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
   | 'toast.roomDefaultSaved' | 'toast.roomDefaultCleared' | 'toast.memberRemoved' | 'toast.memberAdded'
   | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.pickDesignated'
+  | 'form.needName' | 'form.needMembers'
   | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.workerTitle'
@@ -97,7 +98,9 @@ export const DICTIONARY = {
     'form.cancel': '取消',
     'form.roomName': '房间名',
     'form.members': '成员（可多选）',
-    'form.pickDesignated': '选择指定成员',
+    'form.pickDesignated': '请手选「指定成员」：没人被 @ 时由谁回',
+    'form.needName': '请填写房间名',
+    'form.needMembers': '至少勾选一个成员',
     'stream.loadOlder': '加载更早的消息',
     'stream.thinking': '{name} 思考中',
     'stream.you': '你',
@@ -202,7 +205,9 @@ export const DICTIONARY = {
     'form.cancel': 'Cancel',
     'form.roomName': 'Room name',
     'form.members': 'Members (pick any)',
-    'form.pickDesignated': 'Pick the designated member',
+    'form.pickDesignated': 'Pick the designated member: who answers when nobody is @-mentioned',
+    'form.needName': 'Enter a room name',
+    'form.needMembers': 'Pick at least one member',
     'stream.loadOlder': 'Load older messages',
     'stream.thinking': '{name} is thinking',
     'stream.you': 'You',

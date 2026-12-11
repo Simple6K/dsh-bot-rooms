@@ -315,6 +315,18 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     }
   }
 
+  /**
+   * F9 / I19: `turns.settle` resolved the turn's approval resolvers `cancelled`; their cards and
+   * the approval wait table follow here, inline (the executor never awaits its own queue, I18).
+   */
+  async function cancelApprovalCardsOf(turnOpId: string): Promise<void> {
+    const svc = services_()
+    for (const meta of svc.approval.pending().filter((entry) => entry.turnOpId === turnOpId)) {
+      svc.approval.take(meta.callId)
+      await deps.posts.mutateCard(meta.postId, { state: 'cancelled' })
+    }
+  }
+
   /** 4.1 续链: settle → append the reply → handoff-eval inline (I18: no enqueue to self). */
   async function turnFinished(cmd: Extract<RoomCommand, { type: 'turn-finished' }>): Promise<void> {
     const svc = services_()
@@ -323,6 +335,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const name = deps.bots.get(turn.botId)?.name ?? turn.botId
     if (cmd.output !== undefined) {
       await svc.turns.settle(cmd.turnOpId, { kind: 'done', text: cmd.output })
+      await cancelApprovalCardsOf(cmd.turnOpId)
       const reply = await deps.posts.append(cmd.roomId, {
         id: newId('p'), roomId: cmd.roomId, author: { kind: 'bot', botId: turn.botId, name }, kind: 'message', text: cmd.output,
         createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: cmd.turnOpId,
@@ -338,6 +351,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const reason = cmd.error ?? 'unknown failure'
     const cancelled = cmd.state === 'cancelled' || cmd.state === undefined && (reason === 'timeout' || reason === 'cancelled by user' || reason === 'plugin disposed')
     await svc.turns.settle(cmd.turnOpId, cancelled ? { kind: 'cancelled', reason } : { kind: 'failed', reason })
+    await cancelApprovalCardsOf(cmd.turnOpId)
     await appendSystem(cmd.roomId, cancelled ? `${name} 的回合已取消（${reason}）` : `${name} 回合失败：${reason}`)
   }
 

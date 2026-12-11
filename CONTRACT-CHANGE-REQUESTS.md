@@ -35,3 +35,17 @@ The integration agent never ran (rate limit); the F pass applied the following c
 | `host/index.ts`, `host/facade.ts` (unchanged), `host/ports.ts` (unchanged) | `host/index.ts` wired (`inject = ['storageDomain','webServer']`) | the integration step's own task | I-15 |
 
 Not applied: request #4 (`mutateCard(roomId, postId, patch)`) — bridged inside `host/posts` (I-3). Requests #1–#3 (real storage-domain package imports) stay as they were: the structural mirror is what ran on the real dsh in the smoke test (`docs/verification/smoke-2026-12-09/`).
+
+## Applied by T1 · host/tools (2026-12-11)
+
+Frozen contracts changed by the tools slice; each is additive (optional members) and recorded in `DECISIONS.md` (T1-4, T1-7, T1-8).
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `host/ports.ts` | `ToolRegistrar.register(scope, botId, binding?: ToolScopeBinding)` with `ToolScopeBinding { sessionId, workerDispatchId }` (new type) | The port could not tell a worker session from the bot's turn session; worker tools take their identity from this backend binding (never from arguments) and the memory op key needs the session id | T1-4 |
+| `host/facade.ts` | `ItemsFacade` += `edit(itemId, patch: ItemPatch, actor)`, `detail(itemId): ItemDetail \| undefined`; new types `ItemPatch`, `ItemDetail` | `item_set` / `item_link` must change title / description / doneMeans and append a link; `item_show` needs number / description / doneMeans / closedBy / events that `BotItem` does not carry. Implemented in `host/items` | T1-8 |
+| `shared/domain/types.ts` | `TurnBodyInput.handoff` += `handoffId?: string` (optional) | The hand-off turn body names the mail the reply tool answers | T1-7 |
+| `shared/domain/turnBody.ts` | `HANDOFF_REPLY_TOOL = 'bot-rooms_handoff_reply'` (was `'handoff_reply'`); the note is `call bot-rooms_handoff_reply(handoff_id="<id>", accept=true) …` | The name must equal the registered tool name (ADR-11); `tests/handoff` updated accordingly | T1-7 |
+| `host/app/index.ts` | `AppOptions` += `shell?: ShellRunner`; `BotRoomsApp` += `tools: ToolRegistrarModule` (built by `createApp` after the Facade) | The composition root wires the `ToolRegistrar` port implementation over the finished Facade | T1-1 |
+
+Not a contract change: `WorkerInput.dispatchId` was added by the concurrent cli-acp slice (S7); `host/dispatch` passes it and `host/tools` only reads the binding the backend hands over.

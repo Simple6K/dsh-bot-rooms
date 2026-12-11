@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
+import { NO_POSTS } from '../store/state.ts'
 import { MODE_LABEL, runCommand } from './CreateForms.tsx'
 import { useToast } from './toast.tsx'
 
@@ -22,7 +23,7 @@ export function RoomHeader(props: { readonly roomId: string; readonly t: BotRoom
     ? summary
     : { ...detail, memberCount: detail.memberIds.length, postCount: summary.postCount, unread: summary.unread, lastSeq: summary.lastSeq, lastAt: summary.lastAt }
   const bots = useClientState((state) => state.bots)
-  const posts = useClientState((state) => state.posts.get(roomId) ?? [])
+  const posts = useClientState((state) => state.posts.get(roomId) ?? NO_POSTS)
   const store = useClientStore()
   const { notify } = useToast()
   const [picking, setPicking] = useState(false)

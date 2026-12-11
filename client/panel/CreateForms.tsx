@@ -89,6 +89,11 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
       notify(text, 'error')
     }
   }
+  const refusal = name.trim() === ''
+    ? { key: 'form.needName' as const }
+    : members.length === 0
+      ? { key: 'form.needMembers' as const }
+      : mode === 'bot' && designated === undefined ? { key: 'form.pickDesignated' as const } : undefined
   if (!open) {
     return <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { setOpen(true) }}>{props.t('shell.newRoom')}</button>
   }
@@ -109,7 +114,8 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
       <div className="br-seg br-seg--input">
         {(['mentions', 'bot', 'all'] as const).map((option) => (
           <label key={option} className={mode === option ? 'br-seg__opt br-seg__opt--on' : 'br-seg__opt'}>
-            <input type="radio" name="br-reply-mode" checked={mode === option} onChange={() => { setMode(option); setDesignated(option === 'bot' ? members[0] : undefined) }} />
+            {/* Prototype decision 7: the designated member is picked by hand, never defaulted to the first one. */}
+            <input type="radio" name="br-reply-mode" checked={mode === option} onChange={() => { setMode(option); setDesignated(undefined) }} />
             <span>{props.t(MODE_LABEL[option])}</span>
           </label>
         ))}
@@ -120,8 +126,10 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
           {members.map((botId) => <option key={botId} value={botId}>{bots.find((bot) => bot.id === botId)?.name ?? botId}</option>)}
         </select>
       ) : null}
+      {/* Decision 7: the first unmet requirement shows as an orange reason before the click, not as a toast after it. */}
+      {refusal !== undefined ? <div className="br-hint br-hint--warn" data-bot-rooms-form-reason={refusal.key}>{props.t(refusal.key)}</div> : null}
       <div className="br-form__row">
-        <button type="submit" className="br-btn br-btn--primary br-btn--sm" disabled={name.trim() === ''}>{props.t('form.create')}</button>
+        <button type="submit" className="br-btn br-btn--primary br-btn--sm" disabled={refusal !== undefined}>{props.t('form.create')}</button>
         <button type="button" className="br-btn br-btn--sm" onClick={() => { setOpen(false) }}>{props.t('form.cancel')}</button>
       </div>
     </form>

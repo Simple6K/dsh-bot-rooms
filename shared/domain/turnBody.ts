@@ -4,10 +4,11 @@
  * marked as attributed data and never mixes with the instruction that follows it.
  */
 import { exhaustive } from './protocol-mapping.ts'
+import { TOOL_NAME_PREFIX } from '../protocol/constants.ts'
 import type { RoomMessage, TurnBodyInput } from './types.ts'
 
-/** Tool a woken bot calls to accept or decline (implementation-constraints C13). */
-export const HANDOFF_REPLY_TOOL = 'handoff_reply'
+/** Tool a woken bot calls to accept or decline (implementation-constraints C13, ADR-11 name). */
+export const HANDOFF_REPLY_TOOL = `${TOOL_NAME_PREFIX}handoff_reply`
 
 /** How the instruction names the post it serves, by whose words they are. */
 function postLabel(original: RoomMessage): string {
@@ -40,7 +41,7 @@ export function buildTurnBody({ roomName, botName, original, catchUp, handoff, w
     const handoffPrefix = handoff ? `${handoff.requesterName} mentioned you with @${botName} in its reply, asking you to take a turn.\n\n` : ''
     const text = original.text || '(Attached images only.)'
     const replyNote = handoff
-      ? `\n\nTo answer ${handoff.requesterName}, call ${HANDOFF_REPLY_TOOL}(accept=true) to accept or ${HANDOFF_REPLY_TOOL}(accept=false, reason=...) to decline.`
+      ? `\n\nTo answer ${handoff.requesterName}, call ${HANDOFF_REPLY_TOOL}(${handoff.handoffId === undefined ? '' : `handoff_id=${JSON.stringify(handoff.handoffId)}, `}accept=true) to accept or ${HANDOFF_REPLY_TOOL}(${handoff.handoffId === undefined ? '' : `handoff_id=${JSON.stringify(handoff.handoffId)}, `}accept=false, reason=...) to decline.`
       : ''
     instruction = `${handoffPrefix}${postLabel(original)}${source}:\n${text}${attachedImages(original)}${replyNote}`
   }

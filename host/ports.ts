@@ -69,7 +69,21 @@ export interface WorkerSession {
 export interface WorkerInput {
   readonly worktreePath: string
   readonly task: string
+  /**
+   * The worker's sink. `onProgress` feeds the progress card; `onApproval` is never answered by a
+   * human in v1 (the adapter fails closed); `onStatus` `{kind:'idle'}` = the worker's run ended
+   * without a report and `{kind:'error'}` = it crashed or exceeded its budget — `host/dispatch`
+   * turns either into F14 `unknown` when the dispatch is still `running` (a report that already
+   * landed makes the status a no-op). A cancel never reports.
+   */
   readonly sink: BackendSink
+  /** The dispatch the worker reports `progress` / `worker-done` for (ADR-13 CLI contract, worker-scope tools). */
+  readonly dispatchId?: string | undefined
+}
+
+/** Optional teardown a `BotBackend` may offer beyond the frozen port; `createBackends` calls it on unload. */
+export interface DisposableBackend {
+  dispose(): Promise<void>
 }
 
 /** C4: a read failure is `unreadable`, never `none`. */
@@ -88,9 +102,29 @@ export interface GitWorktree {
   remove(path: string): Promise<void>
 }
 
+/**
+ * What the backend knows about the scope it hands over. Identity is never taken from tool
+ * arguments (3.4 `ToolContext.botId`): the session id lets `host/tools` keep its worker-session
+ * registry, and a `workerDispatchId` marks the scope as a worker opened for that dispatch, which
+ * then receives the worker tools instead of the bot's.
+ */
+export interface ToolScopeBinding {
+  readonly sessionId: string | undefined
+  readonly workerDispatchId: string | undefined
+}
+
 /** Narrow callback port (C2 / R4): `host/tools` implements, `backends/dsh-agent` calls after create / resume. */
 export interface ToolRegistrar {
-  register(scope: ToolScope, botId: string): void
+  register(scope: ToolScope, botId: string, binding?: ToolScopeBinding): void
+}
+
+/**
+ * Narrow callback port (C2 / R7): `backends/skills-home` implements, `backends/dsh-agent` calls
+ * from the agent scope setup so the bot's home `skills/` is registered into that scope's layer.
+ */
+export interface SkillMount {
+  /** Registers the home skills provider into `scope`; a no-op log when `scope.skills` is absent. */
+  attach(scope: ToolScope, botId: string): void
 }
 
 /** Catch-up history reader the turns module hands a reservation; pure read, in-memory (design 1.5 step 1.5). */

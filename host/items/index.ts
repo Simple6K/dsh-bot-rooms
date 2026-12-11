@@ -237,6 +237,46 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       return toItem(updated)
     },
 
+    detail: (itemId) => {
+      const record = recordOf(itemId)
+      return record === undefined
+        ? undefined
+        : {
+            item: toItem(record), number: record.number, description: record.description ?? undefined, doneMeans: record.doneMeans ?? undefined,
+            closedBy: record.closedBy ?? undefined, events: record.events.map(toItemEvent),
+          }
+    },
+
+    async edit(itemId, patch, actor) {
+      const record = requireRecord(itemId)
+      assertOpenFor(record, actor)
+      const text: Record<string, string> = {}
+      if (patch.title !== undefined) {
+        if (patch.title.trim().length === 0 || patch.title.length > LIMITS.itemTitleMax) throw new BotRoomsError('invalidRequest', `title must be 1..${LIMITS.itemTitleMax} characters`)
+        text.title = patch.title.trim()
+      }
+      if (patch.description !== undefined) {
+        if (patch.description.length > LIMITS.itemDescriptionMax) throw new BotRoomsError('invalidRequest', `description must be at most ${LIMITS.itemDescriptionMax} characters`)
+        text.description = patch.description
+      }
+      if (patch.doneMeans !== undefined) text.doneMeans = patch.doneMeans
+      if (patch.addLink === undefined && Object.keys(text).length === 0) throw new BotRoomsError('invalidRequest', 'edit carries no change')
+      const at = now()
+      const added: ItemEventRecord[] = []
+      if (Object.keys(text).length > 0) added.push({ id: newId('evt'), kind: 'edited', actor, data: { ...text }, at, mail: null })
+      if (patch.addLink !== undefined) added.push({ id: newId('evt'), kind: 'linked', actor, data: { link: { ...patch.addLink } }, at, mail: null })
+      const updated = await withStorageRetry(() => table.update(itemId, (current) => ({
+        ...current,
+        ...text,
+        ...(patch.addLink === undefined ? {} : { links: [...current.links, patch.addLink] }),
+        events: [...current.events, ...added],
+        version: current.version + added.length,
+        lastEventId: added.at(-1)?.id ?? current.lastEventId,
+        updatedAt: at,
+      })), retry)
+      return toItem(updated)
+    },
+
     async ask(itemId, questions, actor) {
       const record = requireRecord(itemId)
       assertOpenFor(record, actor)

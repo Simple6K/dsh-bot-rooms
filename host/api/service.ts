@@ -9,6 +9,7 @@ import type { ResourcePage, StateDto } from '../../shared/protocol/dto.ts'
 import type { ResourceQuery } from '../../shared/protocol/routes.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import type { BotRoomsApp } from '../app/index.ts'
+import type { Bot } from '../../shared/domain/types.ts'
 import { boardEntryOf, botToDto, dispatchToDto, itemToDto, postToDto, roomToDto, summaryToDto, turnToDto } from './dto.ts'
 
 export interface ApiService {
@@ -25,6 +26,8 @@ export interface ApiServiceDeps {
   /** `bus.latest`, read before any table for `atSeq` (C6). */
   readonly atSeq: () => number
   readonly epoch: () => string
+  /** Whether the bot's agent kind has a backend (`BackendRegistry.backendFor`); false → DTO `backendUnavailable`. */
+  readonly backendAvailable?: ((bot: Bot) => boolean) | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
 }
 
@@ -32,6 +35,8 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
   const app = deps.app
   const facade = app?.facade
   const log = deps.log ?? (() => undefined)
+  const botExtra = (bot: Bot): { readonly backendUnavailable?: boolean } =>
+    deps.backendAvailable?.(bot) === false ? { backendUnavailable: true } : {}
 
   async function run(command: CommandDto): Promise<CommandResult> {
     if (app === undefined || facade === undefined) throw new BotRoomsError('storageUnavailable', 'the storage domain did not open')
@@ -130,7 +135,7 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
       return {
         epoch: deps.epoch(),
         atSeq,
-        bots: facade.bots.list().map(botToDto),
+        bots: facade.bots.list().map((bot) => botToDto(bot, botExtra(bot))),
         rooms: facade.rooms.summaries().map(summaryToDto),
         ...(room === undefined ? {} : { room: roomToDto(room) }),
         posts: room === undefined ? [] : app.storage.posts.all(room.id).slice(-STATE_POSTS_TAIL).map(postToDto),
@@ -169,7 +174,7 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
           const bot = facade.bots.get(query.id)
           if (bot === undefined) return undefined
           const [soul, memory] = await Promise.all([facade.bots.readSoul(bot.id), facade.bots.readMemory(bot.id)])
-          return { kind: 'bot', bot: botToDto(bot), ...(soul === '' ? {} : { soul }), ...(memory === '' ? {} : { memory }) }
+          return { kind: 'bot', bot: botToDto(bot, botExtra(bot)), ...(soul === '' ? {} : { soul }), ...(memory === '' ? {} : { memory }) }
         }
         case 'room': {
           const room = facade.rooms.get(query.id)

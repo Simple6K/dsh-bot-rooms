@@ -119,7 +119,9 @@
 .br-badge--waiting { color: var(--br-blue); border-color: rgba(77, 147, 248, 0.5); }
 .br-roomdefault { display: flex; flex-direction: column; gap: 4px; border: 1px dashed var(--br-line2); border-radius: var(--br-rs); padding: 8px 10px; font-size: 12px; }
 .br-roomdefault__label { color: var(--br-text4); font-size: 11px; }
-.br-member { display: grid; grid-template-columns: 20px 1fr; gap: 4px 8px; align-items: center; border: 1px solid var(--br-line); background: var(--br-layer1); border-radius: var(--br-r); padding: 8px 10px; font-size: 12px; }
+.br-member { display: grid; grid-template-columns: 20px 1fr auto; gap: 4px 8px; align-items: center; border: 1px solid var(--br-line); background: var(--br-layer1); border-radius: var(--br-r); padding: 8px 10px; font-size: 12px; }
+/* The remove button sits at the name row's right end; without an explicit column the 20px avatar column squeezed it onto one glyph per line (real-machine smoke). */
+.br-member > .br-btn { grid-column: 3; justify-self: end; white-space: nowrap; }
 .br-member__name { font-weight: 500; }
 .br-member__dirs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .br-path { font-size: 11px; color: var(--br-text3); background: var(--br-layer2); border: 0; border-radius: 4px; padding: 1px 6px; font-family: var(--br-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
@@ -176,6 +178,10 @@
 .br-item__line { display: flex; gap: 6px; align-items: center; }
 .br-item__meta { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
 .br-editor { display: flex; flex-direction: column; min-height: 0; }
+/* In the narrow right column the pause label shrank to one glyph per line (real-machine smoke): the head wraps instead. */
+.br-editor .br-tab__head { flex-wrap: wrap; }
+.br-editor .br-tab__head .br-input { flex: 1 1 120px; min-width: 0; }
+.br-editor .br-check { white-space: nowrap; }
 .br-editor .br-tab__body { display: flex; flex-direction: column; gap: 6px; }
 .br-editor__soul, .br-editor__memory { font-size: 12px; }
 .br-tabs__tab[aria-selected="true"] { border-bottom-color: var(--br-accent); }

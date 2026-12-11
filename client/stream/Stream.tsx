@@ -8,6 +8,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import type { PostDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { selectThinkingBots } from '../store/reducer.ts'
+import { NO_POSTS } from '../store/state.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
 import { runCommand } from '../panel/CreateForms.tsx'
@@ -31,7 +32,7 @@ export function renderRich(text: string): ReactNode {
 
 export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTranslate }): ReactNode {
   const roomId = props.roomId
-  const posts = useClientState((state) => state.posts.get(roomId) ?? [])
+  const posts = useClientState((state) => state.posts.get(roomId) ?? NO_POSTS)
   const turns = useClientState((state) => state.turns)
   const bots = useClientState((state) => state.bots)
   const store = useClientStore()
@@ -47,7 +48,9 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
     bottom.current?.scrollIntoView({ block: 'end' })
   }, [posts.length])
 
-  const turnOf = (post: PostDto): TurnBoardEntryDto | undefined => (post.turnOpId === undefined ? undefined : turns.get(post.turnOpId))
+  // A failed turn has no reply post (F1), so its retry hangs on the post that caused it: the board
+  // entry carries that post id (`host/api/dto.ts` `boardEntryOf`).
+  const failedTurnsOf = (post: PostDto): readonly TurnBoardEntryDto[] => [...turns.values()].filter((entry) => entry.postId === post.id && (entry.state === 'failed' || entry.state === 'unknown'))
   const nameOf = (botId: string): string => bots.find((bot) => bot.id === botId)?.name ?? botId
   const older = async (): Promise<void> => {
     const first = posts[0]?.seq
@@ -60,7 +63,7 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
       {posts.length === 0 ? <p className="br-empty">{props.t('shell.noMessages')}</p> : null}
       {posts.length > 0 && (posts[0]!.seq > 1) ? <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { void older() }}>{props.t('stream.loadOlder')}</button> : null}
       <ol className="br-msgs">
-        {posts.map((post) => <Message key={post.id} post={post} turn={turnOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} />)}
+        {posts.map((post) => <Message key={post.id} post={post} failedTurns={failedTurnsOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} />)}
       </ol>
       {thinking.map((botId) => (
         <div key={botId} className="br-thinking" data-bot-rooms-thinking={botId}>
@@ -76,19 +79,19 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
 
 function Message(props: {
   readonly post: PostDto
-  readonly turn: TurnBoardEntryDto | undefined
+  /** Turns this post caused that ended `failed` / `unknown` (one retry each). */
+  readonly failedTurns: readonly TurnBoardEntryDto[]
   readonly t: BotRoomsTranslate
   readonly notify: ReturnType<typeof useToast>['notify']
   readonly store: ReturnType<typeof useClientStore>
   readonly nameOf: (botId: string) => string
 }): ReactNode {
-  const { post, turn, t } = props
+  const { post, failedTurns, t } = props
   if (post.kind === 'system') {
     return <li className="br-sys" data-bot-rooms-post={post.id}>{post.text}</li>
   }
   const bot = post.author.kind === 'bot' ? post.author : undefined
-  const failed = turn !== undefined && (turn.state === 'failed' || turn.state === 'unknown')
-  const retries = turn?.state === 'unknown' || turn?.state === 'failed'
+  const failed = failedTurns.length > 0
   if (post.kind === 'card' && post.card !== undefined) {
     return (
       <li className="br-msg br-msg--card" data-bot-rooms-post={post.id}>
@@ -110,9 +113,15 @@ function Message(props: {
           {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
         </div>
         <div className="br-msg__text">{renderRich(post.text)}</div>
-        {retries ? (
-          <button type="button" className="br-btn br-btn--sm" onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: post.turnOpId ?? '' }, t('toast.retrySent')) }}>{t('stream.retry')}</button>
-        ) : null}
+        {failedTurns.map((failedTurn) => (
+          <button
+            key={failedTurn.operationId}
+            type="button"
+            className="br-btn br-btn--sm"
+            data-bot-rooms-retry={failedTurn.operationId}
+            onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: failedTurn.operationId }, t('toast.retrySent')) }}
+          >{t('stream.retry')}{failedTurns.length > 1 ? ` · ${props.nameOf(failedTurn.botId)}` : ''}</button>
+        ))}
       </div>
     </li>
   )

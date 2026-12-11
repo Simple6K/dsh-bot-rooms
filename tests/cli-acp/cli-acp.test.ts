@@ -1,0 +1,444 @@
+/**
+ * `backends/cli-acp` over a fake ACP agent (design 3.5 cli-acp column; S7 acceptance; A5 F5–F9):
+ * handshake (`initialize` → `authenticate` → `session/load` | `resume` | `new`), a three-turn
+ * conversation on one process with the persona at the head of every turn, intermediate
+ * `session/update` → `onProgress`, permission requests answered by the human through the sink,
+ * cancel (acknowledged and forced), process crash (F5), bad frames (F6a), the per-minute error
+ * budget, idle dispose with the pending-turn check, workers and the config switch.
+ */
+import assert from 'node:assert/strict'
+import { describe, it, type TestContext } from 'node:test'
+import { BackendOpenError, TurnCancelled, TurnFailed, type ApprovalOutcome, type ApprovalRequest, type BackendSink, type BackendStatus, type ProgressStep } from '../../host/ports.ts'
+import type { Bot } from '../../shared/domain/types.ts'
+import { CLI_ENV } from '../../shared/protocol/cli.ts'
+import { createBackends } from '../../host/backends/index.ts'
+import { composeTurnPrompt, createCliAcpBackend, permissionVerdict, type CliAcpBackendOptions, type Log } from '../../host/backends/cli-acp/index.ts'
+import { createNodeSpawn, fakeAcpServer } from './helpers/node-spawn.ts'
+
+const SOUL = 'You are Ada, a terse assistant.'
+
+interface Sink extends BackendSink {
+  readonly approvals: ApprovalRequest[]
+  readonly progress: ProgressStep[]
+  readonly statuses: BackendStatus[]
+  decide(outcome: ApprovalOutcome): void
+  /** Resolves when the sink has received an approval request. */
+  readonly asked: Promise<ApprovalRequest>
+}
+
+function makeSink(): Sink {
+  const approvals: ApprovalRequest[] = []
+  const progress: ProgressStep[] = []
+  const statuses: BackendStatus[] = []
+  const waiters: Array<(outcome: ApprovalOutcome) => void> = []
+  const asked = Promise.withResolvers<ApprovalRequest>()
+  let askedOnce = false
+  return {
+    approvals, progress, statuses, asked: asked.promise,
+    onStatus: (state) => { statuses.push(state) },
+    onApproval: (request) => {
+      approvals.push(request)
+      if (!askedOnce) {
+        askedOnce = true
+        asked.resolve(request)
+      }
+      return new Promise<ApprovalOutcome>((resolve) => { waiters.push(resolve) })
+    },
+    onProgress: async (step) => { progress.push(step) },
+    decide: (outcome) => { waiters.shift()?.(outcome) },
+  } as Sink
+}
+
+const LIMITS = { handshakeTimeoutMs: 5_000, cancelGraceMs: 300, eofGraceMs: 300, terminateGraceMs: 300, idleDisposeMs: 60_000, idleRecheckMs: 50 }
+
+function makeBackend(spawn: ReturnType<typeof createNodeSpawn>, extra: Partial<CliAcpBackendOptions> = {}): { readonly backend: ReturnType<typeof createCliAcpBackend>; readonly logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> } {
+  const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+  const log: Log = (event, data) => { logs.push({ event, data }) }
+  const backend = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => '', log, limits: LIMITS, ...extra })
+  return { backend, logs }
+}
+
+function botFor(args: readonly string[], overrides: Partial<Bot> = {}): Bot {
+  return {
+    id: 'bot-1', name: 'Ada', avatarColor: '#101010', homeDir: '/tmp/dsh-bot-rooms-test/bot-1', workingDirs: [], paused: false,
+    agent: { kind: 'cli-acp', command: process.execPath, args: [fakeAcpServer, ...args] },
+    ...overrides,
+  }
+}
+
+const turn = (operationId: string, body: string) => ({ operationId, trigger: { kind: 'post' as const, postId: 'p1', roomId: 'room-1' }, body, catchUp: '' })
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms) })
+
+async function until<T>(read: () => T, ok: (value: T) => boolean, what: string, timeoutMs = 5_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = read()
+    if (ok(value)) return value
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await sleep(10)
+  }
+}
+
+describe('cli-acp handshake', () => {
+  it('initialize → session/load for a known session, and the session id is reported back', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const sessions: string[] = []
+    const { backend } = makeBackend(spawn, { knownSession: () => 'sess-known', onSession: (_botId, sessionId) => { sessions.push(sessionId) } })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    assert.deepEqual(sessions, ['sess-known'])
+    assert.equal(spawn.calls.length, 1)
+    assert.equal(spawn.calls[0]?.spec.cwd, '/tmp')
+    assert.deepEqual(spawn.calls[0]?.spec.argv, [process.execPath, fakeAcpServer, '--mode', 'echo'])
+    const output = await session.deliver(turn('op-1', 'hi'), new AbortController().signal)
+    assert.equal(output.text, 'turn 1: hi')
+  })
+
+  it('falls back to session/resume, then session/new, when the stored session is unknown', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const sessions: string[] = []
+    const logs: string[] = []
+    const backend = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => '', knownSession: () => 'sess-gone', onSession: (_botId, sessionId) => { sessions.push(sessionId) }, log: (event) => { logs.push(event) }, limits: LIMITS })
+    t.after(() => backend.dispose())
+    await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    assert.equal(sessions.length, 1)
+    assert.match(sessions[0] ?? '', /^sess-\d+$/u)
+    assert.ok(logs.includes('backend.sessionReloadFailed') && logs.includes('backend.sessionResumeFailed'))
+  })
+
+  it('authenticates with the agent method before any session when the agent requires it', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo', '--auth']), cwd: '/tmp' }, makeSink())
+    const output = await session.deliver(turn('op-1', 'hi'), new AbortController().signal)
+    assert.equal(output.text, 'turn 1: hi')
+  })
+
+  it('fails with BackendOpenError (not retryable) when the agent speaks an unknown protocol version', async (t: TestContext) => {
+    // `--mode echo` answers protocolVersion 1; a non-ACP program (a plain node -e) closes the stream or answers garbage instead.
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const bot = botFor([], { agent: { kind: 'cli-acp', command: process.execPath, args: ['-e', 'process.stdin.once("data", () => { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 99 } }) + "\\n"); setTimeout(() => process.exit(0), 50) })'] } })
+    await assert.rejects(backend.open({ bot, cwd: '/tmp' }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'protocol' && !error.retryable)
+    assert.equal(spawn.calls[0]?.terminates ?? 0, 0, 'a child that exits by itself needs no signal')
+  })
+
+  it('fails with no-factory when no spawn is configured', async () => {
+    const backend = createCliAcpBackend({ readSoul: async () => SOUL, readMemory: async () => '' })
+    await assert.rejects(backend.open({ bot: botFor([]), cwd: '/tmp' }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'no-factory')
+  })
+})
+
+describe('cli-acp conversation', () => {
+  it('runs three turns on one process; every prompt starts with the persona, memory appears only when it changed', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    let memory = 'remembered fact'
+    const backend = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => memory, limits: LIMITS })
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'echo', '--echo-full']), cwd: '/tmp' }, sink)
+    const out1 = await session.deliver(turn('op-1', 'first question'), new AbortController().signal)
+    const out2 = await session.deliver(turn('op-2', 'second question'), new AbortController().signal)
+    memory = 'remembered fact\nnew fact'
+    const out3 = await session.deliver(turn('op-3', 'third question'), new AbortController().signal)
+    assert.equal(spawn.calls.length, 1, 'one process per bot')
+    assert.ok(out1.text.startsWith('turn 1: '))
+    assert.ok(out2.text.startsWith('turn 2: ') && out3.text.startsWith('turn 3: '))
+    const prompt1 = out1.text.slice('turn 1: '.length)
+    const prompt2 = out2.text.slice('turn 2: '.length)
+    const prompt3 = out3.text.slice('turn 3: '.length)
+    assert.ok(prompt1.startsWith(SOUL), 'persona at the head of every turn (R11)')
+    assert.ok(prompt2.startsWith(SOUL) && prompt3.startsWith(SOUL))
+    assert.ok(prompt1.includes('## Persistent memory') && prompt1.includes('remembered fact'))
+    assert.equal(prompt2.includes('## Persistent memory'), false, 'unchanged memory is not repeated')
+    assert.ok(prompt3.includes('new fact'), 'changed memory is injected as a whole on the next turn')
+    assert.ok(prompt1.endsWith('first question') && prompt3.endsWith('third question'))
+    assert.equal(prompt1.includes('## bot-rooms CLI'), false, 'no CLI section without a script path')
+    assert.deepEqual(sink.progress.map((step) => step.text).slice(0, 3), ['thinking', 'tool: list files', 'tool completed'])
+  })
+
+  it('tells the agent the CLI path, the token env reaches the child, and the cwd is the bot working dir', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const backend = createCliAcpBackend({
+      spawn, readSoul: async () => SOUL, readMemory: async () => '', limits: LIMITS, cliPath: '/x/bin/bot-rooms.mjs',
+      env: () => ({ [CLI_ENV.token]: 'secret-token-value', DSH_BOT_ROOMS_CLI_URL: 'http://127.0.0.1:1' }),
+    })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo', '--echo-full', '--cwd-out', '--env-out', CLI_ENV.token]), cwd: '/tmp/acp-cwd' }, makeSink())
+    const output = await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    assert.ok(output.text.startsWith('turn 1: cwd=/tmp/acp-cwd env=secret-token-value '))
+    assert.ok(output.text.includes(`memory-write --bot-id bot-1`))
+    const env = spawn.calls[0]?.spec.env ?? {}
+    assert.equal(env[CLI_ENV.token], 'secret-token-value')
+    assert.equal(env[CLI_ENV.botId], 'bot-1')
+  })
+
+  it('a bot without working dirs gets a scratch cwd, never its home directory (R6)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn, { fallbackCwd: () => '/tmp/acp-fallback' })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo', '--cwd-out']), cwd: undefined }, makeSink())
+    const output = await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    assert.ok(output.text.startsWith('turn 1: cwd=/tmp/acp-fallback '))
+  })
+})
+
+describe('cli-acp permissions (I19: the human decides)', () => {
+  async function askPermission(t: TestContext, outcome: ApprovalOutcome, extra: Partial<CliAcpBackendOptions> = {}) {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn, extra)
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'permission']), cwd: '/tmp' }, sink)
+    const delivery = session.deliver(turn('op-9', 'run the tests'), new AbortController().signal)
+    const request = await sink.asked
+    sink.decide(outcome)
+    const output = await delivery
+    return { request, output, logs, sink }
+  }
+
+  it('allow → the agent receives the allow_once option and the reply names it', async (t: TestContext) => {
+    const { request, output } = await askPermission(t, 'allowed-once')
+    assert.equal(request.callId, 'call-1')
+    assert.equal(request.toolName, 'bash')
+    assert.equal(request.reason, 'run tests')
+    assert.equal(request.turnOpId, 'op-9')
+    assert.ok(output.text.startsWith('permission:selected:opt-allow '))
+  })
+
+  it('reject → the reject_once option', async (t: TestContext) => {
+    const { output } = await askPermission(t, 'rejected')
+    assert.ok(output.text.startsWith('permission:selected:opt-reject '))
+  })
+
+  it('unavailable → the tool is refused through a reject option when the agent offers one (F8), cancelled otherwise', async (t: TestContext) => {
+    const { output } = await askPermission(t, 'unavailable')
+    assert.ok(output.text.startsWith('permission:selected:opt-reject '))
+    assert.deepEqual(permissionVerdict('unavailable', [{ optionId: 'a', kind: 'allow_once' }]), { outcome: { outcome: 'cancelled' } })
+  })
+
+  it('an allowlisted tool never reaches the human', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn, { isAllowed: () => true })
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'permission']), cwd: '/tmp' }, sink)
+    const output = await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    assert.ok(output.text.startsWith('permission:selected:opt-allow '))
+    assert.equal(sink.approvals.length, 0)
+  })
+
+  it('maps outcomes onto the options the agent offered', () => {
+    const options = [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'b', kind: 'allow_always' }, { optionId: 'r', kind: 'reject_once' }]
+    assert.deepEqual(permissionVerdict('allowed-once', options), { outcome: { outcome: 'selected', optionId: 'a' } })
+    assert.deepEqual(permissionVerdict('allowed-once', options.slice(1)), { outcome: { outcome: 'selected', optionId: 'b' } })
+    assert.deepEqual(permissionVerdict('rejected', options), { outcome: { outcome: 'selected', optionId: 'r' } })
+    assert.deepEqual(permissionVerdict('unavailable', options), { outcome: { outcome: 'selected', optionId: 'r' } })
+    assert.deepEqual(permissionVerdict('rejected', options.slice(0, 2)), { outcome: { outcome: 'cancelled' } })
+    assert.deepEqual(permissionVerdict('cancelled', options), { outcome: { outcome: 'cancelled' } })
+  })
+
+  it('prompt composition: persona, memory, CLI, body', () => {
+    const text = composeTurnPrompt({ soul: ' SOUL ', memory: ' MEM ', cli: 'CLI', body: 'BODY' })
+    assert.equal(text, 'SOUL\n\n---\n\n## Persistent memory (MEMORY.md — change it only through the bot-rooms CLI)\nMEM\n\n---\n\nCLI\n\n---\n\nBODY')
+    assert.equal(composeTurnPrompt({ soul: '', memory: undefined, cli: undefined, body: 'BODY' }), 'BODY')
+  })
+})
+
+describe('cli-acp cancel', () => {
+  it('an acknowledged cancel rejects the turn with TurnCancelled and keeps the process', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'cancel']), cwd: '/tmp' }, makeSink())
+    const controller = new AbortController()
+    const delivery = session.deliver(turn('op-1', 'q'), controller.signal)
+    await sleep(150)
+    controller.abort('cancelled by user')
+    await assert.rejects(delivery, (error: unknown) => error instanceof TurnCancelled && error.cause === 'cancelled by user')
+    assert.equal(spawn.calls[0]?.terminates, 0, 'a cooperative agent is not signalled')
+    assert.equal(spawn.calls[0]?.child.exitCode, null)
+    const again = await session.deliver(turn('op-2', 'q2'), new AbortController().signal)
+    assert.ok(again.text.startsWith('turn 2: '))
+    assert.equal(spawn.calls.length, 1)
+  })
+
+  it('a cancel the agent ignores disposes the process after the grace (stdin EOF, then signal — F5 ladder)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'cancel-silent']), cwd: '/tmp' }, makeSink())
+    const controller = new AbortController()
+    const delivery = session.deliver(turn('op-1', 'q'), controller.signal)
+    await sleep(150)
+    controller.abort('cancelled by user')
+    await assert.rejects(delivery, (error: unknown) => error instanceof TurnCancelled && error.cause === 'cancelled by user')
+    // The ladder is EOF first: a child that honours stdin EOF exits without a signal; one that does not is terminated.
+    assert.equal(spawn.calls[0]?.child.stdin?.writableEnded, true)
+    await until(() => spawn.calls[0]?.child.exitCode, (code) => code !== null, 'child exit')
+    assert.ok(logs.some((entry) => entry.event === 'backend.cancelForced'))
+    assert.equal(spawn.calls[0]?.terminates, 0, 'EOF alone was enough for the fake')
+  })
+
+  it('cancelling during a pending permission answers the agent with cancelled', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'permission']), cwd: '/tmp' }, sink)
+    const controller = new AbortController()
+    const delivery = session.deliver(turn('op-1', 'q'), controller.signal)
+    await sink.asked
+    controller.abort('cancelled by user')
+    await assert.rejects(delivery, (error: unknown) => error instanceof TurnCancelled)
+    // The agent answered stopReason cancelled (cooperative), so no signal was needed; a late human decision is ignored.
+    assert.equal(spawn.calls[0]?.terminates, 0)
+    sink.decide('allowed-once')
+    await sleep(100)
+    assert.equal(sink.approvals.length, 1)
+  })
+
+  it('BackendSession.cancel aborts the in-flight turn with the given cause', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'cancel']), cwd: '/tmp' }, makeSink())
+    const delivery = session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    await sleep(150)
+    await session.cancel('plugin disposed')
+    await assert.rejects(delivery, (error: unknown) => error instanceof TurnCancelled && error.cause === 'plugin disposed')
+  })
+})
+
+describe('cli-acp failure handling', () => {
+  it('F5: a crashed process fails the turn and the next open spawns a fresh one', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'crash']), cwd: '/tmp' }, makeSink())
+    await assert.rejects(session.deliver(turn('op-1', 'q'), new AbortController().signal), (error: unknown) => error instanceof TurnFailed && /connection closed/iu.test(error.reason))
+    const next = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    const output = await next.deliver(turn('op-2', 'q'), new AbortController().signal)
+    assert.equal(spawn.calls.length, 2)
+    assert.equal(output.text, 'turn 1: q')
+  })
+
+  it('F6a: a few bad frames are counted and tolerated; ten in a row close the connection', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'garbage']), cwd: '/tmp' }, makeSink())
+    const output = await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    assert.equal(output.text, 'turn 1: q')
+    assert.equal(logs.filter((entry) => entry.event === 'backend.badFrame').length, 5)
+    await backend.dispose()
+    const spawn2 = createNodeSpawn()
+    const { backend: backend2 } = makeBackend(spawn2)
+    t.after(() => backend2.dispose())
+    const session2 = await backend2.open({ bot: botFor(['--mode', 'garbage-forever']), cwd: '/tmp' }, makeSink())
+    await assert.rejects(session2.deliver(turn('op-1', 'q'), new AbortController().signal), (error: unknown) => error instanceof TurnFailed && /consecutive bad frames/iu.test(error.reason))
+  })
+
+  it('error budget: five handler errors in a minute fail the turn and dispose the process', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'handler-errors']), cwd: '/tmp' }, sink)
+    await assert.rejects(session.deliver(turn('op-1', 'q'), new AbortController().signal), (error: unknown) => error instanceof TurnFailed && /error budget exceeded/u.test(error.reason))
+    assert.equal(sink.statuses.filter((state) => state.kind === 'error').length, 5)
+    assert.ok(logs.some((entry) => entry.event === 'backend.errorBudget'))
+    await until(() => spawn.calls[0]?.child.exitCode, (code) => code !== null, 'disposed child')
+  })
+
+  it('an agent that stops without text fails the turn instead of returning a default', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const bot = botFor([], { agent: { kind: 'cli-acp', command: process.execPath, args: ['-e', [
+      'const lines=require("node:readline").createInterface({input:process.stdin});',
+      'lines.on("line",(l)=>{const m=JSON.parse(l);if(m.method==="initialize")console.log(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{protocolVersion:1}}));else if(m.method==="session/new")console.log(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{sessionId:"s"}}));else if(m.method==="session/prompt")console.log(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{stopReason:"end_turn"}}))})',
+    ].join('')] } })
+    const session = await backend.open({ bot, cwd: '/tmp' }, makeSink())
+    await assert.rejects(session.deliver(turn('op-1', 'q'), new AbortController().signal), (error: unknown) => error instanceof TurnFailed && /without a text reply/u.test(error.reason))
+  })
+})
+
+describe('cli-acp lifecycle', () => {
+  it('idle dispose after the limit when nothing is pending; postponed while a turn is queued', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    let pending = false
+    const { backend, logs } = makeBackend(spawn, { hasPending: () => pending, limits: { ...LIMITS, idleDisposeMs: 60, idleRecheckMs: 30 } })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    pending = true
+    await sleep(200)
+    assert.equal(spawn.calls[0]?.child.exitCode, null, 'pending work keeps the process')
+    pending = false
+    await until(() => spawn.calls[0]?.child.exitCode, (code) => code !== null, 'idle dispose')
+    assert.ok(logs.some((entry) => entry.event === 'backend.idleDispose'))
+    const again = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    await again.deliver(turn('op-2', 'q2'), new AbortController().signal)
+    assert.equal(spawn.calls.length, 2, 'a disposed bot is respawned on the next turn')
+  })
+
+  it('dispose() tears every child down through the ladder', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    assert.equal(spawn.calls[0]?.child.exitCode, null)
+    await backend.dispose()
+    assert.notEqual(spawn.calls[0]?.child.exitCode, null)
+  })
+
+  it('probeReply knows in-process outputs only (F18)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    await session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    assert.deepEqual(await backend.probeReply(botFor([]), 'op-1'), { kind: 'text', text: 'turn 1: q' })
+    assert.deepEqual(await backend.probeReply(botFor([]), 'op-other'), { kind: 'unreadable' })
+  })
+
+  it('workers run as their own process with the dispatch id in the env and the CLI contract in the prompt', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const sink = makeSink()
+    const backend = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => '', limits: LIMITS, cliPath: '/x/bin/bot-rooms.mjs' })
+    t.after(() => backend.dispose())
+    const worker = await backend.openWorker({ bot: botFor(['--mode', 'echo', '--echo-full']), cwd: '/tmp/wt' }, { worktreePath: '/tmp/wt', task: 'fix the bug', dispatchId: 'disp-1', sink })
+    const exit = await until(() => spawn.calls[0]?.child.exitCode, (code) => code !== null, 'worker exit')
+    assert.equal(exit, 0)
+    const spec = spawn.calls[0]?.spec
+    assert.equal(spec?.cwd, '/tmp/wt')
+    assert.equal(spec?.env?.[CLI_ENV.dispatchId], 'disp-1')
+    assert.deepEqual(spec?.stdio, { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
+    assert.ok(sink.progress.length >= 3, 'worker progress reached the sink')
+    await worker.cancel('done')
+    const worker2 = await backend.openWorker({ bot: botFor(['--mode', 'hold']), cwd: '/tmp/wt' }, { worktreePath: '/tmp/wt', task: 'fix the bug', dispatchId: 'disp-2', sink })
+    await sleep(150)
+    await worker2.cancel('cancelled by user')
+    await until(() => spawn.calls[1]?.child.exitCode, (code) => code !== null, 'cancelled worker exit')
+  })
+
+  it('the config switch marks cli-acp bots backend-less; without a subprocess service open fails no-factory', async () => {
+    const log = (events: string[]) => (event: string) => { events.push(event) }
+    const disabled: string[] = []
+    const off = createBackends({ ctx: { on: () => () => undefined, get: () => undefined } as never, readSoul: async () => '', readMemory: async () => '', cliAcp: { enabled: false }, log: log(disabled) })
+    assert.equal(off.backendFor(botFor([])), undefined)
+    assert.ok(disabled.includes('backend.disabled'))
+    // A disabled cli-acp still routes workers per kind: cli-acp has no backend (dispatch fails visibly), dsh-agent keeps its own.
+    assert.ok(off.openWorker !== undefined)
+    await assert.rejects(off.openWorker({ bot: botFor([]), cwd: '/tmp' }, { worktreePath: '/w', task: 't', sink: makeSink() }), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /no backend/u.test(error.message))
+    assert.equal(off.openWorker === undefined, false)
+    const on = createBackends({ ctx: { on: () => () => undefined, get: () => undefined } as never, readSoul: async () => '', readMemory: async () => '', cliAcp: { enabled: true } })
+    const backend = on.backendFor(botFor([]))
+    assert.ok(backend !== undefined)
+    await assert.rejects(backend.open({ bot: botFor([]), cwd: '/tmp' }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'no-factory')
+    assert.notEqual(on.backendFor(botFor([], { agent: { kind: 'dsh-agent' } })), undefined, 'dsh-agent bots are unaffected')
+  })
+})

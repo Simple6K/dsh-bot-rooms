@@ -18,7 +18,11 @@ export function useClientStore(): ClientStore {
   return store
 }
 
-/** Selects a stable piece of state; selectors must return references the reducer keeps intact. */
+/**
+ * Selects a stable piece of state. The selector runs inside `useSyncExternalStore`, so it must return
+ * the same reference for an unchanged value: never build an array / object in it (`?? []` included —
+ * use `NO_POSTS`); derive in render from what it returns instead.
+ */
 export function useClientState<T>(selector: (state: ClientState) => T): T {
   const store = useClientStore()
   return useSyncExternalStore(store.subscribe, () => selector(store.getSnapshot()), () => selector(store.getSnapshot()))

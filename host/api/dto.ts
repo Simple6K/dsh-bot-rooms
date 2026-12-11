@@ -10,11 +10,12 @@ import type { Bot, Dispatch, Room } from '../../shared/domain/types.ts'
 import type { RoomSummary } from '../facade.ts'
 import type { DispatchRecord, ItemRecord, PostRecord, TurnRecord } from '../storage/records.ts'
 
-export function botToDto(bot: Bot): BotDto {
+export function botToDto(bot: Bot, extra: { readonly backendUnavailable?: boolean } = {}): BotDto {
   return {
     id: bot.id, name: bot.name, avatarColor: bot.avatarColor, homeDir: bot.homeDir, workingDirs: [...bot.workingDirs],
     agent: bot.agent.kind === 'cli-acp' ? { kind: 'cli-acp', command: bot.agent.command, args: [...bot.agent.args] } : { kind: 'dsh-agent' },
     paused: bot.paused,
+    ...(extra.backendUnavailable === true ? { backendUnavailable: true } : {}),
   }
 }
 

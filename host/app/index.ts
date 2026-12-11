@@ -4,6 +4,7 @@
  * (rooms → leaves synchronous; leaves → `rooms.enqueue`), runs the startup recovery in order and
  * owns `dispose()`. `host/index.ts` only hands in the dsh services and backends.
  */
+import { isOpenItem } from '../../shared/domain/index.ts'
 import type { RoomMessage } from '../../shared/domain/types.ts'
 import type { Facade } from '../facade.ts'
 import { createApproval, type ApprovalModule } from '../approval/index.ts'
@@ -16,22 +17,42 @@ import { createRooms, type RoomsModule } from '../rooms/index.ts'
 import { openStorage, type Storage, type StorageHost } from '../storage/index.ts'
 import type { RetryOptions, Sleeper } from '../storage/retry.ts'
 import { createTurns, type TurnsDeps, type TurnsModule } from '../turns/index.ts'
-import type { BotBackendInput, GitWorktree, HistoryReader, WorkerInput, WorkerSession } from '../ports.ts'
+import { createToolRegistrar, type ToolRegistrarModule } from '../tools/index.ts'
+import type { ShellRunner } from '../tools/shell.ts'
+import type { BotBackendInput, GitWorktree, HistoryReader, SkillMount, WorkerInput, WorkerSession } from '../ports.ts'
 
 export type Log = (event: string, data: Record<string, unknown>) => void
+
+/** Turns-owned facts the adapters need but cannot import (turns is built after the backends). */
+export interface BackendHooks {
+  /** Whether the bot has a queued or running turn (cli-acp postpones an idle dispose while true). */
+  readonly hasPending: (botId: string) => boolean
+}
 
 export interface BackendRegistry {
   /** The adapter for a bot's agent kind; undefined = the bot has no usable backend. */
   readonly backendFor: TurnsDeps['backendFor']
   /** `BotBackend.openWorker` of that adapter; undefined when it cannot run workers. */
   readonly openWorker: ((input: BotBackendInput, worker: WorkerInput) => Promise<WorkerSession>) | undefined
+  /** Home `skills/` mount (`backends/skills-home`); its catalog cache is invalidated after an import. */
+  readonly skills?: (SkillMount & { invalidate(botId: string): void }) | undefined
   readonly worktree: GitWorktree | undefined
+  /** Called once by `createApp` after turns exists; adapters read the hooks lazily. */
+  attach?(hooks: BackendHooks): void
+  /** Plugin unload: tear down every child process the adapters own. */
+  dispose?(): Promise<void>
 }
 
 export interface AppOptions {
   readonly now?: (() => number) | undefined
   readonly sleep?: Sleeper | undefined
   readonly log?: Log | undefined
+  /** Shell runner behind `bot-rooms_worker_shell` (tests inject a double); default `/bin/sh -c` in the worktree. */
+  readonly shell?: ShellRunner | undefined
+  /** F12 worker budget override (tests); default `LIMITS.workerRunMaxMs`. */
+  readonly workerRunMaxMs?: number | undefined
+  /** Facade event taps for the L4 adapters (`skills.imported` → `backends.skills.invalidate`). */
+  readonly onBotEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
 }
 
 export interface BotRoomsApp {
@@ -46,6 +67,8 @@ export interface BotRoomsApp {
   readonly approval: ApprovalModule
   readonly dispatch: DispatchModule
   readonly backends: BackendRegistry
+  /** `ToolRegistrar` port implementation (3.4 / 3.5): the backends call `register` per agent scope. */
+  readonly tools: ToolRegistrarModule
   /** 5.3, in order: rooms index + I10 → turns replay / probe → handoff-eval + owed mails → dispatch → items pump. */
   recover(): Promise<void>
   dispose(): Promise<void>
@@ -77,7 +100,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     storage,
     retry,
     now,
-    onEvent: (event, botId) => { log(event, { botId }) },
+    onEvent: (event, botId) => { log(event, { botId }); options.onBotEvent?.(event, botId) },
     inAnyRoom: (botId) => storage.rooms.list().some((room) => room.memberIds.includes(botId)),
   })
 
@@ -129,6 +152,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
 
   const handoff = createHandoff({ storage, bots, rooms, turns, now, retry, log })
   handoffRef = handoff
+  backends.attach?.({ hasPending: (botId) => turns.hasPending(botId) })
 
   const dispatch = createDispatch({
     storage,
@@ -136,6 +160,14 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     worktree: backends.worktree,
     openWorker: backends.openWorker,
     enqueueSystem,
+    // `worker_done` on a dispatch linked to an item: one `commented` event owing the owner a wake.
+    noteItem: async (itemId, event) => {
+      const current = itemsRef?.get(itemId)
+      // A closed item is not woken for a worker that outlived it (I6: the human closed it on purpose or forced past the guard).
+      if (itemsRef === undefined || current === undefined || !isOpenItem(current.status)) return
+      await itemsRef.append(itemId, event, { kind: 'system' })
+    },
+    ...(options.workerRunMaxMs === undefined ? {} : { workerRunMaxMs: options.workerRunMaxMs }),
     now,
     retry,
     log,
@@ -167,6 +199,10 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
 
   const facade: Facade = { bots, rooms, posts, turns, handoff, items, approval, dispatch }
 
+  // L4 wiring (3.5 工具触达): the `ToolRegistrar` port implementation over the finished Facade; the
+  // dsh-agent backend reaches it through `BackendRegistry`/options and calls it per agent scope.
+  const tools = createToolRegistrar({ facade, log, ...(options.now === undefined ? {} : { now: options.now }), ...(options.shell === undefined ? {} : { shell: options.shell }) })
+
   return {
     facade,
     storage,
@@ -179,6 +215,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     approval,
     dispatch,
     backends,
+    tools,
     async recover() {
       await rooms.recover()
       await turns.recover()
@@ -192,6 +229,8 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
       items.stop()
       await dispatch.dispose()
       await turns.dispose()
+      // Turns aborted their deliveries first; now the child processes go through the teardown ladder.
+      await backends.dispose?.()
       await rooms.dispose()
       await storage.close()
     },

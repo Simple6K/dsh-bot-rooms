@@ -3,12 +3,19 @@
  * worker pool (3 / bot, 8 global), the progress card (coalesced ≥ 1 s per card through the system
  * `card-patch` command) and the once-only `worker_done`. Workers are opened through
  * `BotBackend.openWorker`; the worktree through the `GitWorktree` port (git subprocess adapter).
+ *
+ * Lifecycle beyond the happy path: an open failure fails the dispatch before any worker exists
+ * (F3 / F4 shape); the F12 budget (`LIMITS.workerRunMaxMs`) is this module's timer — on expiry the
+ * worker is cancelled, the dispatch is `failed` and the card `terminated`; a worker whose run ends
+ * without a report (sink `onStatus` idle / error, `ports.ts` `WorkerInput.sink`) becomes `unknown`
+ * (F14) and a human decides. `worker_done` for a dispatch linked to an item appends a `commented`
+ * event that owes the item owner a wake (ADR-8 mail pump), so the bot continues after its worker.
  */
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
 import { validateWorkerDone, type OpenWork, type WorkerDoneInput } from '../../shared/domain/index.ts'
-import type { BotsFacade, DispatchFacade } from '../facade.ts'
+import type { BotsFacade, DispatchFacade, ItemEventInput } from '../facade.ts'
 import { newId } from '../ids.ts'
 import type { BotBackendInput, GitWorktree, ProgressStep, WorkerInput, WorkerSession } from '../ports.ts'
 import { toDispatch, type DispatchRecord, type Storage } from '../storage/index.ts'
@@ -21,6 +28,10 @@ export interface DispatchDeps {
   /** `BotBackend.openWorker` for the bot's agent kind; undefined = the backend cannot run workers. */
   readonly openWorker: ((input: BotBackendInput, worker: WorkerInput) => Promise<WorkerSession>) | undefined
   readonly enqueueSystem: (roomId: string, cmd: RoomCommand) => Promise<unknown>
+  /** Appends the `worker_done` event to the linked item and owes its owner a wake (late-bound: items is built after dispatch). */
+  readonly noteItem?: ((itemId: string, event: ItemEventInput) => Promise<unknown>) | undefined
+  /** F12 budget; default `LIMITS.workerRunMaxMs` (tests inject a short one). */
+  readonly workerRunMaxMs?: number | undefined
   readonly now?: (() => number) | undefined
   readonly retry?: RetryOptions | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
@@ -39,7 +50,10 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   const now = deps.now ?? (() => Date.now())
   const retry: RetryOptions = { sleep: deps.retry?.sleep }
   const log = deps.log ?? (() => undefined)
+  const workerRunMaxMs = deps.workerRunMaxMs ?? LIMITS.workerRunMaxMs
   const workers = new Map<string, WorkerSession>()
+  /** F12 budget per live worker; cancels the worker and fails the dispatch with a `terminated` card. */
+  const budgets = new Map<string, ReturnType<typeof setTimeout>>()
   /** Progress coalescing (design 4.3): steps buffered per card, flushed at most once per second. */
   const buffered = new Map<string, ProgressStep[]>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -79,6 +93,24 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     await deps.enqueueSystem(record.roomId, { type: 'card-patch', roomId: record.roomId, postId: record.progressPostId, patch: { state } })
   }
 
+  const releaseWorker = (dispatchId: string): void => {
+    const timer = budgets.get(dispatchId)
+    if (timer !== undefined) clearTimeout(timer)
+    budgets.delete(dispatchId)
+    workers.delete(dispatchId)
+  }
+
+  /** Ends a `running` dispatch outside `report`; a dispatch that already settled is left alone (I8). */
+  const settleWithoutReport = async (dispatchId: string, state: 'failed' | 'unknown', reason: string, card: 'terminated' | 'unknown'): Promise<void> => {
+    const current = table.get(dispatchId)
+    if (current === undefined || current.state !== 'running') return
+    releaseWorker(dispatchId)
+    await flush(dispatchId).catch((error: unknown) => { log('dispatch.progressFlushFailed', { dispatchId, reason: String(error) }) })
+    const settled = await withStorageRetry(() => table.update(dispatchId, (record) => ({ ...record, state, settledAt: now(), reason })), retry)
+    await settleCard(settled, card)
+    log('dispatch.settled', { dispatchId, state, reason })
+  }
+
   const module: DispatchModule = {
     get: (dispatchId) => {
       const record = table.get(dispatchId)
@@ -114,21 +146,46 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       })
       await withStorageRetry(() => table.update(id, (current) => ({ ...current, progressPostId: String(postId) })), retry)
       log('dispatch.start', { dispatchId: id, botId, repo, branch })
-      if (deps.openWorker === undefined) {
-        await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason: 'no worker backend' })), retry)
+      // F3 / F4 shape: no worker may exist after a failed open, so the record and card fail first.
+      const failOpen = async (reason: string): Promise<void> => {
+        await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason })), retry)
         await settleCard(table.get(id) as DispatchRecord, 'failed')
+        log('dispatch.failed', { dispatchId: id, reason })
+      }
+      if (deps.openWorker === undefined) {
+        await failOpen('no worker backend')
         throw new BotRoomsError('BackendUnavailable', `agent kind '${bot.agent.kind}' cannot run workers`)
       }
-      const session = await deps.openWorker({ bot, cwd: prepared.path }, {
-        worktreePath: prepared.path, task: input.task,
-        sink: {
-          onStatus: () => undefined,
-          // Workers never ask a human in v1: a permission request fails closed.
-          onApproval: () => Promise.resolve('unavailable' as const),
-          onProgress: (step) => module.progress(id, step),
-        },
-      })
+      let session: WorkerSession
+      try {
+        session = await deps.openWorker({ bot, cwd: prepared.path }, {
+          worktreePath: prepared.path, task: input.task, dispatchId: id,
+          sink: {
+            // The run ended without a report: idle = the worker stopped, error = it crashed (F14).
+            onStatus: (state) => {
+              if (state.kind === 'open') return
+              const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
+              void settleWithoutReport(id, 'unknown', reason, 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
+            },
+            // Workers never ask a human in v1: a permission request fails closed.
+            onApproval: () => Promise.resolve('unavailable' as const),
+            onProgress: (step) => module.progress(id, step),
+          },
+        })
+      } catch (error) {
+        await failOpen(`worker open failed: ${error instanceof Error ? error.message : String(error)}`)
+        throw error
+      }
       workers.set(id, session)
+      // F12: the budget is ours, so the dispatch and its card settle even when the adapter only aborts its prompt.
+      const timer = setTimeout(() => {
+        void (async () => {
+          await settleWithoutReport(id, 'failed', `worker run exceeded ${String(workerRunMaxMs)} ms`, 'terminated')
+          await (workers.get(id) ?? session).cancel('timeout').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
+        })()
+      }, workerRunMaxMs)
+      timer.unref?.()
+      budgets.set(id, timer)
       return toDispatch(table.get(id) as DispatchRecord)
     },
 
@@ -142,8 +199,21 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         ...current, state, settledAt: now(), reason: workerDone.body || undefined,
       })), retry)
       await settleCard(record, validation.outcome === 'succeeded' ? 'done' : 'failed')
+      releaseWorker(dispatchId)
       log('dispatch.done', { dispatchId, state })
-      workers.delete(dispatchId)
+      if (record.itemId !== undefined && deps.noteItem !== undefined) {
+        try {
+          await deps.noteItem(record.itemId, {
+            kind: 'commented',
+            data: { note: `worker ${state}: ${workerDone.subject}`, dispatchId, outcome: state, subject: workerDone.subject, ...(workerDone.body === '' ? {} : { body: workerDone.body }) },
+            mail: true,
+          })
+        } catch (error) {
+          // The dispatch is settled (I8); the wake is the part that failed, so the human sees it in the room.
+          log('dispatch.itemNoteFailed', { dispatchId, itemId: record.itemId, reason: String(error) })
+          await deps.enqueueSystem(record.roomId, { type: 'system-post', roomId: record.roomId, text: `worker 已结束，但工单事件写入失败（${String(error)}）；请手动 @ 成员继续` })
+        }
+      }
     },
 
     async progress(dispatchId, step) {
@@ -175,9 +245,9 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     },
 
     async dispose() {
-      for (const [dispatchId, session] of workers) {
-        await session.cancel('plugin disposed').catch(() => undefined)
-        workers.delete(dispatchId)
+      for (const [dispatchId, session] of [...workers]) {
+        releaseWorker(dispatchId)
+        await session.cancel('plugin disposed').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
       }
       for (const [dispatchId, timer] of timers) {
         clearTimeout(timer)
