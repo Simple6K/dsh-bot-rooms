@@ -150,15 +150,19 @@ function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (b
  * selected room) > thinking (a reserved / delivered turn) > error > idle. Each selector returns a
  * boolean, so `useSyncExternalStore` reads a stable value.
  */
-function BotLight(props: { readonly botId: string; readonly turns: ReadonlyMap<string, { readonly botId: string; readonly state: string }> }): ReactNode {
+function BotLight(props: { readonly botId: string; readonly turns: ReadonlyMap<string, { readonly botId: string; readonly state: string; readonly updatedAt: number }> }): ReactNode {
   const botId = props.botId
   const waiting = useClientState((state) => [...state.posts.values()].some((posts) => posts.some((post) => post.author.kind === 'bot' && post.author.botId === botId && post.card !== undefined && ((post.card.type === 'approval' && post.card.state === 'pending') || (post.card.type === 'question' && post.card.state === 'open')))))
   const workerRunning = useClientState((state) => selectWorkerRunning(state, botId))
-  const states = [...props.turns.values()].filter((entry) => entry.botId === botId).map((entry) => entry.state)
+  const own = [...props.turns.values()].filter((entry) => entry.botId === botId)
+  // `error` is the bot's newest turn, not any earlier one: a bot that failed once and then
+  // answered is not in error (seen in acceptance: the light stayed red after a recovery). `since`
+  // cannot order them (every entry of a snapshot carries the same clock); `updatedAt` can.
+  const latest = own.reduce<typeof own[number] | undefined>((newest, entry) => newest === undefined || entry.updatedAt > newest.updatedAt ? entry : newest, undefined)
   const light = waiting ? 'waiting'
     : workerRunning ? 'workerRunning'
-      : states.some((state) => state === 'reserved' || state === 'delivered') ? 'thinking'
-        : states.some((state) => state === 'failed' || state === 'unknown') ? 'error' : 'idle'
+      : own.some((entry) => entry.state === 'reserved' || entry.state === 'delivered') ? 'thinking'
+        : latest !== undefined && (latest.state === 'failed' || latest.state === 'unknown') ? 'error' : 'idle'
   return <i className={`br-st br-st--${light}`} aria-label={light} data-bot-rooms-light={light} />
 }
 

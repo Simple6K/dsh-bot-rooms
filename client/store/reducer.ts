@@ -141,6 +141,7 @@ function applyChange(state: ClientState, event: Extract<SseEventDto, { type: 'ch
 
 function boardEntryOf(turn: TurnDto): TurnBoardEntryDto {
   return {
+    updatedAt: turn.updatedAt,
     operationId: turn.operationId,
     roomId: turn.roomId,
     botId: turn.botId,

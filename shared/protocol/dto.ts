@@ -155,6 +155,8 @@ export const TurnDtoSchema = z.object({
   createdAt: ms,
   updatedAt: ms,
   error: z.string().optional(),
+  /** The frozen catch-up this turn was given (prototype S-CATCHUP-01); absent when empty. */
+  catchUp: z.string().optional(),
 })
 export type TurnDto = z.infer<typeof TurnDtoSchema>
 
@@ -251,6 +253,10 @@ export const TurnBoardEntryDtoSchema = z.object({
   state: z.enum(TURN_STATES),
   postId: id.optional(),
   since: ms,
+  /** When the turn last changed; the bot light's 「error」 follows the bot's newest turn by this. */
+  updatedAt: ms,
+  /** Size of the turn's frozen catch-up; absent when empty. */
+  catchUpBytes: z.number().int().nonnegative().optional(),
 })
 export type TurnBoardEntryDto = z.infer<typeof TurnBoardEntryDtoSchema>
 

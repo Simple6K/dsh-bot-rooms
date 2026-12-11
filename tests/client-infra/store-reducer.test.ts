@@ -156,7 +156,7 @@ test('applyResource clears the dirty mark and merges posts by seq', () => {
   assert.equal(state.rooms[0]?.memberCount, 2, 'the summary follows the record')
   assert.equal(state.rooms[0]?.unread, 0)
   state = applyResource(state, { kind: 'turn', turn: { operationId: 'op9', roomId: 'r1', botId: 'b1', trigger: { kind: 'wake', roomId: 'r1', eventId: 'ev1' }, state: 'done', attempts: 0, contextVersion: 0, runningMs: 5, handoffEvaluated: true, handedTo: [], depth: 0, createdAt: 1, updatedAt: 50 } })
-  assert.deepEqual(state.turns.get('op9'), { operationId: 'op9', roomId: 'r1', botId: 'b1', state: 'done', since: 50 })
+  assert.deepEqual(state.turns.get('op9'), { operationId: 'op9', roomId: 'r1', botId: 'b1', state: 'done', since: 50, updatedAt: 50 })
   state = applyResource(state, { kind: 'item', item: { id: 'i3', roomId: 'r1', number: 3, ownerId: 'b1', ownerName: 'B1', title: 'T', description: null, doneMeans: null, status: 'planned', links: [], version: 0, lastEventId: '', events: [], createdAt: 1, updatedAt: 1 } })
   assert.deepEqual(state.items.get('r1')?.map((entry) => entry.id), ['i3'])
   assert.deepEqual([...state.dirty], [])

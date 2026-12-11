@@ -382,9 +382,10 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
 
     defineTool({
       name: TOOL_NAMES.dispatch,
-      description: 'Start a worker on your task in a new git worktree (a separate agent session). It reports progress on a card in the room and ends with worker_done. Up to 3 workers per bot, 8 in total. Link it to a work item with item_id.',
+      description: 'Start a worker on your task in a new git worktree (a separate agent session) whose working directory is that worktree. It reports progress on a card in the room and ends with worker_done. Up to 3 workers per bot, 8 in total. Link it to a work item with item_id.',
       parameters: {
-        task: req(str(`The complete task for the worker, ≤ ${String(TOOL_LIMITS.taskMax)} characters.`)),
+        // Without this the bot sends the worker to the repository's main checkout (seen in acceptance).
+        task: req(str(`The complete task for the worker, ≤ ${String(TOOL_LIMITS.taskMax)} characters. The worker already starts inside its own new worktree of the repository: write paths relative to that working directory, and never send it to the repository's main checkout.`)),
         repo: str('Repository path; must be one of your working directories. Omit it to use the room default.'),
         room_id: roomIdParam,
         item_id: str('A work item you own in that room; the worker is linked to it and blocks its closing while running.'),

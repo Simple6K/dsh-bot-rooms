@@ -4,6 +4,7 @@
  * here; `react.ts` binds it to `useSyncExternalStore`.
  */
 import { LIMITS } from '../../shared/protocol/limits.ts'
+import type { TurnDto } from '../../shared/protocol/dto.ts'
 import type { CommandDto, CommandResponse } from '../../shared/protocol/commands.ts'
 import { SseEventDtoSchema } from '../../shared/protocol/events.ts'
 import type { ResourceQuery } from '../../shared/protocol/routes.ts'
@@ -139,6 +140,12 @@ export class ClientStore {
   async readBotFiles(botId: string): Promise<{ readonly soul: string; readonly memory: string }> {
     const page = await this.transport.http.resource({ kind: 'bot', id: botId })
     return page.kind === 'bot' ? { soul: page.soul ?? '', memory: page.memory ?? '' } : { soul: '', memory: '' }
+  }
+
+  /** One turn with its frozen catch-up, for the 「补课」 chip under a bot reply (`/resource?kind=turn`). */
+  async readTurn(operationId: string): Promise<TurnDto | undefined> {
+    const page = await this.transport.http.resource({ kind: 'turn', id: operationId })
+    return page.kind === 'turn' ? page.turn : undefined
   }
 
   /** Posts one command with a fresh `commandId`; a failed command is not retried (F22). */

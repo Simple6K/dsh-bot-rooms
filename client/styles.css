@@ -205,3 +205,8 @@
 /* Backend binding of a bot (create form + editor): label, kind, then command / args for cli-acp. */
 .br-agent { display: flex; flex-direction: column; gap: 4px; }
 .br-agent textarea { resize: vertical; }
+.br-badge--catchup { cursor: pointer; color: var(--br-text3); }
+.br-badge--catchup:hover { color: var(--br-text); border-color: var(--br-line3); }
+.br-catchup { margin-top: 4px; }
+.br-catchup__text { margin: 6px 0 0; padding: 8px 10px; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--br-mono, ui-monospace, monospace); color: var(--br-text3); background: var(--br-layer1); border: 1px solid var(--br-line); border-radius: 6px; }
+

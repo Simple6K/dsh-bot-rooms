@@ -114,6 +114,9 @@ function Message(props: {
           {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
         </div>
         <div className="br-msg__text">{renderRich(post.text)}</div>
+        {post.turnOpId === undefined || bot === undefined ? null : (
+          <CatchUpChip operationId={post.turnOpId} botName={bot.name} store={props.store} t={t} />
+        )}
         {failedTurns.map((failedTurn) => (
           <button
             key={failedTurn.operationId}
@@ -125,6 +128,43 @@ function Message(props: {
         ))}
       </div>
     </li>
+  )
+}
+
+/**
+ * 「补课」 chip under a bot reply (prototype S-CATCHUP-01): the frozen room history the turn read,
+ * as quoted data. The size comes from the turn board; the text is read on first click.
+ */
+function CatchUpChip(props: {
+  readonly operationId: string
+  readonly botName: string
+  readonly store: ReturnType<typeof useClientStore>
+  readonly t: BotRoomsTranslate
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState<string | undefined>(undefined)
+  const bytes = useClientState((state) => state.turns.get(props.operationId)?.catchUpBytes)
+  const toggle = (): void => {
+    setOpen((was) => !was)
+    if (text === undefined) {
+      void props.store.readTurn(props.operationId)
+        .then((turn) => { setText(turn?.catchUp ?? '') })
+        .catch(() => { setText('') })
+    }
+  }
+  return (
+    <div className="br-catchup">
+      <button
+        type="button"
+        className="br-badge br-badge--catchup"
+        data-bot-rooms-catchup={props.operationId}
+        title={props.t('stream.catchUpNote', { name: props.botName })}
+        onClick={toggle}
+      >{props.t('stream.catchUp')}{bytes === undefined ? '' : ` · ${String(bytes)}`}</button>
+      {open ? (
+        <pre className="br-catchup__text">{text === undefined ? '…' : text === '' ? props.t('stream.catchUpNone') : text}</pre>
+      ) : null}
+    </div>
   )
 }
 

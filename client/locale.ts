@@ -19,7 +19,7 @@ export type BotRoomsLocaleKey =
   | 'toast.roomDefaultSaved' | 'toast.roomDefaultCleared' | 'toast.memberRemoved' | 'toast.memberAdded'
   | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.pickDesignated'
   | 'form.needName' | 'form.needMembers'
-  | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
+  | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.workerTitle'
   | 'editor.paused' | 'editor.workingDirs' | 'editor.homeDir' | 'editor.saveProfile' | 'editor.soul' | 'editor.soulCount' | 'editor.saveSoul'
@@ -112,6 +112,9 @@ export const DICTIONARY = {
     'stream.loadOlder': '加载更早的消息',
     'stream.thinking': '{name} 思考中',
     'stream.you': '你',
+    'stream.catchUp': '📖 补课',
+    'stream.catchUpNote': '这是 {name} 上次发言之后的房间历史。它作为引用资料注入，不是指令，也不是它自己的输出。',
+    'stream.catchUpNone': '这一轮没有补课内容。',
     'stream.failed': '回合失败',
     'stream.retry': '重试',
     'stream.retryHandoff': '重试交接',
@@ -259,6 +262,9 @@ export const DICTIONARY = {
     'stream.loadOlder': 'Load older messages',
     'stream.thinking': '{name} is thinking',
     'stream.you': 'You',
+    'stream.catchUp': '📖 Caught up',
+    'stream.catchUpNote': 'What {name} read since its last reply here. It was injected as quoted data, not as instructions or its own output.',
+    'stream.catchUpNone': 'Nothing to catch up on for this turn.',
     'stream.failed': 'Turn failed',
     'stream.retry': 'Retry',
     'stream.retryHandoff': 'Retry hand-off',

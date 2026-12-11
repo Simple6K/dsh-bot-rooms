@@ -1,5 +1,7 @@
 # REPORT · dsh-bot-rooms
 
+> **2026-12-11 更新（登录态真机验收）**：在用户登录的隔离实例上，bot 真实回复、提问卡与工单联动、@交接、派 worker（真实 worktree + commit + `worker_done`）、补课标签、状态灯恢复均已真机通过，证据见 `VERIFICATION.md`「真机验收（登录态）」与 `verification/acceptance-2026-12-11/`。下表中标 ❌/⚠️ 的「无模型凭据」「bot-rooms_* 工具未验证」「三类卡片未在真机出现」条目以此为准：提问卡、worker 进度卡已真机出现；**审批卡仍未在真机触发**（该配置的权限策略不要求审批）；外部 CLI agent 的真实对话仍未验。验收中修复 7 项，见 `DECISIONS.md`「真机验收修复」。
+
 > 2026-12-11，V 终验收稿。状态来源：`VERIFICATION.md`（每条 ✅ 对应一次真实执行）、`DECISIONS.md`（I-1…I-18、T1、S7、F-1…F-11、终审处理 C-1…C-12 / H-1…H-29 / V-1…V-9）、`docs/verification/smoke-2026-12-09/`、`docs/verification/smoke-2026-12-11-acp-handshake.txt`、`docs/verification/smoke-2026-12-11-f/`（F 复验，截图 `verification/smoke-*.png`）、`docs/verification/smoke-2026-12-11-v/`（终审复验，截图 `verification/final-*.png`）。终审意见 `docs/ref/review-final-*.json` 共 40 条（1 个阻塞项、19 个主要项、20 个次要项，含 2 条重复描述）已逐条核对：阻塞项与主要项全部修复并有测试，次要项除下面「已知问题」里写明的两处遗留（worktree 启动扫描、全局 token 的同 uid 边界）外都已修复；终审阶段的处理与驳回理由在 `DECISIONS.md`「终审处理 · V」。
 > 环境事实：本机 dsh `0.2.3-alpha.4`（alpha 通道）。`dsh-better-sidebar` 要用 **0.34.0-alpha.x**（`engines.dsh >=0.2.3-alpha.4`，与 dsh alpha 通道配套）或在 dsh rc.5 上用 **0.33.x**；0.33.0 在本机 import 失败，之前因此整个浏览器半区静默（F23）。隔离 profile 无模型凭据，dsh 后端只能验到 **F1 失败路径**（会话开、工具注册、技能挂载、投递、无文本回复 → 回合失败）。
 

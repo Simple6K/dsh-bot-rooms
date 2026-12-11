@@ -57,6 +57,7 @@ export function turnToDto(record: TurnRecord): TurnDto {
     handoffEvaluated: record.handoffEvaluated, handedTo: [...record.handedTo], depth: record.depth,
     createdAt: record.createdAt, updatedAt: record.updatedAt,
     ...(record.error === undefined ? {} : { error: record.error }),
+    ...(record.context ? { catchUp: record.context } : {}),
   }
 }
 
@@ -65,6 +66,8 @@ export function boardEntryOf(record: TurnRecord, since: number = record.updatedA
     operationId: record.operationId, roomId: record.roomId, botId: record.botId, state: record.state,
     ...(record.trigger.kind === 'post' ? { postId: record.trigger.postId } : {}),
     since,
+    updatedAt: record.updatedAt,
+    ...(record.context ? { catchUpBytes: record.context.length } : {}),
   }
 }
 

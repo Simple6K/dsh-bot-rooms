@@ -76,12 +76,14 @@ function roomSummaryDto(summary: {
   }
 }
 
-/** `since` is the wall clock when the board heard this state (the domain Turn carries no timestamps). */
-function turnBoardEntry(turn: Turn, state: TurnBoardEntryDto['state'], since: number): TurnBoardEntryDto {
+/** `since` is the wall clock when the board heard this state; `updatedAt` comes from the stored record. */
+function turnBoardEntry(turn: Turn, state: TurnBoardEntryDto['state'], since: number, updatedAt: number | undefined): TurnBoardEntryDto {
   return {
     operationId: turn.operationId, roomId: turn.roomId, botId: turn.botId, state,
     ...(turn.trigger.kind === 'post' ? { postId: turn.trigger.postId } : {}),
     since,
+    // The stored record's own clock; `since` is when this process heard the state.
+    updatedAt: updatedAt ?? since,
   }
 }
 
@@ -106,7 +108,7 @@ export function subscribeFacade(facade: Pick<Facade, 'rooms' | 'turns'>, bus: Ev
   const unsubscribeTurns = facade.turns.subscribe((turnOpId, state) => {
     const turn = facade.turns.get(turnOpId)
     // Without the record (already removed) the client refetches `kind=turn` and gets nothing; still a valid invalidation.
-    const entry = turn === undefined ? undefined : turnBoardEntry(turn, state, now())
+    const entry = turn === undefined ? undefined : turnBoardEntry(turn, state, now(), (facade.turns as unknown as { recordOf?(id: string): { readonly updatedAt: number } | undefined }).recordOf?.(turn.operationId)?.updatedAt)
     push({ type: 'change', kind: 'turn', id: turnOpId, ...(entry === undefined ? {} : { turn: entry }) }, `turn ${turnOpId}`)
   })
   return () => {

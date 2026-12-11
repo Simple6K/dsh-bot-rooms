@@ -48,6 +48,33 @@ export interface DshAgentBackendOptions {
   readonly skills?: SkillMount | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
   readonly workerRunMaxMs?: number | undefined
+  /**
+   * When the bot's default model route has no credential (the host is signed in but stores no API
+   * key), the turn is retried once on this signed-in route's first model. `false` disables it.
+   */
+  readonly accountFallback?: false | { readonly provider: string } | undefined
+  /** Model listing of a route; defaults to `ctx.get('llm')?.listModels(provider)`. */
+  readonly listModels?: ((provider: string) => Promise<readonly { readonly id: string }[]>) | undefined
+  /**
+   * Agent preset the bot's agents compose (the host's default when omitted), which is where the
+   * shell / file tools come from; `false` leaves the agent on this plugin's own tools only.
+   */
+  readonly preset?: false | { readonly id?: string } | undefined
+}
+
+/** `ctx.agentPresets` as a host chat session uses it (`packages/api/session-controller/src/agent.ts:264-274`). */
+interface PresetRegistryLike {
+  resolve(id?: string): Promise<{ readonly id: string }>
+  mount(agentCtx: unknown, id?: string): Promise<unknown>
+}
+
+/** The signed-in route `llm-deepseek-account` registers (`packages/llm/llm-deepseek-account/src/index.ts:18`). */
+export const DEFAULT_ACCOUNT_ROUTE = 'deepseek-account'
+
+/** One failed step or turn as `agent/error` reported it (`runtime-types.ts:430`). */
+interface AgentFailure {
+  readonly message: string
+  readonly code: string
 }
 
 interface Live {
@@ -57,6 +84,26 @@ interface Live {
   turnOpId: string
   output: string
   lastMemory: string
+  lastError?: AgentFailure | undefined
+}
+
+/**
+ * Whether a failure means "this route has no credential" (the API-key route's `MISSING_CREDENTIAL`,
+ * `packages/llm/llm-deepseek-api-key/src/index.ts:64-66`): retrying the same route cannot help, but
+ * the signed-in route may.
+ */
+export function isMissingCredential(failure: AgentFailure): boolean {
+  return failure.code === 'MISSING_CREDENTIAL' || /no API key for provider route/iu.test(failure.message)
+}
+
+/** The host recorded no default model, so the agent has none to run on (ADR-7: the bot presets none). */
+export function isNoModelSelection(failure: AgentFailure): boolean {
+  return /has no provider\/model|no model selection/iu.test(failure.message)
+}
+
+/** Failures a route pick can cure: no credential on the default route, or no selection at all. */
+export function needsRoutePick(failure: AgentFailure): boolean {
+  return isMissingCredential(failure) || isNoModelSelection(failure)
 }
 
 /** `ctx.agents` as used here (`packages/core/agent/src/index.ts:455,474`). */
@@ -136,7 +183,10 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
     const registry = agentRegistry()
     const soul = await options.readSoul(botId)
     const memory = await options.readMemory(botId)
-    const setup = (agentCtx: Context, agent: { readonly session: { readonly id: string } }): void => {
+    const setup = async (agentCtx: Context, agent: { readonly session: { readonly id: string } }): Promise<void> => {
+      // The composition a host chat session gets: the preset's plugin tree (shell, file, …) joins the
+      // agent scope first, so the bot works with the host's tools and not only `bot-rooms_*`.
+      await mountPreset(agentCtx)
       // ADR-7: persona is a prompt section (no model preset); memory only returns through the tool.
       agentCtx.systemPrompt.section({
         name: `bot-rooms:persona:${botId}`,
@@ -162,7 +212,17 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
       }
       // 3.5 skills row: the home `skills/` join this agent's layer; a missing skill service only logs.
       options.skills?.attach(agentCtx as unknown as object, botId)
+      // `agent/error`(error) is agent-scoped (`packages/core/agent-loop/src/agent.ts:267`): the loop's
+      // own failure, which a turn without a reply would otherwise hide behind a generic message.
+      ;(agentCtx as unknown as EventSource).on('agent/error', (payload: { error?: unknown } | undefined) => {
+        const state = live.get(botId)
+        if (state === undefined) return
+        const error = payload?.error
+        const code = typeof (error as { code?: unknown } | undefined)?.code === 'string' ? (error as { code: string }).code : ''
+        state.lastError = { message: error instanceof Error ? error.message : String(error ?? 'the agent reported an error'), code }
+      })
     }
+
     const meta = input.cwd === undefined ? {} : { cwd: input.cwd }
     const known = options.knownSession?.(botId)
     let handle: AgentHandle
@@ -182,6 +242,27 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
     return state
   }
 
+  const mountPreset = async (agentCtx: Context): Promise<string | undefined> => {
+    if (options.preset === false) return undefined
+    const presets = ctx.get('agentPresets') as PresetRegistryLike | undefined
+    if (presets === undefined) return undefined
+    const id = (await presets.resolve(options.preset?.id)).id
+    await presets.mount(agentCtx, id)
+    return id
+  }
+  const modelsOf = options.listModels ?? (async (provider: string) => {
+    const llm = ctx.get('llm') as { listModels(provider: string): Promise<{ readonly id: string }[]> } | undefined
+    return llm === undefined ? [] : await llm.listModels(provider)
+  })
+  /** The signed-in route's first model, or undefined when that route lists none. */
+  const accountModel = async (): Promise<{ readonly provider: string; readonly model: string } | undefined> => {
+    const route = options.accountFallback === undefined ? { provider: DEFAULT_ACCOUNT_ROUTE } : options.accountFallback
+    if (route === false) return undefined
+    const models = await modelsOf(route.provider).catch(() => [] as readonly { readonly id: string }[])
+    const first = models[0]
+    return first === undefined ? undefined : { provider: route.provider, model: first.id }
+  }
+
   return {
     async open(input, sink) {
       const state = await openSession(input.bot.id, input, sink)
@@ -195,13 +276,38 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
           state.sink = sink
           state.turnOpId = turn.operationId
           state.output = ''
+          state.lastError = undefined
           const cancel = (): void => { state.handle.agent.cancel({ kind: 'user' } as AgentCancelCause) }
           signal.addEventListener('abort', cancel, { once: true })
           try {
-            state.handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: turn.body }], source: { kind: 'user' } }))
+            const prompt = (): void => {
+              state.handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: turn.body }], source: { kind: 'user' } }))
+            }
+            prompt()
             await state.handle.agent.whenIdle()
             if (signal.aborted) throw new TurnCancelled(String(signal.reason))
-            if (state.output.length === 0) throw new BackendOpenError('protocol', false, 'the agent finished its turn without a text reply')
+            if (state.output.length === 0 && state.lastError !== undefined && needsRoutePick(state.lastError)) {
+              // The default route has no API key, or the host recorded no default: one retry on the
+              // signed-in route. The plugin never
+              // reads the credential; it only picks a route that lists models (`agent.model.select`,
+              // `runtime-types.ts:71`). A route with none leaves the failure as it is.
+              const picked = await accountModel()
+              if (picked !== undefined) {
+                state.lastError = undefined
+                state.handle.agent.model.select(picked)
+                log('backend.accountRouteFallback', { botId: input.bot.id, provider: picked.provider, model: picked.model })
+                prompt()
+                await state.handle.agent.whenIdle()
+                if (signal.aborted) throw new TurnCancelled(String(signal.reason))
+              }
+            }
+            if (state.output.length === 0) {
+              // Assigned from the agent scope's listener, which control flow cannot see.
+              const failure = state.lastError as AgentFailure | undefined
+              if (failure === undefined) throw new BackendOpenError('protocol', false, 'the agent finished its turn without a text reply')
+              if (needsRoutePick(failure)) throw new BackendOpenError('config', false, failure.message)
+              throw new TurnFailed(failure.message)
+            }
             return { text: state.output }
           } finally {
             signal.removeEventListener('abort', cancel)
@@ -218,7 +324,16 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
       if (dispatchId === undefined) throw new BackendOpenError('config', false, 'a dsh-agent worker needs its dispatch id')
       const registry = agentRegistry()
       const sessionId = brandString<SessionId>(`bot-rooms-worker-${dispatchId}-${randomUUID()}`)
-      const setup = (agentCtx: Context, agent: { readonly session: { readonly id: string } }): void => {
+      let lastError: AgentFailure | undefined
+      const setup = async (agentCtx: Context, agent: { readonly session: { readonly id: string } }): Promise<void> => {
+        // The composition a host chat session gets: the preset's plugin tree (shell, file, …) joins
+        // the agent scope first, so the worker has the host's shell and file tools.
+        await mountPreset(agentCtx)
+        agentCtx.on('agent/error', (payload: { error?: unknown } | undefined) => {
+          const error = payload?.error
+          const code = typeof (error as { code?: unknown } | undefined)?.code === 'string' ? (error as { code: string }).code : ''
+          lastError = { message: error instanceof Error ? error.message : String(error ?? 'the agent reported an error'), code }
+        })
         agentCtx.systemPrompt.section({
           name: `bot-rooms:worker:${String(dispatchId)}`,
           order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
@@ -263,8 +378,26 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
       log('worker.open', { botId: input.bot.id, dispatchId })
       void (async () => {
         try {
-          handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: worker.task }], source: { kind: 'user' } }))
+          const prompt = (): void => {
+            handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: worker.task }], source: { kind: 'user' } }))
+          }
+          prompt()
           await handle.agent.whenIdle()
+          if (!controller.signal.aborted && lastError !== undefined && needsRoutePick(lastError)) {
+            // Same route pick as a bot turn: a worker on a host without a default model gets the
+            // signed-in route's first model, once.
+            const picked = await accountModel()
+            if (picked !== undefined) {
+              lastError = undefined
+              handle.agent.model.select(picked)
+              log('backend.accountRouteFallback', { dispatchId, provider: picked.provider, model: picked.model })
+              prompt()
+              await handle.agent.whenIdle()
+            }
+          }
+          if (lastError !== undefined && !controller.signal.aborted) {
+            log('worker.agentError', { dispatchId, code: lastError.code, reason: lastError.message })
+          }
           await finish(controller.signal.aborted ? undefined : { kind: 'idle' })
         } catch (error) {
           await finish(controller.signal.aborted ? undefined : { kind: 'error', reason: error instanceof Error ? error.message : String(error) })

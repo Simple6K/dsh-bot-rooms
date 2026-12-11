@@ -33,5 +33,5 @@ test('schema accepts change, resync and ping; rejects unknown kinds', () => {
   assert.equal(SseEventDtoSchema.safeParse({ type: 'ping', epoch: 'e', seq: 1, at: 5 }).success, true)
   assert.equal(ResyncEventDtoSchema.safeParse({ type: 'resync', epoch: 'e', seq: -1 }).success, false)
   assert.equal(ChangeEventDtoSchema.safeParse({ type: 'change', epoch: 'e', seq: 1, kind: 'nope' }).success, false)
-  assert.equal(ChangeEventDtoSchema.safeParse({ type: 'change', epoch: 'e', seq: 1, kind: 'turn', turn: { operationId: 't', roomId: 'r', botId: 'b', state: 'delivered', since: 1 } }).success, true)
+  assert.equal(ChangeEventDtoSchema.safeParse({ type: 'change', epoch: 'e', seq: 1, kind: 'turn', turn: { operationId: 't', roomId: 'r', botId: 'b', state: 'delivered', since: 1, updatedAt: 1 } }).success, true)
 })

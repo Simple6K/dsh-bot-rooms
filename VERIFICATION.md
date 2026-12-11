@@ -196,3 +196,26 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 6 | SSE `resync` after the 1024 ring wraps | would need 1025 writes | script 1025 posts, keep one `/events` connection open, expect `event: resync` |
 | 7 | Desktop (Electron) profile | not attempted | `dsh-desktop` with the same bundle |
 | 8 | Real third-party ACP agent (Claude Code / Codex): three-turn conversation, permission request surfaced as a card and answered by a human, worker reporting `progress` / `worker-done` through the CLI | no ACP agent is installed on this machine; `dsh --profile acp` only proved the handshake and the error mapping (no model credentials) — 「终审复验」repeated that from inside the plugin (spawn with the per-process token path, delivery, `-32603` mapping, teardown on unload), still without a reply | install Claude Code with its ACP mode, create a cli-acp bot (`agent: { kind:'cli-acp', command, args }`), post three `@` turns, trigger a permission-asking command, dispatch one worker and watch `worker-done` |
+
+## 真机验收（登录态）· 2026-12-11
+
+环境：隔离 profile `bot-rooms`，dsh 0.2.3-alpha.4，dsh-better-sidebar 0.34.0-alpha.4；用户在该实例登录 DeepSeek 账号。由主控用 ego-browser 驱动，房间「验收」（成员 Alice、Bob，dsh-agent 后端）。证据：`verification/acceptance-2026-12-11/`。
+
+| # | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| A1 | bot 真实回复 | ✅ | `acc-11-reply.png`；日志 `backend.accountRouteFallback → deepseek-account/deepseek-flash` → `turn.done` |
+| A2 | 第二个 bot 回复、补课上下文被注入 | ✅ | `acc-12-bob.png`；日志 `turn.reserved … "bytes":794` |
+| A3 | bot 建工单 + 提问卡出现在消息流，右栏纯概览 | ✅ | `acc-13-ask.png`（「Bot 提问 · 今天（推荐）/ 明天 · 提交回答」；右栏「#1 整理验收清单 · 🙋 在消息流作答」） |
+| A4 | 回答提问 → 工单联动 → bot 被唤醒并继续 | ✅ | `acc-14-answered.png`；日志 `command.done item.answer → mail.sent → turn.delivered(wake) → item.status needs_you → turn.done` |
+| A5 | bot 有真实 shell（挂载宿主默认预设后） | ✅ | `acc-16-shell.png`（`pwd` 实际执行） |
+| A6 | @交接：A 回复里 @B → B 被唤醒并应答 | ✅ | `acc-19-handoff.png`；日志 `handoff.woken → handoff.accepted → handoff.reply` |
+| A7 | 派 worker：worktree → 干活 → `worker_done` → 回帖 | ✅ | `acc-21-worker2.png`；日志 `dispatch.start → worker.open → accountRouteFallback → worker.done(succeeded) → dispatch.done`；临时仓库内真实 commit `8b56c77` |
+| A8 | 补课标签 + 点开看引用历史 | ✅ | `acc-22-catchup.png`（「📖 补课 · 203」→ 弹层显示被引用的两行历史） |
+| A9 | 状态灯在失败后随成功恢复 | ✅ | `acc-31-final.png`（三个 bot 均 idle） |
+| A10 | 设房间默认路径 | ✅ | 「房间默认路径已保存」 |
+| A11 | 审批卡在真机触发 | ⚠️ 未触发 | 该 profile 的权限策略下写 `/tmp`、联网均无需审批（bot 自述「无需审批」）；审批链路仅有单测（`tests/cli-acp/approval-loop.test.ts` 等） |
+| A12 | 外部 CLI agent（Claude Code / Codex / `ws acp`）真实对话 | ❌ 未验 | 本机未装前两者；`ws acp` 未纳入测试（用户确认不需要） |
+
+本轮发现并修复（详见 DECISIONS.md「真机验收修复」）：A-1 默认模型路由缺凭据/缺默认选择 → 自动选登录路由；A-2 回合失败原因被笼统文案掩盖 → 透出 `agent/error` 原文；A-3 bot / worker 没有宿主工具（无 shell）→ 挂载默认 agent 预设；A-4 worker 路径同样的模型问题；A-5 派工文案把 worker 指向主检出；A-6 缺「补课」标签；A-7 状态灯失败后不复位。
+
+已知：`tests/app/final-review.test.ts` 的「F32 owner-left」用例在全量并发下偶发失败（单跑 3/3、全量 2/2 通过），时序敏感，未定位。

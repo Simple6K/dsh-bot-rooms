@@ -335,3 +335,16 @@ Paths: `dsh/…` = deepseek-harness root；`bsb34/…` = `dsh-better-sidebar@0.3
 - cli-acp 回合失败（agent 的 `-32603`）后子进程**不**退出，是设计如此：失败在模型侧，agent 本身健康，留给 30 min 空闲拆卸；卸载时确认被干净拆掉（V-7）。
 - 系统队列的等待列表有界之后，极端饱和（执行器被卡住且已有 16 条在等）时新来的 `turn-finished` 会以 `RoomQueueFull` 被拒；`deliver` 的 catch 把该回合结算为 `failed`（原因即该错误，可重试）并记 `console.error`，不吞错、不丢回合，回复正文丢失。这是把「无上限轮询等待」换成有界等待的代价，记录在此。
 - 为到达 dsh 会话页，点了侧栏「新建会话」，在隔离 profile 的工作区「反代」下留下两个空会话（测试数据）。
+
+
+## 真机验收修复（2026-12-11，登录态）
+
+| # | 问题 | 处理 | 依据 |
+|---|---|---|---|
+| A-1 | 宿主有登录但默认路由是 API-key 路由（或根本没有默认模型）时，bot 回合以「agent 没有文本回复」失败 | `backends/dsh-agent`：回合无输出且失败为 `MISSING_CREDENTIAL` / `has no provider/model` 时，选登录路由（`deepseek-account`）第一个模型并重投一次；选不到则抛带原文的 `config` 错误。不读凭据。可用 `accountFallback: false` 关闭 | `packages/llm/llm-deepseek-api-key/src/index.ts:64-66`；`packages/llm/llm-deepseek-account/src/index.ts:18`；`agent.model.select` `runtime-types.ts:71` |
+| A-2 | 失败原因被笼统文案掩盖 | agent 作用域内监听 `agent/error`，记录真实失败；无输出时按失败类型抛 `config` / `TurnFailed(原文)` | `packages/core/agent-loop/src/agent.ts:267`；`runtime-types.ts:430` |
+| A-3 | bot 只有 12 个 `bot-rooms_*` 工具，没有 shell / 文件工具 | 在 agent 的 `setup` 里先 `ctx.agentPresets.mount(agentCtx, 默认预设)`，再注册人设与工具；worker 会话同样处理。与宿主普通会话的组合同一路径 | `packages/api/session-controller/src/agent.ts:264-274` |
+| A-4 | worker 会话同样报 `has no provider/model` | worker 运行路径加同一条路由选择（一次） | 同 A-1 |
+| A-5 | 派工任务文本把 worker 指向仓库主检出（验收中真实发生：worker 改了主仓库而不是它的 worktree） | `bot-rooms_dispatch` 的描述与 `task` 参数说明改为「worker 已在自己的 worktree 内，用相对路径，不要去主检出」 | `host/tools/botTools.ts` |
+| A-6 | 原型 S-CATCHUP-01「📖 补课」标签未实现 | `TurnDto.catchUp`、`TurnBoardEntryDto.catchUpBytes`；消息流里 bot 回复下挂标签，点开经 `/resource?kind=turn` 读取并显示被引用的房间历史 | 设计 4.2；`host/api/dto.ts` |
+| A-7 | 状态灯「只要失败过就一直红」 | `TurnBoardEntryDto.updatedAt`（取自存储记录；`since` 是进程听到状态的时刻，不能用来排序）；灯按该 bot **最新**回合判断 | `client/shell/Shell.tsx` |

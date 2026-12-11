@@ -82,7 +82,7 @@ test('subscribeFacade pushes room summaries and turn board entries as kind=room 
   assert.equal(events[0]?.kind, 'room')
   assert.deepEqual(events[0]?.summary, { id: 'r1', name: 'Room', memberCount: 2, replyMode: 'all', defaultWorkingDir: '/tmp', unread: 1, postCount: 5, lastSeq: 5 })
   assert.equal(events[1]?.kind, 'turn')
-  assert.deepEqual(events[1]?.turn, { operationId: 'turn:p1:b1', roomId: 'r1', botId: 'b1', state: 'delivered', postId: 'p1', since: 7 })
+  assert.deepEqual(events[1]?.turn, { operationId: 'turn:p1:b1', roomId: 'r1', botId: 'b1', state: 'delivered', postId: 'p1', since: 7, updatedAt: 7 })
   assert.equal(events[2]?.turn, undefined, 'a removed turn still invalidates; the client refetches and finds nothing')
   assert.equal(events[2]?.id, 'turn:gone')
 })
