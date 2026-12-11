@@ -17,3 +17,21 @@
 | 2026-12-09 | client/store (A3) | `shared/protocol/commands.ts` | Make `envelope()` generic on the literal: `const envelope = <const T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.object({ commandId, type: z.literal(type), …shape })` so `CommandDto` is a real discriminated union on `type` | Today every member has `type: string`, so `Extract<CommandDto, {type:'room.markRead'}>` is `never` and `ClientStore.send` cannot type the payload per command (it takes the distributive `Omit<CommandDto,'commandId'>`). Runtime unaffected (zod still validates the literal) | No |
 | 2026-12-09 | client/store (A3) | `host/api` `/state` (design 4.2, route frozen in `shared/protocol/routes.ts`) | Optional: allow `GET /state` **without** `roomId` → `{epoch, atSeq, bots, rooms, posts: [], items: [], turns: []}` (`room` undefined) | Before the first room is selected the left rail has no way to learn `bots` / `rooms` except picking a room; today the store adopts the resync seq as watermark without a snapshot in that case. Not blocking: the UI asks the user to pick a room | No |
 | 2026-12-09 | host/api (A3) | `host/index.ts` wiring (integration agent) | Register `registerApiRoutes(ctx.webServer, { bus })`, `subscribeDomain(ctx, bus)`, `subscribeFacade(facade, bus)` inside `ctx.effect`; create one `EventBus` per plugin instance; add `@deepseek-ai/dsh-host-webserver` to `inject` | These are the three exports of `host/api` the S0 slice delivers; nothing in `host/index.ts` calls them yet | Yes (for the S0 real-machine check) |
+
+## Applied by the integration / F pass (2026-12-11)
+
+The integration agent never ran (rate limit); the F pass applied the following contract changes itself and recorded each in `DECISIONS.md` (I-4, I-8, I-9, I-10, I-14, I-17).
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `shared/protocol/commands.ts` | `envelope()` made `<const T extends string, S …>` so `CommandDto` is a real discriminated union (request #6 above) | The dispatcher's `switch (command.type)` needs per-member payload types | — |
+| `shared/protocol/commands.ts` | `RoomCommand` += `system-post`, `item-ask`, `item-answer`, `worker-card`; `turn-finished` += `state?` | Only the executor writes posts (I14); the ask / answer / worker-card / notice paths had no command | I-4 |
+| `shared/protocol/commands.ts` | `CommandDto` += `item.create` (`roomId`, `ownerBotId`, `title`, `doneMeans?`); `CommandResult` += `{type:'item', id}` | A human creates work items from the 「Bot 工单」tab (S5) | — |
+| `shared/protocol/dto.ts` | `ApprovalCardDto.callId?`; bot resource page += `soul?`, `memory?` | `approval.decide` needs the pending approval's id from the card; the editor reads SOUL/MEMORY | I-9, I-16 |
+| `shared/domain/types.ts` | `Card.approval.callId?` | mirrors the DTO / record field | I-9 |
+| `host/storage/records.ts` | `CardRecord.approval.callId?`, `ItemRecord.ask.questions?`, `ItemRecord.closedBy?` (all optional, ADR-3) | same as above + I-10 | I-9, I-10 |
+| `client/transport/http.ts` / `client/store/controller.ts` / `reducer.ts` | `/state` without `roomId` (request #7 above) applied; `loadOlder(roomId, beforeSeq)`, `readBotFiles(botId)` added to the store | Left rail before room selection; older pages; editor files | I-8 |
+| `package.json` | devDependencies += `link:` `@deepseek-ai/dsh-agent`, `dsh-llm`, `dsh-session`, `dsh-system-prompt`, `dsh-user-approval` | Types + `createUserMessage` / `brandString` for the dsh-agent adapter | I-14 |
+| `host/index.ts`, `host/facade.ts` (unchanged), `host/ports.ts` (unchanged) | `host/index.ts` wired (`inject = ['storageDomain','webServer']`) | the integration step's own task | I-15 |
+
+Not applied: request #4 (`mutateCard(roomId, postId, patch)`) — bridged inside `host/posts` (I-3). Requests #1–#3 (real storage-domain package imports) stay as they were: the structural mirror is what ran on the real dsh in the smoke test (`docs/verification/smoke-2026-12-09/`).
