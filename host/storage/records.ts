@@ -71,10 +71,20 @@ const StepRecordSchema = z.object({
   state: z.enum(['running', 'done', 'failed']).optional(),
 })
 
+export const QuestionRecordSchema = z.object({
+  prompt: z.string(),
+  options: z.array(z.string()),
+  multi: z.boolean().optional(),
+  recommended: z.number().int().nonnegative().optional(),
+})
+export type QuestionRecord = z.infer<typeof QuestionRecordSchema>
+
 export const CardRecordSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('approval'),
     state: z.enum(APPROVAL_CARD_STATES),
+    /** The pending approval's id (`approval.decide` names it). */
+    callId: id.optional(),
     toolName: z.string(),
     reason: z.string().optional(),
     decision: z.enum(APPROVAL_DECISIONS).optional(),
@@ -83,12 +93,7 @@ export const CardRecordSchema = z.discriminatedUnion('type', [
     type: z.literal('question'),
     state: z.enum(QUESTION_CARD_STATES),
     title: z.string(),
-    questions: z.array(z.object({
-      prompt: z.string(),
-      options: z.array(z.string()),
-      multi: z.boolean().optional(),
-      recommended: z.number().int().nonnegative().optional(),
-    })),
+    questions: z.array(QuestionRecordSchema),
     answer: z.array(z.string()).optional(),
   }),
   z.object({
@@ -245,7 +250,12 @@ export const ItemRecordSchema = z.object({
   doneMeans: z.string().nullable(),
   status: z.enum(ITEM_STATUSES),
   links: z.array(ItemLinkRecordSchema),
-  ask: z.object({ state: z.enum(ASK_STATES), questionPostId: id.optional() }).optional(),
+  /** `questions` is kept so a card write that was interrupted (`opening`) can be re-run at startup. */
+  ask: z.object({
+    state: z.enum(ASK_STATES),
+    questionPostId: id.optional(),
+    questions: z.array(QuestionRecordSchema).optional(),
+  }).optional(),
   questionPostId: id.optional(),
   version: z.number().int().nonnegative(),
   lastEventId: id,
@@ -253,6 +263,8 @@ export const ItemRecordSchema = z.object({
   createdAt: ms,
   updatedAt: ms,
   closedAt: ms.optional(),
+  /** Who closed it; a bot may not reopen what its human canceled (domain itemTransition). */
+  closedBy: ItemActorRecordSchema.optional(),
 })
 export type ItemRecord = z.infer<typeof ItemRecordSchema>
 

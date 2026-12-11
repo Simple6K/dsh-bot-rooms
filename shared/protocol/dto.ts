@@ -67,6 +67,8 @@ export type RoomSummaryDto = z.infer<typeof RoomSummaryDtoSchema>
 export const ApprovalCardDtoSchema = z.object({
   type: z.literal('approval'),
   state: z.enum(APPROVAL_CARD_STATES),
+  /** The pending approval's id (`approval.decide` names it); absent on cards written before it existed. */
+  callId: id.optional(),
   toolName: z.string(),
   reason: z.string().optional(),
   decision: z.enum(APPROVAL_DECISIONS).optional(),
@@ -269,7 +271,8 @@ export const ResourcePageSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('post'), roomId: id, posts: z.array(PostDtoSchema), nextBeforeSeq: z.number().int().positive().optional() }),
   z.object({ kind: z.literal('item'), item: ItemDtoSchema }),
   z.object({ kind: z.literal('turn'), turn: TurnDtoSchema }),
-  z.object({ kind: z.literal('bot'), bot: BotDtoSchema }),
+  /** The editor page reads SOUL.md / MEMORY.md with the bot (design 2.2 host/bots read side). */
+  z.object({ kind: z.literal('bot'), bot: BotDtoSchema, soul: z.string().optional(), memory: z.string().optional() }),
   z.object({ kind: z.literal('room'), room: RoomDtoSchema }),
   z.object({ kind: z.literal('dispatch'), dispatch: DispatchDtoSchema }),
 ])

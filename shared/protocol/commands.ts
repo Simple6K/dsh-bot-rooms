@@ -15,7 +15,7 @@ import { AgentRefDtoSchema, CardDtoSchema, ItemActorDtoSchema, ItemLinkDtoSchema
 const id = z.string().min(1)
 const commandId = z.string().min(8).max(128)
 
-const envelope = <T extends z.ZodRawShape>(type: string, shape: T) =>
+const envelope = <const T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   z.object({ commandId, type: z.literal(type), ...shape })
 
 export const CreateBotCommandSchema = envelope('bot.create', {
@@ -68,6 +68,13 @@ export const SetDefaultWorkingDirCommandSchema = envelope('room.setDefaultWorkin
 export const RetryTurnCommandSchema = envelope('turn.retry', { operationId: id })
 export const RetryHandoffCommandSchema = envelope('handoff.retry', { turnOpId: id })
 
+/** A human creates a work item for a bot owner; the bot-side `bot-rooms_item_*` tools are the L4 mirror. */
+export const CreateItemCommandSchema = envelope('item.create', {
+  roomId: id,
+  ownerBotId: id,
+  title: z.string().trim().min(1).max(LIMITS.itemTitleMax),
+  doneMeans: z.string().max(LIMITS.itemTextMax).optional(),
+})
 export const AnswerQuestionCommandSchema = envelope('item.answer', {
   itemId: id,
   answers: z.array(z.string()).min(1).max(LIMITS.askQuestionsMax),
@@ -89,7 +96,7 @@ export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
   RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema,
   RetryTurnCommandSchema, RetryHandoffCommandSchema,
-  AnswerQuestionCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
+  CreateItemCommandSchema, AnswerQuestionCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
 ])
 export type CommandDto = z.infer<typeof CommandDtoSchema>
 export type CommandType = CommandDto['type']
@@ -99,6 +106,7 @@ export const CommandResultSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('void') }),
   z.object({ type: z.literal('bot'), id }),
   z.object({ type: z.literal('room'), id, degraded: z.boolean().optional() }),
+  z.object({ type: z.literal('item'), id }),
   z.object({ type: z.literal('post'), postId: id, audience: z.array(id), paused: z.array(id), turns: z.array(z.object({ operationId: id, botId: id })) }),
 ])
 export type CommandResult = z.infer<typeof CommandResultSchema>
@@ -122,7 +130,7 @@ export interface ApprovalRequestInfo {
 export type RoomCommand =
   | { readonly type: 'post'; readonly commandId: string; readonly roomId: string; readonly authorId: string; readonly text: string }
   /** Scheduler side: a delivered turn reached a terminal state. `output` is set only on success. */
-  | { readonly type: 'turn-finished'; readonly roomId: string; readonly turnOpId: string; readonly output?: string | undefined; readonly error?: string | undefined }
+  | { readonly type: 'turn-finished'; readonly roomId: string; readonly turnOpId: string; readonly output?: string | undefined; readonly error?: string | undefined; readonly state?: 'failed' | 'cancelled' | undefined }
   /** Inline continuation, startup scan (system) or browser retry (user) — one handler (I5, F34). */
   | { readonly type: 'handoff-eval'; readonly roomId: string; readonly turnOpId: string }
   | { readonly type: 'handoff-result'; readonly roomId: string; readonly mailId: string }
@@ -132,10 +140,26 @@ export type RoomCommand =
   | { readonly type: 'card-patch'; readonly roomId: string; readonly postId: string; readonly patch: CardPatchInfo }
   | { readonly type: 'approval-requested'; readonly roomId: string; readonly callId: string; readonly turnOpId: string; readonly botId: string; readonly request: ApprovalRequestInfo }
   | { readonly type: 'approval-resolved'; readonly roomId: string; readonly callId: string; readonly outcome: ApprovalOutcomeInfo }
+  /** A host-authored notice (step-3 failure, degraded reply mode, unreadable reply after a restart). Resolves to the post id. */
+  | { readonly type: 'system-post'; readonly roomId: string; readonly text: string }
+  /** Items pump: append the question card of `items.ask` (design 1.5 ask row). Resolves to the post id. */
+  | { readonly type: 'item-ask'; readonly roomId: string; readonly itemId: string; readonly questions: readonly QuestionInfo[] }
+  /** Dispatch: append the worker progress card of a new dispatch (design 4.3 "worker 进度"). Resolves to the post id. */
+  | { readonly type: 'worker-card'; readonly roomId: string; readonly dispatchId: string; readonly task: string; readonly branch: string; readonly botId: string }
+  /** Browser answer: `items.answer` → patch the card → append a mailed event so the pump wakes the owner. */
+  | { readonly type: 'item-answer'; readonly roomId: string; readonly itemId: string; readonly answers: readonly string[] }
 
 export type RoomCommandType = RoomCommand['type']
 
 export type ApprovalOutcomeInfo = (typeof APPROVAL_OUTCOMES)[number]
+
+/** One question of a question card (design 2.4 `Card.questions`). */
+export interface QuestionInfo {
+  readonly prompt: string
+  readonly options: readonly string[]
+  readonly multi?: boolean | undefined
+  readonly recommended?: number | undefined
+}
 
 /** Mutable card fields per design 2.4 / 4.5; validated by `domain.cardTransition`. */
 export type CardPatchInfo = Partial<z.infer<typeof CardDtoSchema>>

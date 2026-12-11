@@ -31,15 +31,21 @@ export function beginSnapshot(state: ClientState): ClientState {
   return { ...state, snapshotInFlight: true, pending: [] }
 }
 
-/** Applies `/state`: replaces the trees, then replays buffered events newer than `atSeq`. */
-export function applySnapshot(state: ClientState, snapshot: StateDto, roomId: string): ClientState {
+/**
+ * Applies `/state`: replaces the trees, then replays buffered events newer than `atSeq`. Without a
+ * `roomId` (nothing selected yet) only the global part lands: bots, room summaries, watermarks.
+ */
+export function applySnapshot(state: ClientState, snapshot: StateDto, roomId?: string): ClientState {
   const sameEpoch = state.epoch === undefined || state.epoch === snapshot.epoch
   const pending = sameEpoch ? state.pending : []
   const posts = new Map(state.posts)
-  posts.set(roomId, snapshot.posts)
   const items = new Map(state.items)
-  items.set(roomId, snapshot.items)
-  const turns = new Map<string, TurnBoardEntryDto>([...state.turns].filter(([, entry]) => entry.roomId !== roomId))
+  const turns = new Map<string, TurnBoardEntryDto>(state.turns)
+  if (roomId !== undefined) {
+    posts.set(roomId, snapshot.posts)
+    items.set(roomId, snapshot.items)
+    for (const [key, entry] of turns) if (entry.roomId === roomId) turns.delete(key)
+  }
   for (const entry of snapshot.turns) turns.set(entry.operationId, entry)
   let next: ClientState = {
     ...state,
@@ -51,8 +57,7 @@ export function applySnapshot(state: ClientState, snapshot: StateDto, roomId: st
     resyncSeq: sameEpoch ? state.resyncSeq : undefined,
     rooms: snapshot.rooms,
     bots: snapshot.bots,
-    currentRoomId: state.currentRoomId ?? roomId,
-    room: snapshot.room,
+    ...(roomId === undefined ? {} : { currentRoomId: state.currentRoomId ?? roomId, room: snapshot.room }),
     posts,
     items,
     turns,

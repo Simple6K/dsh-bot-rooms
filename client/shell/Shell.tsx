@@ -1,45 +1,64 @@
 /**
  * Main panel: the prototype's three columns (dsh-bots-prototype.html L285-L320) over the client
- * store — left rail (rooms + bots), centre (room header, stream, composer), right column (the two
- * tab bodies, ADR-2). Message rendering, composer logic and cards arrive with client/stream,
- * client/panel and client/cards; this skeleton only wires the containers and the store-driven lists.
+ * store — left rail (rooms + bots, creation forms), centre (room header, stream, composer), right
+ * column (the two tab bodies, ADR-2, plus the bot editor). Toasts and the connection banner sit on top.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { useState, type ReactNode } from 'react'
-import type { BotRoomsTranslate } from '../locale.ts'
-import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
+import { useEffect, useState, type ReactNode } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
+import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
+import { BotEditor } from '../editor/BotEditor.tsx'
+import { Composer } from '../panel/Composer.tsx'
+import { NewBotForm, NewRoomForm } from '../panel/CreateForms.tsx'
+import { RoomHeader } from '../panel/RoomHeader.tsx'
+import { ToastProvider, useToast } from '../panel/toast.tsx'
+import { Stream } from '../stream/Stream.tsx'
 import { ItemsTab } from '../tabs/ItemsTab.tsx'
 import { MembersTab } from '../tabs/MembersTab.tsx'
 
-export type RightTab = 'items' | 'members'
+export type RightTab = 'items' | 'members' | 'bot'
 
-const REPLY_MODE_LABEL: Record<RoomSummaryDto['replyMode'], 'shell.mode.mentions' | 'shell.mode.bot' | 'shell.mode.all'> = {
-  mentions: 'shell.mode.mentions',
-  bot: 'shell.mode.bot',
-  all: 'shell.mode.all',
-}
+const TAB_LABEL: Record<RightTab, 'tab.items' | 'tab.members' | 'tab.bot'> = { items: 'tab.items', members: 'tab.members', bot: 'tab.bot' }
 
 export function BotRoomsShell(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
+  return (
+    <ToastProvider>
+      <ShellBody ctx={props.ctx} t={props.t} />
+    </ToastProvider>
+  )
+}
+
+function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
   const [rightTab, setRightTab] = useState<RightTab>('items')
+  const [editorBotId, setEditorBotId] = useState<string | undefined>(undefined)
   const connection = useClientState((state) => state.connection)
   const attempt = useClientState((state) => state.reconnectAttempt)
   const error = useClientState((state) => state.error)
+  const roomId = useClientState((state) => state.currentRoomId)
   const store = useClientStore()
+  const { notify } = useToast()
+  useEffect(() => {
+    // A storage outage on the host reaches the browser as failing reads; say so once (F16).
+    if (error !== undefined && error.includes('storageUnavailable')) notify(props.t('shell.storageUnavailable'), 'error')
+  }, [error, notify, props.t])
+  const pickTab = (tab: RightTab): void => { setRightTab(tab) }
   return (
     <div className="br-root" data-bot-rooms-shell="">
       <ConnectionBanner connection={connection} attempt={attempt} error={error} t={props.t} onRetry={() => store.retryConnection()} />
       <div className="br-main">
-        <LeftRail t={props.t} />
-        <CenterColumn t={props.t} />
+        <LeftRail t={props.t} onEditBot={(botId) => { setEditorBotId(botId); pickTab('bot') }} />
+        <CenterColumn t={props.t} roomId={roomId} />
         <aside className="br-right">
           <div className="br-tabs" role="tablist">
-            <TabButton on={rightTab === 'items'} onClick={() => setRightTab('items')} label={props.t('tab.items')} />
-            <TabButton on={rightTab === 'members'} onClick={() => setRightTab('members')} label={props.t('tab.members')} />
+            <TabButton on={rightTab === 'items'} onClick={() => pickTab('items')} label={props.t(TAB_LABEL.items)} />
+            <TabButton on={rightTab === 'members'} onClick={() => pickTab('members')} label={props.t(TAB_LABEL.members)} />
+            {editorBotId !== undefined ? <TabButton on={rightTab === 'bot'} onClick={() => pickTab('bot')} label={props.t(TAB_LABEL.bot)} /> : null}
           </div>
           <div className="br-pane">
-            {rightTab === 'items' ? <ItemsTab ctx={props.ctx} t={props.t} /> : <MembersTab ctx={props.ctx} t={props.t} />}
+            {rightTab === 'items' ? <ItemsTab ctx={props.ctx} t={props.t} /> : null}
+            {rightTab === 'members' ? <MembersTab ctx={props.ctx} t={props.t} /> : null}
+            {rightTab === 'bot' && editorBotId !== undefined ? <BotEditor botId={editorBotId} t={props.t} /> : null}
           </div>
         </aside>
       </div>
@@ -79,16 +98,17 @@ function TabButton(props: { readonly on: boolean; readonly onClick: () => void; 
   )
 }
 
-function LeftRail(props: { readonly t: BotRoomsTranslate }): ReactNode {
+function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (botId: string) => void }): ReactNode {
   const rooms = useClientState((state) => state.rooms)
   const bots = useClientState((state) => state.bots)
   const currentRoomId = useClientState((state) => state.currentRoomId)
+  const turns = useClientState((state) => state.turns)
   const store = useClientStore()
   return (
     <aside className="br-rail">
       <div className="br-railhead">
         <h1 className="br-h1">{props.t('panel')}</h1>
-        <button type="button" className="br-btn br-btn--sm" disabled title={props.t('shell.todo')}>{props.t('shell.newRoom')}</button>
+        <NewRoomForm t={props.t} />
       </div>
       <div className="br-roomlist">
         {rooms.length === 0 ? <p className="br-empty">{props.t('shell.noRooms')}</p> : rooms.map((room) => (
@@ -96,7 +116,7 @@ function LeftRail(props: { readonly t: BotRoomsTranslate }): ReactNode {
             key={room.id}
             type="button"
             className={room.id === currentRoomId ? 'br-room br-room--on' : 'br-room'}
-            onClick={() => { void store.selectRoom(room.id) }}
+            onClick={() => { void store.selectRoom(room.id).then(() => { void store.send({ type: 'room.markRead', roomId: room.id }).catch(() => undefined) }) }}
           >
             <b>{room.name}</b>
             <small>{props.t('shell.memberCount', { count: String(room.memberCount) })}</small>
@@ -107,15 +127,15 @@ function LeftRail(props: { readonly t: BotRoomsTranslate }): ReactNode {
       <div className="br-sec">
         <h4>
           <span>{props.t('shell.bots')}</span>
-          <button type="button" className="br-btn br-btn--ghost br-btn--sm" disabled title={props.t('shell.todo')}>{props.t('shell.newBot')}</button>
+          <NewBotForm t={props.t} />
         </h4>
       </div>
       <div className="br-botlist">
         {bots.length === 0 ? <p className="br-empty">{props.t('shell.noBots')}</p> : bots.map((bot) => (
-          <button key={bot.id} type="button" className="br-bot" disabled title={props.t('shell.todo')}>
+          <button key={bot.id} type="button" className="br-bot" onClick={() => { props.onEditBot(bot.id) }} title={props.t('editor.openHint')}>
             <span className="br-ava" style={{ background: bot.avatarColor }}>{bot.name.slice(0, 1)}</span>
             <span>{bot.name}</span>
-            <BotLight botId={bot.id} />
+            <BotLight botId={bot.id} turns={turns} />
           </button>
         ))}
       </div>
@@ -123,50 +143,31 @@ function LeftRail(props: { readonly t: BotRoomsTranslate }): ReactNode {
   )
 }
 
-/** BotLight (design 4.3), derived here from the turn board alone; the full mapping lands with the panel slice. */
-function BotLight(props: { readonly botId: string }): ReactNode {
-  const turns = useClientState((state) => state.turns)
-  const state = [...turns.values()].some((entry) => entry.botId === props.botId && (entry.state === 'reserved' || entry.state === 'delivered'))
-    ? 'busy'
-    : 'idle'
-  return <i className={state === 'busy' ? 'br-st br-st--busy' : 'br-st'} aria-label={state} />
+/** BotLight (design 4.3, priority left to right): waiting (pending approval) > thinking > error > idle. */
+function BotLight(props: { readonly botId: string; readonly turns: ReadonlyMap<string, { readonly botId: string; readonly state: string }> }): ReactNode {
+  const pendingApproval = useClientState((state) => [...state.posts.values()].some((posts) => posts.some((post) => post.card?.type === 'approval' && post.card.state === 'pending' && post.author.kind === 'bot' && post.author.botId === props.botId)))
+  const states = [...props.turns.values()].filter((entry) => entry.botId === props.botId).map((entry) => entry.state)
+  const light = pendingApproval ? 'waiting'
+    : states.some((state) => state === 'reserved' || state === 'delivered') ? 'thinking'
+      : states.some((state) => state === 'failed' || state === 'unknown') ? 'error' : 'idle'
+  return <i className={`br-st br-st--${light}`} aria-label={light} data-bot-rooms-light={light} />
 }
 
-function CenterColumn(props: { readonly t: BotRoomsTranslate }): ReactNode {
-  const roomId = useClientState((state) => state.currentRoomId)
+function CenterColumn(props: { readonly t: BotRoomsTranslate; readonly roomId: string | undefined }): ReactNode {
+  const roomId = props.roomId
   const rooms = useClientState((state) => state.rooms)
-  const posts = useClientState((state) => state.posts)
   const room = rooms.find((entry) => entry.id === roomId)
-  const roomPosts = roomId === undefined ? [] : posts.get(roomId) ?? []
   return (
     <section className="br-center">
       {room === undefined || roomId === undefined ? (
         <div className="br-placeholder">{props.t('shell.pickRoom')}</div>
       ) : (
-          <>
-            <header className="br-roomhd">
-              <span className="br-h1">{room.name}</span>
-              <span className="br-meta">{props.t('shell.memberCount', { count: String(room.memberCount) })} · {room.postCount}</span>
-              <div className="br-seg" title={props.t('shell.replyModeHint')}>
-                {(['mentions', 'bot', 'all'] as const).map((mode) => (
-                  <span key={mode} className={room.replyMode === mode ? 'br-seg__opt br-seg__opt--on' : 'br-seg__opt'}>{props.t(REPLY_MODE_LABEL[mode])}</span>
-                ))}
-              </div>
-            </header>
-            <div className="br-stream" data-bot-rooms-stream="">
-              {roomPosts.length === 0 ? <p className="br-empty">{props.t('shell.noMessages')}</p> : (
-                <p className="br-empty">{props.t('shell.streamTodo', { count: String(roomPosts.length) })}</p>
-              )}
-            </div>
-            <form className="br-composer" onSubmit={(event) => event.preventDefault()}>
-              <div className="br-box">
-                <textarea rows={1} disabled placeholder={props.t('shell.composerPlaceholder')} />
-                <button type="submit" className="br-btn br-btn--primary" disabled>{props.t('shell.send')}</button>
-              </div>
-              <div className="br-hint"><span>{props.t('shell.composerHint')}</span></div>
-            </form>
-          </>
-        )}
+        <>
+          <RoomHeader roomId={roomId} t={props.t} />
+          <Stream roomId={roomId} t={props.t} />
+          <Composer roomId={roomId} t={props.t} />
+        </>
+      )}
     </section>
   )
 }

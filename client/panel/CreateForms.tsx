@@ -1,0 +1,135 @@
+/**
+ * Left-rail creation forms: a bot (name only — no model, no template, decisions 4 / 5) and a room
+ * (name, member check boxes, reply mode; 「指定成员」 is chosen by hand, decision 7). Both post one
+ * command through the store and surface refusals as toasts.
+ */
+import { useState, type FormEvent, type ReactNode } from 'react'
+import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
+import { LIMITS } from '../../shared/protocol/limits.ts'
+import type { BotRoomsTranslate } from '../locale.ts'
+import { useClientState, useClientStore } from '../store/react.tsx'
+import { useToast } from './toast.tsx'
+
+export async function runCommand(store: ReturnType<typeof useClientStore>, notify: ReturnType<typeof useToast>['notify'], command: Parameters<typeof store.send>[0], done?: string): Promise<void> {
+  try {
+    await store.send(command)
+    if (done !== undefined) notify(done, 'success')
+  } catch (error) {
+    // F22: a failed command is dropped; the toast names the host's reason.
+    const text = error instanceof Error ? error.message : String(error)
+    notify(text, 'error')
+    console.warn(`bot-rooms.ui.reject: ${text}`)
+  }
+}
+
+export function NewBotForm(props: { readonly t: BotRoomsTranslate; readonly onDone?: () => void }): ReactNode {
+  const [name, setName] = useState('')
+  const [open, setOpen] = useState(false)
+  const store = useClientStore()
+  const { notify } = useToast()
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (name.trim() === '') return
+    await runCommand(store, notify, { type: 'bot.create', name: name.trim(), workingDirs: [], agent: { kind: 'dsh-agent' } }, props.t('toast.botCreated', { name: name.trim() }))
+    setName('')
+    setOpen(false)
+    props.onDone?.()
+  }
+  if (!open) {
+    return <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { setOpen(true) }}>{props.t('shell.newBot')}</button>
+  }
+  return (
+    <form className="br-form" onSubmit={(event) => { void submit(event) }} data-bot-rooms-form="bot">
+      <input className="br-input" value={name} autoFocus maxLength={64} placeholder={props.t('form.botName')} onChange={(event) => { setName(event.target.value) }} />
+      <div className="br-form__row">
+        <button type="submit" className="br-btn br-btn--primary br-btn--sm" disabled={name.trim() === ''}>{props.t('form.create')}</button>
+        <button type="button" className="br-btn br-btn--sm" onClick={() => { setOpen(false) }}>{props.t('form.cancel')}</button>
+      </div>
+    </form>
+  )
+}
+
+export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onDone?: (roomId: string) => void }): ReactNode {
+  const [name, setName] = useState('')
+  const [members, setMembers] = useState<readonly string[]>([])
+  const [mode, setMode] = useState<RoomSummaryDto['replyMode']>('mentions')
+  const [designated, setDesignated] = useState<string | undefined>(undefined)
+  const [open, setOpen] = useState(false)
+  const bots = useClientState((state) => state.bots)
+  const store = useClientStore()
+  const { notify } = useToast()
+  const toggle = (botId: string): void => {
+    const next = members.includes(botId) ? members.filter((id) => id !== botId) : [...members, botId]
+    if (next.length > LIMITS.membersPerRoomMax) return
+    setMembers(next)
+    if (!next.includes(designated ?? '')) setDesignated(undefined)
+  }
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (name.trim() === '') return
+    if (mode === 'bot' && designated === undefined) {
+      notify(props.t('form.pickDesignated'), 'error')
+      return
+    }
+    try {
+      const response = await store.send({ type: 'room.create', name: name.trim(), memberIds: [...members], replyMode: mode, designatedBotId: designated })
+      const roomId = response.result.type === 'room' ? response.result.id : undefined
+      if (response.result.type === 'room' && response.result.degraded === undefined && roomId !== undefined) {
+        notify(props.t('toast.roomCreated', { name: name.trim() }), 'success')
+        await store.selectRoom(roomId)
+        props.onDone?.(roomId)
+      }
+      setName('')
+      setMembers([])
+      setMode('mentions')
+      setDesignated(undefined)
+      setOpen(false)
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      notify(text, 'error')
+    }
+  }
+  if (!open) {
+    return <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { setOpen(true) }}>{props.t('shell.newRoom')}</button>
+  }
+  return (
+    <form className="br-form" onSubmit={(event) => { void submit(event) }} data-bot-rooms-form="room">
+      <input className="br-input" value={name} autoFocus maxLength={64} placeholder={props.t('form.roomName')} onChange={(event) => { setName(event.target.value) }} />
+      <div className="br-form__label">{props.t('form.members')}</div>
+      <div className="br-checks">
+        {bots.length === 0 ? <span className="br-dim">{props.t('shell.noBots')}</span> : bots.map((bot) => (
+          <label key={bot.id} className="br-check">
+            <input type="checkbox" checked={members.includes(bot.id)} onChange={() => { toggle(bot.id) }} />
+            <span className="br-ava" style={{ background: bot.avatarColor }}>{bot.name.slice(0, 1)}</span>
+            <span>{bot.name}</span>
+          </label>
+        ))}
+      </div>
+      <div className="br-form__label">{props.t('shell.replyModeHint')}</div>
+      <div className="br-seg br-seg--input">
+        {(['mentions', 'bot', 'all'] as const).map((option) => (
+          <label key={option} className={mode === option ? 'br-seg__opt br-seg__opt--on' : 'br-seg__opt'}>
+            <input type="radio" name="br-reply-mode" checked={mode === option} onChange={() => { setMode(option); setDesignated(option === 'bot' ? members[0] : undefined) }} />
+            <span>{props.t(MODE_LABEL[option])}</span>
+          </label>
+        ))}
+      </div>
+      {mode === 'bot' ? (
+        <select className="br-input" value={designated ?? ''} onChange={(event) => { setDesignated(event.target.value === '' ? undefined : event.target.value) }}>
+          <option value="">{props.t('form.pickDesignated')}</option>
+          {members.map((botId) => <option key={botId} value={botId}>{bots.find((bot) => bot.id === botId)?.name ?? botId}</option>)}
+        </select>
+      ) : null}
+      <div className="br-form__row">
+        <button type="submit" className="br-btn br-btn--primary br-btn--sm" disabled={name.trim() === ''}>{props.t('form.create')}</button>
+        <button type="button" className="br-btn br-btn--sm" onClick={() => { setOpen(false) }}>{props.t('form.cancel')}</button>
+      </div>
+    </form>
+  )
+}
+
+export const MODE_LABEL: Record<RoomSummaryDto['replyMode'], 'shell.mode.mentions' | 'shell.mode.bot' | 'shell.mode.all'> = {
+  mentions: 'shell.mode.mentions',
+  bot: 'shell.mode.bot',
+  all: 'shell.mode.all',
+}

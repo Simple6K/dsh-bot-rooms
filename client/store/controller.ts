@@ -11,7 +11,7 @@ import type { Transport } from '../transport/index.ts'
 import { TransportError } from '../transport/http.ts'
 import type { SseMessage } from '../transport/sse.ts'
 import {
-  adoptResyncSeq, applyEvent, applyResource, applySnapshot, beginSnapshot, initialClientState, selectRoom,
+  applyEvent, applyResource, applySnapshot, beginSnapshot, initialClientState, selectRoom,
   setConnection,
 } from './reducer.ts'
 import type { ClientState } from './state.ts'
@@ -129,6 +129,18 @@ export class ClientStore {
     await this.refresh()
   }
 
+  /** Pages older posts into the current room (`/resource?kind=post&beforeSeq=`); design 4.2 "首屏只取尾部 200". */
+  async loadOlder(roomId: string, beforeSeq: number, limit = 200): Promise<void> {
+    const page = await this.transport.http.resource({ kind: 'post', roomId, beforeSeq, limit })
+    this.update((state) => applyResource(state, page))
+  }
+
+  /** SOUL.md / MEMORY.md of one bot for the editor page (`/resource?kind=bot`). */
+  async readBotFiles(botId: string): Promise<{ readonly soul: string; readonly memory: string }> {
+    const page = await this.transport.http.resource({ kind: 'bot', id: botId })
+    return page.kind === 'bot' ? { soul: page.soul ?? '', memory: page.memory ?? '' } : { soul: '', memory: '' }
+  }
+
   /** Posts one command with a fresh `commandId`; a failed command is not retried (F22). */
   async send(input: CommandInput): Promise<CommandResponse> {
     const command = { ...input, commandId: this.newCommandId() } as unknown as CommandDto
@@ -142,20 +154,16 @@ export class ClientStore {
    */
   async refresh(): Promise<void> {
     const state = this.state
-    if (state.currentRoomId === undefined) {
-      // Nothing is cached without a room: the resync seq is the watermark.
-      this.update((s) => adoptResyncSeq(s, s.resyncSeq ?? s.lastSeq ?? 0))
-      return
-    }
     if (state.snapshotInFlight) {
       this.refreshQueued = true
       return
     }
+    // Without a room the global snapshot (bots + room summaries) still lands so the left rail can list them.
     const roomId = state.currentRoomId
     this.update(beginSnapshot)
     try {
       const snapshot = await this.transport.http.state(roomId)
-      if (this.state.currentRoomId !== roomId) this.update((s) => ({ ...s, snapshotInFlight: false, pending: [] }))
+      if (roomId !== undefined && this.state.currentRoomId !== roomId) this.update((s) => ({ ...s, snapshotInFlight: false, pending: [] }))
       else this.update((s) => applySnapshot(s, snapshot, roomId))
       this.refreshFailures = 0
       if (this.refreshQueued) {

@@ -63,7 +63,7 @@ export interface MemberInfo extends Named {
 export type Author = { readonly kind: 'human' } | { readonly kind: 'system' } | { readonly kind: 'bot'; readonly botId: string; readonly name: string }
 
 export type Card =
-  | { readonly type: 'approval'; readonly state: ApprovalCardState; readonly toolName: string; readonly reason?: string | undefined; readonly decision?: 'allow' | 'reject' | undefined }
+  | { readonly type: 'approval'; readonly state: ApprovalCardState; readonly callId?: string | undefined; readonly toolName: string; readonly reason?: string | undefined; readonly decision?: 'allow' | 'reject' | undefined }
   | { readonly type: 'question'; readonly state: QuestionCardState; readonly title: string; readonly questions: readonly Question[]; readonly answer?: readonly string[] | undefined }
   | { readonly type: 'worker'; readonly state: WorkerCardState; readonly task: string; readonly branch?: string | undefined; readonly steps?: readonly Step[] | undefined }
 

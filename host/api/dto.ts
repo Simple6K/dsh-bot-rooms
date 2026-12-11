@@ -1,0 +1,91 @@
+/**
+ * Domain / persistence → protocol DTOs (design 2.3 "每处边界有显式 toDto"). The zod-inferred DTO
+ * types hold mutable arrays; the domain is readonly, so every list is copied rather than cast.
+ */
+import type { BotLight } from '../../shared/protocol/enums.ts'
+import type {
+  BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnDto, TurnBoardEntryDto,
+} from '../../shared/protocol/dto.ts'
+import type { Bot, Dispatch, Room } from '../../shared/domain/types.ts'
+import type { RoomSummary } from '../facade.ts'
+import type { DispatchRecord, ItemRecord, PostRecord, TurnRecord } from '../storage/records.ts'
+
+export function botToDto(bot: Bot): BotDto {
+  return {
+    id: bot.id, name: bot.name, avatarColor: bot.avatarColor, homeDir: bot.homeDir, workingDirs: [...bot.workingDirs],
+    agent: bot.agent.kind === 'cli-acp' ? { kind: 'cli-acp', command: bot.agent.command, args: [...bot.agent.args] } : { kind: 'dsh-agent' },
+    paused: bot.paused,
+  }
+}
+
+export function roomToDto(room: Room): RoomDto {
+  return {
+    id: room.id, name: room.name, memberIds: [...room.memberIds], replyMode: room.replyMode,
+    ...(room.designatedBotId === undefined ? {} : { designatedBotId: room.designatedBotId }),
+    ...(room.defaultWorkingDir === undefined ? {} : { defaultWorkingDir: room.defaultWorkingDir }),
+  }
+}
+
+export function summaryToDto(summary: RoomSummary): RoomSummaryDto {
+  return {
+    id: summary.id, name: summary.name, memberCount: summary.memberCount, replyMode: summary.replyMode,
+    ...(summary.designatedBotId === undefined ? {} : { designatedBotId: summary.designatedBotId }),
+    ...(summary.defaultWorkingDir === undefined ? {} : { defaultWorkingDir: summary.defaultWorkingDir }),
+    unread: summary.unread, postCount: summary.postCount, lastSeq: summary.lastSeq,
+    ...(summary.lastAt === undefined ? {} : { lastAt: summary.lastAt }),
+  }
+}
+
+export function postToDto(post: PostRecord): PostDto {
+  const { card, ...rest } = post
+  return {
+    ...rest,
+    author: post.author,
+    ...(post.commandId === undefined ? {} : { commandId: post.commandId }),
+    ...(card === undefined ? {} : { card: JSON.parse(JSON.stringify(card)) as PostDto['card'] }),
+    ...(post.itemId === undefined ? {} : { itemId: post.itemId }),
+    ...(post.dispatchId === undefined ? {} : { dispatchId: post.dispatchId }),
+    ...(post.turnOpId === undefined ? {} : { turnOpId: post.turnOpId }),
+  }
+}
+
+export function turnToDto(record: TurnRecord): TurnDto {
+  return {
+    operationId: record.operationId, roomId: record.roomId, botId: record.botId, trigger: record.trigger, state: record.state,
+    attempts: record.attempts, contextVersion: record.contextVersion, runningMs: record.runningMs,
+    handoffEvaluated: record.handoffEvaluated, handedTo: [...record.handedTo], depth: record.depth,
+    createdAt: record.createdAt, updatedAt: record.updatedAt,
+    ...(record.error === undefined ? {} : { error: record.error }),
+  }
+}
+
+export function boardEntryOf(record: TurnRecord, since: number = record.updatedAt): TurnBoardEntryDto {
+  return {
+    operationId: record.operationId, roomId: record.roomId, botId: record.botId, state: record.state,
+    ...(record.trigger.kind === 'post' ? { postId: record.trigger.postId } : {}),
+    since,
+  }
+}
+
+export function itemToDto(record: ItemRecord): ItemDto {
+  return JSON.parse(JSON.stringify(record)) as ItemDto
+}
+
+export function dispatchToDto(record: DispatchRecord | Dispatch): DispatchDto {
+  return JSON.parse(JSON.stringify(record)) as DispatchDto
+}
+
+/** BotLight (design 4.3): waiting > workerRunning > thinking > error > idle. */
+export function botLightOf(input: {
+  readonly botId: string
+  readonly waiting: boolean
+  readonly workerRunning: boolean
+  readonly thinking: boolean
+  readonly lastFailed: boolean
+}): BotLight {
+  if (input.waiting) return 'waiting'
+  if (input.workerRunning) return 'workerRunning'
+  if (input.thinking) return 'thinking'
+  if (input.lastFailed) return 'error'
+  return 'idle'
+}

@@ -1,0 +1,120 @@
+/**
+ * Message stream (design 4.3 read path, S3): posts by `seq` (parallel replies interleave in
+ * landing order, decision 10), bot replies with avatar + name, system notices dim, card posts
+ * through `client/cards`, a 「思考中」 placeholder per bot with a reserved / delivered turn
+ * (design "保留「思考中」占位"), and a retry button on a failed turn (F1).
+ */
+import { useEffect, useRef, type ReactNode } from 'react'
+import type { PostDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
+import type { BotRoomsTranslate } from '../locale.ts'
+import { selectThinkingBots } from '../store/reducer.ts'
+import { useClientState, useClientStore } from '../store/react.tsx'
+import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
+import { runCommand } from '../panel/CreateForms.tsx'
+import { useToast } from '../panel/toast.tsx'
+
+/** Fenced and inline code become `<pre>` / `<code>`; everything else is plain text with line breaks. */
+export function renderRich(text: string): ReactNode {
+  const parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/u)
+  return parts.map((part, index) => {
+    if (part.startsWith('```')) {
+      const body = part.replace(/^```[a-zA-Z0-9_-]*\n?/u, '').replace(/```$/u, '')
+      return <pre key={index} className="br-code">{body}</pre>
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) return <code key={index} className="br-inline">{part.slice(1, -1)}</code>
+    return part.split('\n').map((line, at, lines) => (
+      // Text nodes are keyed by their position inside the part so React keeps the line breaks.
+      <span key={`${String(index)}-${String(at)}`}>{line}{at < lines.length - 1 ? <br /> : null}</span>
+    ))
+  })
+}
+
+export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTranslate }): ReactNode {
+  const roomId = props.roomId
+  const posts = useClientState((state) => state.posts.get(roomId) ?? [])
+  const turns = useClientState((state) => state.turns)
+  const bots = useClientState((state) => state.bots)
+  const store = useClientStore()
+  const { notify } = useToast()
+  const state = useClientState((snapshot) => snapshot)
+  const thinking = selectThinkingBots(state, roomId)
+  const bottom = useRef<HTMLDivElement>(null)
+  const count = useRef(0)
+  useEffect(() => {
+    // Only follow the stream when something new landed, not on every re-render.
+    if (posts.length === count.current) return
+    count.current = posts.length
+    bottom.current?.scrollIntoView({ block: 'end' })
+  }, [posts.length])
+
+  const turnOf = (post: PostDto): TurnBoardEntryDto | undefined => (post.turnOpId === undefined ? undefined : turns.get(post.turnOpId))
+  const nameOf = (botId: string): string => bots.find((bot) => bot.id === botId)?.name ?? botId
+  const older = async (): Promise<void> => {
+    const first = posts[0]?.seq
+    if (first === undefined || first <= 1) return
+    await store.loadOlder(roomId, first)
+  }
+
+  return (
+    <div className="br-stream" data-bot-rooms-stream={roomId}>
+      {posts.length === 0 ? <p className="br-empty">{props.t('shell.noMessages')}</p> : null}
+      {posts.length > 0 && (posts[0]!.seq > 1) ? <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { void older() }}>{props.t('stream.loadOlder')}</button> : null}
+      <ol className="br-msgs">
+        {posts.map((post) => <Message key={post.id} post={post} turn={turnOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} />)}
+      </ol>
+      {thinking.map((botId) => (
+        <div key={botId} className="br-thinking" data-bot-rooms-thinking={botId}>
+          <span className="br-ava br-ava--sm" style={{ background: bots.find((bot) => bot.id === botId)?.avatarColor }}>{nameOf(botId).slice(0, 1)}</span>
+          <span className="br-dim">{props.t('stream.thinking', { name: nameOf(botId) })}</span>
+          <span className="br-ellipsis" aria-hidden="true" />
+        </div>
+      ))}
+      <div ref={bottom} />
+    </div>
+  )
+}
+
+function Message(props: {
+  readonly post: PostDto
+  readonly turn: TurnBoardEntryDto | undefined
+  readonly t: BotRoomsTranslate
+  readonly notify: ReturnType<typeof useToast>['notify']
+  readonly store: ReturnType<typeof useClientStore>
+  readonly nameOf: (botId: string) => string
+}): ReactNode {
+  const { post, turn, t } = props
+  if (post.kind === 'system') {
+    return <li className="br-sys" data-bot-rooms-post={post.id}>{post.text}</li>
+  }
+  const bot = post.author.kind === 'bot' ? post.author : undefined
+  const failed = turn !== undefined && (turn.state === 'failed' || turn.state === 'unknown')
+  const retries = turn?.state === 'unknown' || turn?.state === 'failed'
+  if (post.kind === 'card' && post.card !== undefined) {
+    return (
+      <li className="br-msg br-msg--card" data-bot-rooms-post={post.id}>
+        {post.card.type === 'approval' ? <ApprovalCard post={post} t={t} /> : null}
+        {post.card.type === 'question' ? <QuestionCard post={post} t={t} /> : null}
+        {post.card.type === 'worker' ? <WorkerCard post={post} t={t} /> : null}
+      </li>
+    )
+  }
+  return (
+    <li className={bot === undefined ? 'br-msg br-msg--human' : 'br-msg br-msg--bot'} data-bot-rooms-post={post.id}>
+      {bot !== undefined ? (
+        <span className="br-ava" style={{ background: props.store.getSnapshot().bots.find((entry) => entry.id === bot.botId)?.avatarColor }}>{(bot.name || props.nameOf(bot.botId)).slice(0, 1)}</span>
+      ) : null}
+      <div className="br-msg__body">
+        <div className="br-msg__meta">
+          <b>{bot === undefined ? t('stream.you') : bot.name}</b>
+          <span className="br-dim">{new Date(post.createdAt).toLocaleTimeString()}</span>
+          {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
+        </div>
+        <div className="br-msg__text">{renderRich(post.text)}</div>
+        {retries ? (
+          <button type="button" className="br-btn br-btn--sm" onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: post.turnOpId ?? '' }, t('toast.retrySent')) }}>{t('stream.retry')}</button>
+        ) : null}
+      </div>
+    </li>
+  )
+}
+

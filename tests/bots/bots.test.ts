@@ -1,0 +1,100 @@
+/**
+ * S1 host/bots: table `bots` + home directory (decision 13, I9, I13, F28).
+ */
+import assert from 'node:assert/strict'
+import { readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { BotRoomsError } from '../../shared/protocol/errors.ts'
+import { LIMITS } from '../../shared/protocol/limits.ts'
+import { createBots } from '../../host/bots/index.ts'
+import { cleanupHomes, createHarness, type Harness } from '../storage/helpers/harness.ts'
+import { createAppHarness } from '../helpers/app-harness.ts'
+
+describe('host/bots (S1)', () => {
+  it('create puts the home under $DSH_HOME/data/dsh-bot-rooms/bots/<id>/ with SOUL.md, MEMORY.md and skills/; names are unique case-insensitively (I9)', async () => {
+    const h: Harness = await createHarness()
+    try {
+      const storage = await h.open()
+      const bots = createBots({ storage })
+      const bot = await bots.create({ name: 'Alice', workingDirs: ['/tmp/a'] })
+      assert.equal(bot.homeDir, join(h.home, 'data', 'dsh-bot-rooms', 'bots', bot.id))
+      assert.equal(bot.homeDir.endsWith('/'), false)
+      assert.ok((await stat(join(bot.homeDir, 'SOUL.md'))).isFile())
+      assert.ok((await stat(join(bot.homeDir, 'MEMORY.md'))).isFile())
+      assert.ok((await stat(join(bot.homeDir, 'skills'))).isDirectory())
+      assert.deepEqual(bot.workingDirs, ['/tmp/a'])
+      assert.deepEqual(bot.agent, { kind: 'dsh-agent' })
+      await assert.rejects(bots.create({ name: 'alice' }), (error: unknown) => error instanceof BotRoomsError && error.code === 'NameTaken')
+      const renamed = await bots.update(bot.id, { name: 'Alicia', paused: true })
+      assert.equal(renamed.name, 'Alicia')
+      assert.equal(renamed.paused, true)
+      assert.equal(storage.bots.get(bot.id)?.homeDir, bot.homeDir)
+    } finally {
+      await h.cleanup()
+      await cleanupHomes()
+    }
+  })
+
+  it('appendMemory is serial per bot, idempotent per opKey, caps the queue at 16 and trims deltas (I13, F28)', async () => {
+    const h: Harness = await createHarness()
+    try {
+      const storage = await h.open()
+      const bots = createBots({ storage })
+      const bot = await bots.create({ name: 'Mem' })
+      const first = bots.appendMemory(bot.id, 'one', 'op-1')
+      const again = bots.appendMemory(bot.id, 'one', 'op-1')
+      assert.equal(first, again)
+      await first
+      await bots.appendMemory(bot.id, 'two', 'op-2')
+      await bots.appendMemory(bot.id, 'x'.repeat(LIMITS.memoryDeltaMax + 500), 'op-3')
+      const memory = await bots.readMemory(bot.id)
+      assert.ok(memory.startsWith('one\n\ntwo'))
+      assert.ok(memory.endsWith('[已截断]'))
+      assert.equal(memory.length < LIMITS.memoryDeltaMax * 2 + 20, true)
+      // A full queue refuses instead of dropping silently.
+      const blocked = Array.from({ length: LIMITS.memoryQueueMax }, (_, i) => bots.appendMemory(bot.id, `m${String(i)}`, `op-${String(10 + i)}`))
+      await assert.rejects(bots.appendMemory(bot.id, 'overflow', 'op-overflow'), (error: unknown) => error instanceof BotRoomsError && error.code === 'MemoryWriteFailed')
+      await Promise.all(blocked)
+      assert.ok((await bots.readMemory(bot.id)).includes('overflow') === false)
+    } finally {
+      await h.cleanup()
+      await cleanupHomes()
+    }
+  })
+
+  it('writeSoul rejects above 8 000 code units; importPack writes SOUL / MEMORY / a skill (reserved import surface)', async () => {
+    const h: Harness = await createHarness()
+    try {
+      const storage = await h.open()
+      const bots = createBots({ storage })
+      const bot = await bots.create({ name: 'Soul' })
+      await assert.rejects(bots.writeSoul(bot.id, 'x'.repeat(LIMITS.soulMax + 1)), (error: unknown) => error instanceof BotRoomsError && error.code === 'SoulTooLong')
+      await bots.writeSoul(bot.id, 'You are Soul.')
+      assert.equal(await bots.readSoul(bot.id), 'You are Soul.')
+      await bots.importPack(bot.id, { soul: 'Imported', memory: 'remembered', skills: [{ name: 'review', content: '# review' }] })
+      assert.equal(await bots.readSoul(bot.id), 'Imported')
+      assert.equal(await bots.readMemory(bot.id), 'remembered')
+      assert.equal(await readFile(join(bot.homeDir, 'skills', 'review', 'SKILL.md'), 'utf8'), '# review')
+      await assert.rejects(bots.importPack(bot.id, { skills: [{ name: '../evil', content: 'x' }] }), (error: unknown) => error instanceof BotRoomsError && error.code === 'invalidRequest')
+    } finally {
+      await h.cleanup()
+      await cleanupHomes()
+    }
+  })
+
+  it('a bot that sits in a room cannot be removed (BotInRoom)', async () => {
+    const h = await createAppHarness()
+    try {
+      const { facade } = h.app()
+      const bot = await facade.bots.create({ name: 'InRoom' })
+      await facade.rooms.create({ name: 'r', memberIds: [bot.id], replyMode: 'mentions' })
+      await assert.rejects(facade.bots.remove(bot.id), (error: unknown) => error instanceof BotRoomsError && error.code === 'BotInRoom')
+      await facade.rooms.removeMember((facade.rooms.list()[0] as { id: string }).id, bot.id)
+      await facade.bots.remove(bot.id)
+      assert.equal(facade.bots.get(bot.id), undefined)
+    } finally {
+      await h.cleanup()
+    }
+  })
+})

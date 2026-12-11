@@ -1,0 +1,185 @@
+/**
+ * Facade → HTTP (design 3.4 `host/api` rows, 4.2 read path, F22): the command dispatcher (zod →
+ * Facade → `CommandResult`, deduplicated through the `commands` table), the `/state` snapshot
+ * (`atSeq` sampled before any table read, C6) and `/resource` pages.
+ */
+import { STATE_POSTS_TAIL } from '../../shared/protocol/constants.ts'
+import { CommandRequestSchema, type CommandDto, type CommandRequest, type CommandResult } from '../../shared/protocol/commands.ts'
+import type { ResourcePage, StateDto } from '../../shared/protocol/dto.ts'
+import type { ResourceQuery } from '../../shared/protocol/routes.ts'
+import { BotRoomsError } from '../../shared/protocol/errors.ts'
+import type { BotRoomsApp } from '../app/index.ts'
+import { boardEntryOf, botToDto, dispatchToDto, itemToDto, postToDto, roomToDto, summaryToDto, turnToDto } from './dto.ts'
+
+export interface ApiService {
+  state(roomId: string | undefined): StateDto
+  /** undefined when the named resource does not exist (404). */
+  resource(query: ResourceQuery): Promise<ResourcePage | undefined>
+  dispatch(command: CommandDto): Promise<CommandResult>
+  parseCommand(body: unknown): CommandRequest
+}
+
+export interface ApiServiceDeps {
+  /** undefined when the storage domain did not open: reads answer empty, writes answer `storageUnavailable` (F16). */
+  readonly app: BotRoomsApp | undefined
+  /** `bus.latest`, read before any table for `atSeq` (C6). */
+  readonly atSeq: () => number
+  readonly epoch: () => string
+  readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
+}
+
+export function createApiService(deps: ApiServiceDeps): ApiService {
+  const app = deps.app
+  const facade = app?.facade
+  const log = deps.log ?? (() => undefined)
+
+  async function run(command: CommandDto): Promise<CommandResult> {
+    if (app === undefined || facade === undefined) throw new BotRoomsError('storageUnavailable', 'the storage domain did not open')
+    const { rooms, turns, items, approval, bots } = facade
+    switch (command.type) {
+      case 'bot.create': {
+        const bot = await bots.create({ name: command.name, avatarColor: command.avatarColor, workingDirs: command.workingDirs, agent: command.agent })
+        return { type: 'bot', id: bot.id }
+      }
+      case 'bot.update': {
+        const bot = await bots.update(command.botId, command.patch)
+        return { type: 'bot', id: bot.id }
+      }
+      case 'bot.import':
+        await bots.importPack(command.botId, command)
+        return { type: 'void' }
+      case 'room.create': {
+        const room = await rooms.create(command)
+        return { type: 'room', id: room.id }
+      }
+      case 'room.post': {
+        const result = await rooms.post({ roomId: command.roomId, authorId: 'human', text: command.text, commandId: command.commandId })
+        return {
+          type: 'post', postId: result.post.id, audience: [...result.audience], paused: [...result.paused],
+          turns: result.turns.map((turn) => ({ operationId: turn.operationId, botId: turn.botId })),
+        }
+      }
+      case 'room.markRead':
+        rooms.markRead(command.roomId)
+        return { type: 'void' }
+      case 'room.addMember':
+        await rooms.addMember(command.roomId, command.botId)
+        return { type: 'room', id: command.roomId }
+      case 'room.removeMember': {
+        const { degraded } = await rooms.removeMember(command.roomId, command.botId)
+        return { type: 'room', id: command.roomId, ...(degraded ? { degraded } : {}) }
+      }
+      case 'room.setReplyMode':
+        await rooms.setReplyMode(command.roomId, command.mode, command.designatedBotId)
+        return { type: 'void' }
+      case 'room.setDefaultWorkingDir':
+        await rooms.setDefaultWorkingDir(command.roomId, command.path)
+        return { type: 'void' }
+      case 'turn.retry':
+        await turns.retry(command.operationId)
+        return { type: 'void' }
+      case 'handoff.retry': {
+        const turn = turns.get(command.turnOpId)
+        if (turn === undefined) throw new BotRoomsError('TurnNotFound', command.turnOpId)
+        await rooms.enqueue({ type: 'handoff-eval', roomId: turn.roomId, turnOpId: command.turnOpId }, 'user')
+        return { type: 'void' }
+      }
+      case 'item.create': {
+        const item = await items.create({ roomId: command.roomId, ownerBotId: command.ownerBotId, title: command.title, ...(command.doneMeans === undefined ? {} : { doneMeans: command.doneMeans }), actor: { kind: 'human' } })
+        return { type: 'item', id: item.id }
+      }
+      case 'item.answer': {
+        const record = app.items.recordOf(command.itemId)
+        if (record === undefined) throw new BotRoomsError('ItemNotFound', command.itemId)
+        await rooms.enqueue({ type: 'item-answer', roomId: record.roomId, itemId: command.itemId, answers: command.answers }, 'user')
+        return { type: 'void' }
+      }
+      case 'item.transition':
+        await items.transition(command.itemId, command.to, { kind: 'human' }, command.note, command.force)
+        return { type: 'void' }
+      case 'approval.decide':
+        await approval.decide(command.callId, command.decision, command.alwaysAllow)
+        return { type: 'void' }
+    }
+  }
+
+  return {
+    parseCommand: (body) => {
+      const parsed = CommandRequestSchema.safeParse(body)
+      if (!parsed.success) throw new BotRoomsError('invalidRequest', parsed.error.message)
+      return parsed.data
+    },
+
+    async dispatch(command) {
+      if (app === undefined || facade === undefined) throw new BotRoomsError('storageUnavailable', 'the storage domain did not open')
+      // F22: a repeated commandId returns the first (successful) result; a thrown command is never recorded.
+      const hit = app.storage.commands.lookup(command.commandId)
+      if (hit.hit) return hit.result as CommandResult
+      const result = await run(command)
+      await app.storage.commands.record(command.commandId, result)
+      log('command.done', { type: command.type })
+      return result
+    },
+
+    state(roomId) {
+      const atSeq = deps.atSeq()
+      if (app === undefined || facade === undefined) {
+        return { epoch: deps.epoch(), atSeq, bots: [], rooms: [], posts: [], items: [], turns: [] }
+      }
+      const room = roomId === undefined ? undefined : facade.rooms.get(roomId)
+      return {
+        epoch: deps.epoch(),
+        atSeq,
+        bots: facade.bots.list().map(botToDto),
+        rooms: facade.rooms.summaries().map(summaryToDto),
+        ...(room === undefined ? {} : { room: roomToDto(room) }),
+        posts: room === undefined ? [] : app.storage.posts.all(room.id).slice(-STATE_POSTS_TAIL).map(postToDto),
+        items: room === undefined
+          ? []
+          : app.storage.items.list().filter((record) => record.roomId === room.id).map(itemToDto),
+        turns: room === undefined
+          ? []
+          : app.turns.list(room.id).map((turn) => boardEntryOf(app.turns.recordOf(turn.operationId) as never, Date.now())),
+      }
+    },
+
+    async resource(query) {
+      if (app === undefined || facade === undefined) throw new BotRoomsError('storageUnavailable', 'the storage domain did not open')
+      switch (query.kind) {
+        case 'post': {
+          if (facade.rooms.get(query.roomId) === undefined) return undefined
+          const page = await facade.posts.page(query.roomId, { beforeSeq: query.beforeSeq, limit: query.limit })
+          const oldest = page[0]?.seq
+          const exhausted = oldest === undefined || oldest <= 1
+          return {
+            kind: 'post', roomId: query.roomId,
+            posts: page.map((post) => postToDto(app.storage.posts.get(query.roomId, post.id) as never)),
+            ...(exhausted ? {} : { nextBeforeSeq: oldest }),
+          }
+        }
+        case 'item': {
+          const record = app.items.recordOf(query.id)
+          return record === undefined ? undefined : { kind: 'item', item: itemToDto(record) }
+        }
+        case 'turn': {
+          const record = app.turns.recordOf(query.id)
+          return record === undefined ? undefined : { kind: 'turn', turn: turnToDto(record) }
+        }
+        case 'bot': {
+          const bot = facade.bots.get(query.id)
+          if (bot === undefined) return undefined
+          const [soul, memory] = await Promise.all([facade.bots.readSoul(bot.id), facade.bots.readMemory(bot.id)])
+          return { kind: 'bot', bot: botToDto(bot), ...(soul === '' ? {} : { soul }), ...(memory === '' ? {} : { memory }) }
+        }
+        case 'room': {
+          const room = facade.rooms.get(query.id)
+          return room === undefined ? undefined : { kind: 'room', room: roomToDto(room) }
+        }
+        case 'dispatch': {
+          const record = app.storage.dispatches.get(query.id)
+          return record === undefined ? undefined : { kind: 'dispatch', dispatch: dispatchToDto(record) }
+        }
+      }
+    },
+  }
+}

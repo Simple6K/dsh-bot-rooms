@@ -1,12 +1,17 @@
 /**
- * 「成员」tab (decision 9, 12, 14): the room's default path on top, then one row per member with
- * its own `workingDirs` — or 「用房间默认」, which is display-only and never written into the bot
- * (I21). Clicking a path reveals it in the system file manager through `revealPath` (F25).
+ * 「成员」tab (decision 9, 12, 14): the room's default path on top (set / change / clear — writes
+ * the `rooms` table only, I21), then one row per member with its own `workingDirs` — or 「用房间默认」,
+ * which is display-only and never written into the bot. Clicking a path reveals it in the system
+ * file manager through `revealPath` (F25). Members are added / removed here; removing the
+ * designated member degrades the room's reply mode on the host (decision 11).
  */
+import { useState, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import type { ReactNode } from 'react'
+import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
-import { useClientState } from '../store/react.tsx'
+import { useClientState, useClientStore } from '../store/react.tsx'
+import { runCommand } from '../panel/CreateForms.tsx'
+import { useToast } from '../panel/toast.tsx'
 import { revealPath } from './registration.ts'
 
 export const MEMBERS_TAB_CLASS = 'br-tab br-tab--members'
@@ -15,9 +20,14 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
   const roomId = useClientState((state) => state.currentRoomId)
   const room = useClientState((state) => state.room)
   const bots = useClientState((state) => state.bots)
+  const store = useClientStore()
+  const { notify } = useToast()
+  const [defaultPath, setDefaultPath] = useState('')
   const roomDefault = room?.defaultWorkingDir
-  const memberIds = room?.memberIds ?? []
-  const reveal = (path: string): void => { void revealPath(props.ctx, path) }
+  const memberIds = room !== undefined && room.id === roomId ? room.memberIds : []
+  const reveal = (path: string): void => {
+    void revealPath(props.ctx, path).then((ok) => { if (!ok) notify(props.t('toast.revealFailed'), 'error') })
+  }
   return (
     <section className={MEMBERS_TAB_CLASS} data-bot-rooms-tab="members">
       <header className="br-tab__head">
@@ -31,29 +41,58 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
               <span className="br-roomdefault__label">{props.t('shell.roomDefault')}</span>
               {roomDefault === undefined
                 ? <span className="br-dim">{props.t('shell.noRoomDefault')}</span>
-                : <button type="button" className="br-path" onClick={() => reveal(roomDefault)} title={roomDefault}>{roomDefault}</button>}
+                : <button type="button" className="br-path" onClick={() => { reveal(roomDefault) }} title={roomDefault}>{roomDefault}</button>}
             </div>
+            <form className="br-form" onSubmit={(event) => { event.preventDefault() }}>
+              <input className="br-input br-input--sm" value={defaultPath} placeholder="/absolute/path" onChange={(event) => { setDefaultPath(event.target.value) }} />
+              <div className="br-form__row">
+                <button
+                  type="button"
+                  className="br-btn br-btn--sm"
+                  disabled={!defaultPath.startsWith('/')}
+                  onClick={() => { void runCommand(store, notify, { type: 'room.setDefaultWorkingDir', roomId, path: defaultPath.trim() }, props.t('toast.roomDefaultSaved')).then(() => { setDefaultPath('') }) }}
+                >{props.t('members.setDefault')}</button>
+                {roomDefault !== undefined ? (
+                  <button type="button" className="br-btn br-btn--sm" onClick={() => { void runCommand(store, notify, { type: 'room.setDefaultWorkingDir', roomId }, props.t('toast.roomDefaultCleared')) }}>{props.t('members.clearDefault')}</button>
+                ) : null}
+              </div>
+              <div className="br-dim">{props.t('members.defaultHint')}</div>
+            </form>
             <ul className="br-members">
               {memberIds.map((botId) => {
                 const bot = bots.find((entry) => entry.id === botId)
                 const dirs = bot?.workingDirs ?? []
                 return (
-                  <li key={botId} className="br-member">
+                  <li key={botId} className="br-member" data-bot-rooms-member={botId}>
                     <span className="br-ava" style={{ background: bot?.avatarColor }}>{(bot?.name ?? botId).slice(0, 1)}</span>
-                    <span className="br-member__name">{bot?.name ?? botId}</span>
+                    <span className="br-member__name">{bot?.name ?? botId}{bot?.paused === true ? <i className="br-dim"> ({props.t('members.paused')})</i> : null}</span>
                     <span className="br-member__dirs">
                       {dirs.length === 0
                         ? (roomDefault === undefined
                           ? <span className="br-dim">{props.t('shell.noWorkingDir')}</span>
-                          : <button type="button" className="br-path br-dim" onClick={() => reveal(roomDefault)}>{props.t('shell.useRoomDefault')}</button>)
+                          : <button type="button" className="br-path br-dim" onClick={() => { reveal(roomDefault) }} title={roomDefault}>{props.t('shell.useRoomDefault')}</button>)
                         : dirs.map((dir) => (
-                          <button key={dir} type="button" className="br-path" title={dir} onClick={() => reveal(dir)}>{dir}</button>
+                          <button key={dir} type="button" className="br-path" title={dir} onClick={() => { reveal(dir) }}>{dir}</button>
                         ))}
                     </span>
+                    <button
+                      type="button"
+                      className="br-btn br-btn--ghost br-btn--sm"
+                      title={props.t('members.removeHint')}
+                      onClick={() => { void runCommand(store, notify, { type: 'room.removeMember', roomId, botId }, props.t('toast.memberRemoved')) }}
+                    >{props.t('members.remove')}</button>
                   </li>
                 )
               })}
             </ul>
+            {memberIds.length < LIMITS.membersPerRoomMax ? (
+              <div className="br-form__row">
+                <select className="br-input br-input--sm" value="" onChange={(event) => { if (event.target.value !== '') void runCommand(store, notify, { type: 'room.addMember', roomId, botId: event.target.value }, props.t('toast.memberAdded')) }}>
+                  <option value="">{props.t('members.add')}</option>
+                  {bots.filter((bot) => !memberIds.includes(bot.id)).map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+                </select>
+              </div>
+            ) : <div className="br-dim">{props.t('members.full')}</div>}
           </>
         )}
       </div>

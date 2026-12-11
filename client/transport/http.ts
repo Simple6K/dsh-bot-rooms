@@ -34,7 +34,8 @@ export interface HttpOptions {
 
 export interface HttpApi {
   ping(): Promise<PingDto>
-  state(roomId: string): Promise<StateDto>
+  /** Without `roomId`: the global snapshot (bots + room summaries) the left rail needs before a room is picked. */
+  state(roomId?: string): Promise<StateDto>
   resource(query: ResourceQuery): Promise<ResourcePage>
   command(command: CommandDto): Promise<CommandResponse>
 }
@@ -86,7 +87,7 @@ export function createHttp(options: HttpOptions): HttpApi {
   const url = (path: string): string => options.resolve(path)
   return {
     ping: () => requestJson(fetchImpl, url(ROUTES.ping), PingDtoSchema),
-    state: (roomId) => requestJson(fetchImpl, url(stateUrl({ roomId })), StateDtoSchema),
+    state: (roomId) => requestJson(fetchImpl, url(roomId === undefined ? ROUTES.state : stateUrl({ roomId })), StateDtoSchema),
     resource: (query) => requestJson(fetchImpl, url(resourceUrl(query)), ResourcePageSchema),
     command: (command) => requestJson(fetchImpl, url(ROUTES.cmd), CommandResponseSchema, {
       method: 'POST',

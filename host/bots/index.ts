@@ -1,0 +1,173 @@
+/**
+ * host/bots (design 2.2, 3.4 `BotsFacade`): the only writer of table `bots` and of the home
+ * directory files (I9, I13, decision 13). MEMORY.md has one write entry per bot — a serial queue of
+ * `LIMITS.memoryQueueMax` with `(botId, opKey)` idempotency (F28). Room membership is queried
+ * through a callback so this module never imports `host/rooms` (3.2 edge table).
+ */
+import { BotRoomsError } from '../../shared/protocol/errors.ts'
+import { LIMITS } from '../../shared/protocol/limits.ts'
+import type { Bot } from '../../shared/domain/types.ts'
+import type { BotImportPack, BotsFacade } from '../facade.ts'
+import { newId } from '../ids.ts'
+import { fitMemoryDelta, toBot, type BotRecord, type Storage } from '../storage/index.ts'
+import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
+
+export interface BotsDeps {
+  readonly storage: Pick<Storage, 'bots' | 'home'>
+  /** Whether the bot sits in any room (`BotInRoom` guard); rooms is read, never imported. */
+  readonly inAnyRoom?: ((botId: string) => boolean) | undefined
+  readonly now?: (() => number) | undefined
+  readonly retry?: RetryOptions | undefined
+  readonly onEvent?: ((event: 'bot.saved' | 'memory.write', botId: string) => void) | undefined
+}
+
+const PALETTE = ['#7c6ff0', '#2f9e7e', '#d97a3a', '#3a7bd9', '#c2506e', '#5a8f2d', '#8a6d3b', '#4a8fa6']
+
+/** Consistent avatar colour from the name so re-creating a bot with the same name looks the same. */
+export function avatarColorFor(name: string): string {
+  let hash = 0
+  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
+  return PALETTE[hash % PALETTE.length] ?? PALETTE[0]!
+}
+
+const OPHISTORY_MAX = 64
+
+export function createBots(deps: BotsDeps): BotsFacade {
+  const table = deps.storage.bots
+  const home = deps.storage.home
+  const sleep = deps.retry?.sleep
+  const retryOptions: RetryOptions = { sleep }
+  const memoryRetryDelays = LIMITS.memoryRetryDelaysMs
+
+  /* ---------- per-bot serial MEMORY queue (I13) ---------- */
+  const tails = new Map<string, Promise<void>>()
+  const queued = new Map<string, number>()
+  const opHistory = new Map<string, Map<string, Promise<void>>>()
+
+  const requireBot = (botId: string): Bot => {
+    const record = table.get(botId)
+    if (record === undefined) throw new BotRoomsError('BotNotFound', botId)
+    return toBot(record)
+  }
+
+  const nameTaken = (name: string, exceptId?: string): boolean =>
+    table.list().some((record) => record.id !== exceptId && record.name.toLocaleLowerCase() === name.toLocaleLowerCase())
+
+  async function writeMemoryOnce(botId: string, text: string): Promise<void> {
+    const current = await home.readMemory(botId)
+    const next = current.length === 0 ? text : `${current}\n\n${text}`
+    await home.writeMemory(botId, next)
+  }
+
+  async function writeMemoryWithRetry(botId: string, text: string): Promise<void> {
+    let attempt = 0
+    for (;;) {
+      try {
+        await writeMemoryOnce(botId, text)
+        return
+      } catch (error) {
+        if (attempt >= memoryRetryDelays.length) {
+          throw new BotRoomsError('MemoryWriteFailed', `${botId}: ${String(error)}`)
+        }
+        await (sleep ?? ((ms: number) => new Promise((resolve) => { setTimeout(resolve, ms) })))(memoryRetryDelays[attempt] ?? 0)
+        attempt += 1
+      }
+    }
+  }
+
+  return {
+    get: (botId) => {
+      const record = table.get(botId)
+      return record === undefined ? undefined : toBot(record)
+    },
+    list: () => table.list().map(toBot),
+    async create(input) {
+      const name = input.name.trim()
+      if (nameTaken(name)) throw new BotRoomsError('NameTaken', name)
+      if (table.size >= LIMITS.botsMax) throw new BotRoomsError('TooManyBots', `${table.size} >= ${LIMITS.botsMax}`)
+      const id = newId('bot')
+      const agent: BotRecord['agent'] = input.agent?.kind === 'cli-acp'
+        ? { kind: 'cli-acp', command: input.agent.command, args: [...input.agent.args] }
+        : { kind: 'dsh-agent' }
+      const record: BotRecord = {
+        id,
+        name,
+        avatarColor: input.avatarColor ?? avatarColorFor(name),
+        homeDir: home.dir(id),
+        workingDirs: [...(input.workingDirs ?? [])],
+        agent,
+        paused: false,
+      }
+      await home.ensure(id)
+      await withStorageRetry(() => table.create(id, record), retryOptions)
+      deps.onEvent?.('bot.saved', id)
+      return toBot(record)
+    },
+    async update(botId, patch) {
+      const current = table.get(botId)
+      if (current === undefined) throw new BotRoomsError('BotNotFound', botId)
+      const name = patch.name?.trim()
+      if (name !== undefined && nameTaken(name, botId)) throw new BotRoomsError('NameTaken', name)
+      await withStorageRetry(() => table.update(botId, (record) => ({
+        ...record,
+        ...(name === undefined ? {} : { name }),
+        ...(patch.avatarColor === undefined ? {} : { avatarColor: patch.avatarColor }),
+        ...(patch.workingDirs === undefined ? {} : { workingDirs: [...patch.workingDirs] }),
+        ...(patch.paused === undefined ? {} : { paused: patch.paused }),
+        ...(patch.agent === undefined ? {} : { agent: patch.agent.kind === 'cli-acp' ? { kind: 'cli-acp' as const, command: patch.agent.command, args: [...patch.agent.args] } : { kind: 'dsh-agent' as const } }),
+      })), retryOptions)
+      deps.onEvent?.('bot.saved', botId)
+      return requireBot(botId)
+    },
+    async remove(botId) {
+      requireBot(botId)
+      if (deps.inAnyRoom?.(botId) === true) throw new BotRoomsError('BotInRoom', botId)
+      // The home directory stays: SOUL / MEMORY / skills are user data (no backup in v1, known limitation).
+      await withStorageRetry(() => table.delete(botId), retryOptions)
+    },
+    readSoul: (botId) => home.readSoul(botId),
+    writeSoul: async (botId, soul) => {
+      requireBot(botId)
+      await home.writeSoul(botId, soul)
+    },
+    readMemory: (botId) => home.readMemory(botId),
+    appendMemory(botId, delta, opKey) {
+      requireBot(botId)
+      const seen = opHistory.get(botId)?.get(opKey)
+      if (seen !== undefined) return seen
+      const pending = queued.get(botId) ?? 0
+      if (pending >= LIMITS.memoryQueueMax) {
+        return Promise.reject(new BotRoomsError('MemoryWriteFailed', `${botId}: memory queue full (${pending})`))
+      }
+      const text = fitMemoryDelta(delta).text
+      const run = (tails.get(botId) ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(() => writeMemoryWithRetry(botId, text))
+        .then(() => { deps.onEvent?.('memory.write', botId) })
+      queued.set(botId, pending + 1)
+      tails.set(botId, run)
+      let history = opHistory.get(botId)
+      if (history === undefined) {
+        history = new Map()
+        opHistory.set(botId, history)
+      }
+      history.set(opKey, run)
+      if (history.size > OPHISTORY_MAX) {
+        const oldest = history.keys().next().value
+        if (oldest !== undefined) history.delete(oldest)
+      }
+      const settle = (): void => {
+        queued.set(botId, Math.max(0, (queued.get(botId) ?? 1) - 1))
+        if (tails.get(botId) === run) tails.set(botId, Promise.resolve())
+      }
+      void run.then(settle, settle)
+      return run
+    },
+    async importPack(botId, pack: BotImportPack) {
+      requireBot(botId)
+      if (pack.soul !== undefined) await home.writeSoul(botId, pack.soul)
+      if (pack.memory !== undefined) await home.writeMemory(botId, pack.memory)
+      for (const skill of pack.skills ?? []) await home.writeSkill(botId, skill.name, skill.content)
+    },
+  }
+}

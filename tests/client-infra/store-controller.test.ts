@@ -35,7 +35,7 @@ async function settle(turns = 6): Promise<void> {
 
 interface Harness {
   store: ClientStore
-  readonly stateFetches: string[]
+  readonly stateFetches: Array<string | undefined>
   readonly resourceFetches: ResourceQuery[]
   readonly commands: CommandDto[]
   readonly sleeps: number[]
@@ -58,7 +58,7 @@ interface Harness {
 }
 
 function harness(snapshotProvider: () => StateDto = () => snapshot(0)): Harness {
-  const stateFetches: string[] = []
+  const stateFetches: Array<string | undefined> = []
   const resourceFetches: ResourceQuery[] = []
   const commands: CommandDto[] = []
   const sleeps: number[] = []
@@ -119,7 +119,7 @@ function harness(snapshotProvider: () => StateDto = () => snapshot(0)): Harness 
   return harness
 }
 
-test('bootstrap: resync without a room adopts the seq; selecting a room fetches /state and the loop resumes from the cursor', async () => {
+test('bootstrap: resync without a room fetches the global /state (bots + rooms); selecting a room fetches its snapshot and the loop resumes from the cursor', async () => {
   const h = harness(() => snapshot(5, [post(1), post(2)]))
   h.store.start()
   await settle()
@@ -130,8 +130,9 @@ test('bootstrap: resync without a room adopts the seq; selecting a room fetches 
   await settle()
   let state = h.store.getSnapshot()
   assert.equal(state.needsResync, false)
-  assert.equal(state.atSeq, 5, 'no room → nothing to refetch, the resync seq is the watermark')
-  assert.deepEqual(h.stateFetches, [])
+  assert.equal(state.atSeq, 5, 'the global snapshot carries the watermark')
+  assert.equal(state.rooms.length, 2, 'the left rail learns the rooms before one is picked')
+  assert.deepEqual(h.stateFetches, [undefined])
   await h.store.selectRoom('r1')
   state = h.store.getSnapshot()
   assert.equal(state.currentRoomId, 'r1')
@@ -159,7 +160,7 @@ test('resync → /state with a newer atSeq, then dirty → /resource; the flush 
   current = snapshot(4)
   h.push(resync(4))
   await settle()
-  assert.deepEqual(h.stateFetches, ['r1', 'r1'])
+  assert.deepEqual(h.stateFetches, [undefined, 'r1', 'r1'])
   assert.equal(h.store.getSnapshot().snapshotInFlight, false)
   assert.equal(h.store.getSnapshot().atSeq, 4)
   h.push(change(5, 'post', 'r1'))
@@ -217,11 +218,11 @@ test('a snapshot older than the resync that asked for it is followed by another 
   await h.store.selectRoom('r1')
   assert.equal(h.store.getSnapshot().atSeq, 9)
   assert.equal(h.store.getSnapshot().needsResync, false)
-  assert.equal(h.stateFetches.length, 1)
+  assert.equal(h.stateFetches.length, 2, 'the global snapshot + the room snapshot')
   // the host answers atSeq 9 to a resync at 20 (impossible under C6, but the loop must stay bounded)
   h.push(resync(20))
   await settle(40)
-  assert.equal(h.stateFetches.length, 1 + 5, 'the resync fetch plus at most retryAbsoluteMax - 1 follow-ups')
+  assert.equal(h.stateFetches.length, 2 + 5, 'two snapshots, the resync fetch plus at most retryAbsoluteMax - 1 follow-ups')
   assert.equal(h.store.getSnapshot().needsResync, true)
   assert.match(h.store.getSnapshot().error ?? '', /lagging/u)
   current = snapshot(20)
