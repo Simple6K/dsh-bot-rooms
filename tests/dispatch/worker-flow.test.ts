@@ -187,5 +187,20 @@ describe('S6 worker flow: dispatch → git worktree → cli-acp worker → CLI p
     assert.deepEqual(app.dispatch.openWorkOf(item.id), { workers: [] })
     await facade.items.transition(item.id, 'done', { kind: 'bot', botId: bot.id })
     assert.equal(facade.items.get(item.id)?.status, 'done')
+
+    // The `dispatch` verb: an external-CLI bot starts a worker of its own over the same route (the room by name, linked to an
+    // item), and the whole chain runs again for it — progress, worker-done, the card, the settlement, the item event and the wake.
+    const second = await facade.items.create({ roomId: room.id, ownerBotId: bot.id, title: 'ship it again', actor: { kind: 'human' } })
+    await waitFor(() => facade.turns.list(), (all) => all.filter((turn) => turn.trigger.kind === 'wake' && turn.state === 'done').length >= 2, 'second creation wake done', 15_000)
+    const started = await fetch(`${origin}/dsh-bot-rooms/cli/dispatch`, { method: 'POST', headers: { [CLI_TOKEN_HEADER]: token, 'content-type': 'application/json' }, body: JSON.stringify({ botId: bot.id, roomId: 'workroom', repo, task: 'make the tests green again', itemId: second.id }) })
+    const startedBody = await started.json() as { ok: boolean; code?: string; result?: { dispatchId: string; branch: string; state: string } }
+    assert.equal(startedBody.ok, true, startedBody.code)
+    assert.equal(startedBody.result?.state, 'running')
+    assert.equal(startedBody.result?.branch, `bot-rooms/${startedBody.result?.dispatchId ?? ''}`)
+    assert.equal(facade.dispatch.get(startedBody.result?.dispatchId ?? '')?.itemId, second.id, 'the item link travels with the verb')
+    await waitFor(() => facade.dispatch.get(startedBody.result?.dispatchId ?? '')?.state, (state) => state === 'succeeded', 'the dispatched worker succeeded', 15_000)
+    // The record settles before the card patch and the log line (I8 ordering): wait for the line, do not read it the moment the state flips.
+    await waitFor(() => logs.some((entry) => entry.event === 'dispatch.done' && entry.data.dispatchId === startedBody.result?.dispatchId), (found) => found, 'dispatch.done logged for the dispatched worker', 15_000)
+    await waitFor(() => facade.items.events(second.id).find((event) => event.kind === 'commented')?.data.dispatchId, (id) => id === startedBody.result?.dispatchId, 'the linked item carries the worker event', 15_000)
   })
 })

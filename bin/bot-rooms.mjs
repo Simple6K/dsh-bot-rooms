@@ -13,6 +13,7 @@
  *   item-ask       --bot-id <id> --item-id <id> --questions '<json array of {prompt, options}>'
  *   memory-write   --bot-id <id> --text "<note>" [--op-key <key>]
  *   handoff-reply  --bot-id <id> --handoff-id <id> --accept <true|false> [--reason "<text>"]
+ *   dispatch       --bot-id <id> --room-id <roomId | exact room name> --task "<complete task>" [--repo <path>] [--item-id <id>]
  *
  *   options: --url <origin>  --token-file <path>  --timeout-ms <n>  --help
  *   env:     DSH_BOT_ROOMS_CLI_URL  DSH_BOT_ROOMS_TOKEN  DSH_BOT_ROOMS_CLI_CONFIG
@@ -25,7 +26,7 @@ import { fileURLToPath } from 'node:url'
 export const CLI_PREFIX = '/dsh-bot-rooms/cli'
 export const TOKEN_HEADER = 'x-bot-rooms-token'
 
-const VERBS = ['progress', 'worker-done', 'item-update', 'item-ask', 'memory-write', 'handoff-reply']
+const VERBS = ['progress', 'worker-done', 'item-update', 'item-ask', 'memory-write', 'handoff-reply', 'dispatch']
 
 const HELP = `bot-rooms <verb> [options]
 
@@ -36,6 +37,7 @@ verbs:
   item-ask       --bot-id <id> --item-id <id> --questions '<json array of {prompt, options}>'
   memory-write   --bot-id <id> --text "<note>" [--op-key <key>]
   handoff-reply  --bot-id <id> --handoff-id <id> --accept <true|false> [--reason "<text>"]
+  dispatch       --bot-id <id> --room-id <roomId | exact room name> --task "<complete task>" [--repo <path>] [--item-id <id>]
 
 options:
   --url <origin>      dsh webserver origin (env DSH_BOT_ROOMS_CLI_URL, else the config file)
@@ -72,7 +74,7 @@ export function parseArgs(argv) {
 }
 
 const KEYS = {
-  'dispatch-id': 'dispatchId', 'bot-id': 'botId', 'item-id': 'itemId', 'handoff-id': 'handoffId',
+  'dispatch-id': 'dispatchId', 'bot-id': 'botId', 'item-id': 'itemId', 'handoff-id': 'handoffId', 'room-id': 'roomId',
   'op-key': 'opKey', 'timeout-ms': 'timeoutMs', 'token-file': 'tokenFile',
 }
 
@@ -123,6 +125,10 @@ export function bodyFor(verb, raw) {
       const accept = options.accept === 'true' ? true : options.accept === 'false' ? false : null
       if (accept === null) throw new Error('--accept must be true or false')
       return { botId: options.botId, handoffId: options.handoffId, accept, ...(options.reason === undefined ? {} : { reason: options.reason }) }
+    }
+    case 'dispatch': {
+      required(options, ['botId', 'roomId', 'task'])
+      return { botId: options.botId, roomId: options.roomId, task: options.task, ...(options.repo === undefined ? {} : { repo: options.repo }), ...(options.itemId === undefined ? {} : { itemId: options.itemId }) }
     }
     default:
       throw new Error(`unknown verb ${verb}; verbs: ${VERBS.join(', ')}`)

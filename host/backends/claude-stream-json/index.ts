@@ -22,6 +22,16 @@
  * question card on the turn (`sink.onQuestion`), anything else an approval card (`sink.onApproval`);
  * nothing is ever allowed without the human. A `control_request` on stdout stays unanswered (stdin
  * is at EOF); without the channel the agent's own policy decides (`result.permission_denials`).
+ *
+ * Workers (I · workers): one worker = one such print-mode child that runs a single long turn in the
+ * worktree — `openWorker` starts `<command> [user args] <transport flags> --append-system-prompt
+ * <worker prompt>` (no prompt channel: a worker's questions and permission asks never reach the
+ * room, the CLI's own default policy decides), the task is the one stdin message, `tool_use` /
+ * sub-agent frames become progress, the `result` frame ends the run and the process is never
+ * resumed. The child's CLI token is minted for `{botId, dispatchId}`, so `bot-rooms worker-done`
+ * accepts only this worker. `host/dispatch` owns the F12 budget and the settlement; this adapter
+ * only starts the run, reports progress and tells the sink how the run ended (`ports.ts`
+ * `WorkerInput.sink`) — an abort (budget, cancel, dispose) ends the child and reports nothing.
  */
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -37,9 +47,9 @@ import type { Bot, ExternalAgentRef, Question } from '../../../shared/domain/typ
 import { newId } from '../../ids.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type QuestionOutcome, type TurnInput, type TurnOutput, type WorkerInput, type WorkerSession,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type ProgressStep, type QuestionOutcome, type TurnInput, type TurnOutput, type WorkerInput, type WorkerSession,
 } from '../../ports.ts'
-import { cliSection } from '../cli-prompt.ts'
+import { cliSection, workerCliSection } from '../cli-prompt.ts'
 import { readNdjson } from '../ndjson.ts'
 import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
 
@@ -106,6 +116,27 @@ export interface ClaudeStreamJsonLimits {
    * `postBytesMax` (64 KiB) so the post's own metadata and a non-ASCII script never push it over.
    */
   readonly askCardMaxBytes: number
+  /**
+   * A worker's run budget (F12). `host/dispatch` owns the budget and the settlement (failed + terminated); this
+   * adapter's own timer only makes sure the child is ended at the same point and never reports for it.
+   */
+  readonly workerRunMaxMs: number
+  /** A worker's frames per run past which the run fails and the child is terminated (a long run emits far more than a turn). */
+  readonly maxFramesPerWorker: number
+  /** Progress lines of a worker are merged into one card step at most this often (the card's own patch coalesce is the second stage). */
+  readonly workerProgressMinIntervalMs: number
+  /** Code units of one merged progress step; the rest is cut with an ellipsis. */
+  readonly workerProgressMaxChars: number
+  /** Progress steps one worker may write in total: a card is one post, so its steps cannot grow with a 2 h run. */
+  readonly maxProgressPerWorker: number
+  /**
+   * UTF-8 bytes all progress steps of one worker may cost its card together (each step as the card's JSON), on top of
+   * `maxProgressPerWorker`: 200 × 600 code units of CJK would be well past `postBytesMax`, and `patchCard` does not
+   * enforce it. `progressByteBudget(task)` derives the per-worker figure from the card's task text.
+   */
+  readonly maxProgressBytesPerWorker: number
+  /** Bytes `progressByteBudget` keeps free for the card's own fields and the post's metadata. */
+  readonly progressCardReserveBytes: number
 }
 
 export const CLAUDE_STREAM_JSON_LIMITS: ClaudeStreamJsonLimits = {
@@ -121,6 +152,13 @@ export const CLAUDE_STREAM_JSON_LIMITS: ClaudeStreamJsonLimits = {
   maxPromptsPerTurn: 64,
   promptSummaryMaxChars: 600,
   askCardMaxBytes: 48 * 1024,
+  workerRunMaxMs: LIMITS.workerRunMaxMs,
+  maxFramesPerWorker: 500_000,
+  workerProgressMinIntervalMs: LIMITS.progressCoalesceMs,
+  workerProgressMaxChars: 600,
+  maxProgressPerWorker: 200,
+  maxProgressBytesPerWorker: 40 * 1024,
+  progressCardReserveBytes: 8 * 1024,
 }
 
 export interface ClaudeStreamJsonBackendOptions {
@@ -275,13 +313,18 @@ export function buildStreamJsonArgs(parts: {
   readonly sessionId: string | undefined
   /** S2: the private `--mcp-config` file; defined → the prompt channel flags are added and a user's own pair is dropped. */
   readonly promptConfig?: string | undefined
+  /**
+   * A worker run: no prompt channel is added, but a user's own `--mcp-config` / `--permission-prompt-tool` is dropped
+   * all the same — they would hand the worker its own MCP tools and a way to ask, which a worker must not have.
+   */
+  readonly worker?: boolean | undefined
   readonly onDrop?: ((flag: string) => void) | undefined
   readonly onKeep?: ((flag: string, of: string) => void) | undefined
 }): string[] {
   const prompt = parts.promptConfig === undefined ? [] : ['--mcp-config', parts.promptConfig, '--permission-prompt-tool', PERMISSION_PROMPT_TOOL]
   return [
     parts.command,
-    ...userArgsOf(parts.userArgs, parts.onDrop, parts.promptConfig === undefined ? new Set() : PROMPT_OWNED_FLAGS, parts.onKeep),
+    ...userArgsOf(parts.userArgs, parts.onDrop, parts.promptConfig === undefined && parts.worker !== true ? new Set() : PROMPT_OWNED_FLAGS, parts.onKeep),
     ...STREAM_JSON_TRANSPORT_FLAGS,
     ...prompt,
     '--append-system-prompt', parts.persona,
@@ -468,16 +511,221 @@ export function joinTextBlocks(blocks: readonly string[]): string {
 export function resultVerdict(frame: Record<string, unknown>, textBlocks: readonly string[]): TurnVerdict {
   const terminal = frame.terminal_reason
   if (typeof terminal === 'string' && terminal.startsWith('aborted')) return { kind: 'cancelled', cause: `agent aborted the turn (${terminal})` }
-  const subtype = typeof frame.subtype === 'string' ? frame.subtype : 'unknown'
-  if (frame.is_error === true) {
-    const errors = Array.isArray(frame.errors) ? frame.errors.filter((item: unknown): item is string => typeof item === 'string') : []
-    const detail = errors.length > 0 ? errors.join(' | ') : typeof frame.result === 'string' ? frame.result.trim() : ''
-    return { kind: 'failure', reason: `${subtype}${detail.length > 0 ? `: ${detail}` : ''}` }
-  }
+  if (frame.is_error === true) return { kind: 'failure', reason: resultErrorReason(frame) }
   const text = joinTextBlocks(textBlocks).trim()
   if (text.length > 0) return { kind: 'success', text }
   const fallback = typeof frame.result === 'string' ? frame.result.trim() : ''
-  return fallback.length > 0 ? { kind: 'success', text: fallback } : { kind: 'failure', reason: `${subtype}: the agent finished its turn without a text reply` }
+  return fallback.length > 0 ? { kind: 'success', text: fallback } : { kind: 'failure', reason: `${typeof frame.subtype === 'string' ? frame.subtype : 'unknown'}: the agent finished its turn without a text reply` }
+}
+
+/** The CLI's own text of an error `result`: `errors[]`, else the frame's `result` (`Orca claude-result-outcome.ts:5-25`). */
+function resultErrorReason(frame: Record<string, unknown>): string {
+  const subtype = typeof frame.subtype === 'string' ? frame.subtype : 'unknown'
+  const errors = Array.isArray(frame.errors) ? frame.errors.filter((item: unknown): item is string => typeof item === 'string') : []
+  const detail = errors.length > 0 ? errors.join(' | ') : typeof frame.result === 'string' ? frame.result.trim() : ''
+  return `${subtype}${detail.length > 0 ? `: ${detail}` : ''}`
+}
+
+export type WorkerVerdict = { readonly kind: 'idle' } | { readonly kind: 'error'; readonly reason: string }
+
+/**
+ * How a worker's run ended, for `sink.onStatus` (`ports.ts` `WorkerInput.sink`): a clean `result` is
+ * `idle` — the run ended, and whether a `worker_done` landed is `host/dispatch`'s to know (a status
+ * after a report is a no-op there). An aborted / error result, or a non-zero exit after one, is an
+ * error with the CLI's own text.
+ */
+export function workerVerdict(frame: Record<string, unknown>, exit: SubprocessOutcomeLike | undefined): WorkerVerdict {
+  const terminal = frame.terminal_reason
+  if (typeof terminal === 'string' && terminal.startsWith('aborted')) return { kind: 'error', reason: `agent aborted the run (${terminal})` }
+  if (frame.is_error === true) return { kind: 'error', reason: resultErrorReason(frame) }
+  if (exit !== undefined && exit.exitCode !== 0) return { kind: 'error', reason: `claude stream-json exited ${exitStatus(exit)} after its result frame` }
+  return { kind: 'idle' }
+}
+
+/**
+ * The appended system prompt of a worker. The bot's name is the whole persona (no SOUL, no memory:
+ * a worker is not the bot), the worker rules come next — a question or permission ask of a worker
+ * never reaches the room — then the CLI verbs with the dispatch id the child's token is bound to.
+ * The task is the stdin message, so it is not repeated here.
+ */
+export function workerPrompt(parts: { readonly botName: string; readonly worktreePath: string; readonly cliPath: string | undefined; readonly dispatchId: string }): string {
+  return [
+    `You are "${parts.botName}", a member of a bot room in dsh-bot-rooms, dispatched here as a worker. Work only inside the current working directory (a git worktree prepared for this task: ${parts.worktreePath}).`,
+    'You are a worker: you cannot ask the human anything. A question or a permission request of yours never reaches the room and is not answered — do not use AskUserQuestion and do not wait for an approval; when a step needs one, say so in your report and continue another way. Do not dispatch other workers.',
+    parts.cliPath === undefined
+      ? 'When finished (or failed) report exactly once in your final reply, as the last thing you do: the outcome (succeeded or failed) and in three sentences what you did, what you found, what remains.'
+      : workerCliSection(parts.cliPath, parts.dispatchId),
+  ].join('\n\n')
+}
+
+/** One line of progress text: invisible characters removed, line breaks folded, cut with an ellipsis (a card step is read as one line). */
+function progressLine(text: unknown, max: number): string {
+  const flat = typeof text === 'string' ? stripInvisible(text).replace(/\s+/gu, ' ').trim() : ''
+  return flat.length <= max ? flat : `${flat.slice(0, Math.max(1, max - 1))}…`
+}
+
+/** The field of a tool input a human recognises on a progress card (the command, the file…). */
+function toolDetailOf(input: unknown, max: number): string {
+  if (!isRecord(input)) return ''
+  for (const key of ['command', 'file_path', 'path', 'pattern', 'url', 'description']) {
+    if (typeof input[key] === 'string' && (input[key] as string).trim().length > 0) return progressLine(input[key], max)
+  }
+  return ''
+}
+
+/** Text of a `tool_result` content (a string, or the CLI's content blocks). */
+function toolResultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.filter(isRecord).filter((block) => block.type === 'text' && typeof block.text === 'string').map((block) => block.text as string).join(' ')
+}
+
+/**
+ * The progress lines one root or sub-agent frame contributes to a worker's card: `tool_use` (with
+ * the recognisable input field), the agent's own narration, a failed `tool_result`, a permission
+ * request nobody answers. Root text is the agent's narration; a sub-agent's frames (they carry a
+ * `parent_tool_use_id`) are marked as such so the card never reads like the worker itself.
+ */
+export function workerProgressLines(frame: Record<string, unknown>, maxChars: number = CLAUDE_STREAM_JSON_LIMITS.workerProgressMaxChars): string[] {
+  const lines: string[] = []
+  const content = isRecord(frame.message) && Array.isArray(frame.message.content) ? frame.message.content : []
+  const root = isRootFrame(frame)
+  if (frame.type === 'assistant') {
+    for (const block of content) {
+      if (!isRecord(block)) continue
+      if (block.type === 'tool_use') {
+        const name = typeof block.name === 'string' && block.name.length > 0 ? block.name : 'other'
+        const detail = toolDetailOf(block.input, 160)
+        lines.push(`${root ? 'tool' : 'sub-agent tool'}: ${name}${detail.length > 0 ? ` · ${detail}` : ''}`)
+      } else if (block.type === 'text' && typeof block.text === 'string') {
+        const text = progressLine(block.text, maxChars)
+        if (text.length > 0) lines.push(root ? text : `sub-agent: ${text}`)
+      }
+    }
+  } else if (frame.type === 'user') {
+    for (const block of content) {
+      if (!isRecord(block) || block.type !== 'tool_result' || block.is_error !== true) continue
+      const text = progressLine(toolResultText(block.content), maxChars)
+      if (text.length > 0) lines.push(`${root ? 'tool error' : 'sub-agent tool error'}: ${text}`)
+    }
+  } else if (frame.type === 'control_request') {
+    lines.push('permission request received (not answered by the room)')
+  }
+  return lines
+}
+
+/** One line naming every tool the CLI's own policy refused during the run (`result.permission_denials`), with its count. */
+export function denialLine(frame: Record<string, unknown>): string | undefined {
+  const denials = Array.isArray(frame.permission_denials) ? frame.permission_denials.filter(isRecord) : []
+  if (denials.length === 0) return undefined
+  const counts = new Map<string, number>()
+  for (const denial of denials) {
+    const name = typeof denial.tool_name === 'string' && denial.tool_name.length > 0 ? denial.tool_name : 'other'
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return `permission refused by the CLI (a worker's asks never reach the room): ${[...counts].map(([name, count]) => `${name} ×${String(count)}`).join(', ')}`
+}
+
+export interface ProgressCoalescer {
+  /** Buffers one line; the next emit is at most `minIntervalMs` after the previous one. */
+  push(text: string): void
+  /** Emits what is buffered now (called by the timer and before the run's end is reported). */
+  flush(): Promise<void>
+  /** Steps emitted so far. */
+  readonly steps: number
+}
+
+/**
+ * The UTF-8 bytes one step costs its card as the card's JSON (`{at,text}` plus the comma): what `postBytesMax` counts
+ * once the card is part of a post.
+ */
+function stepBytes(step: ProgressStep): number {
+  return Buffer.byteLength(JSON.stringify(step), 'utf8') + 1
+}
+
+/** Cuts a step's text to `maxChars` code units, then to `maxBytes` UTF-8 bytes, each cut marked with an ellipsis. */
+export function cutProgressText(text: string, maxChars: number, maxBytes: number): string {
+  const byChars = text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`
+  if (Buffer.byteLength(byChars, 'utf8') <= maxBytes) return byChars
+  // At most `maxBytes` code units can fit `maxBytes` bytes; walk back to a whole character, leaving room for the ellipsis.
+  let end = Math.max(0, maxBytes)
+  while (end > 0 && Buffer.byteLength(`${byChars.slice(0, end)}…`, 'utf8') > maxBytes) end -= 1
+  return end === 0 ? '…' : `${byChars.slice(0, end)}…`
+}
+
+/**
+ * The byte budget of one worker's progress steps: `postBytesMax` minus what the card's task text costs the post twice
+ * (the post text and the card's `task`) and a reserve for the post's metadata and the card's other fields. A task that
+ * nearly fills a post by itself leaves the floor; the steps past the budget are cut, then dropped with one log line.
+ */
+export function progressByteBudget(task: string, limits: Pick<ClaudeStreamJsonLimits, 'maxProgressBytesPerWorker' | 'progressCardReserveBytes'> = CLAUDE_STREAM_JSON_LIMITS, postBytesMax: number = LIMITS.postBytesMax): number {
+  return Math.max(4 * 1024, Math.min(limits.maxProgressBytesPerWorker, postBytesMax - 2 * Buffer.byteLength(task, 'utf8') - limits.progressCardReserveBytes))
+}
+
+/**
+ * Bounded progress for a long run (design 4.3 "worker 进度", A4.1): lines buffered within one
+ * interval become one card step; every step is cut to `maxChars` and to the bytes still free under
+ * `maxBytes`; past `maxSteps` or `maxBytes` the rest is dropped with one log line — a card is one
+ * post (64 KiB) and a 2 h run must not be able to outgrow it. A sink that rejects (the dispatch
+ * already settled) is logged, never thrown into the reader loop, and steps are emitted in order.
+ */
+export function createProgressCoalescer(options: {
+  readonly emit: (step: ProgressStep) => Promise<void>
+  readonly minIntervalMs: number
+  readonly maxChars: number
+  readonly maxSteps: number
+  /** UTF-8 bytes every emitted step may cost together (as the card's JSON; see `progressByteBudget`). */
+  readonly maxBytes: number
+  readonly now?: (() => number) | undefined
+  readonly onDropped?: ((reason: string) => void) | undefined
+}): ProgressCoalescer {
+  const now = options.now ?? (() => Date.now())
+  let buffer: string[] = []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let steps = 0
+  let bytes = 0
+  let capped = false
+  let chain: Promise<void> = Promise.resolve()
+  const flush = async (): Promise<void> => {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    if (buffer.length === 0) { await chain; return }
+    const texts = buffer
+    buffer = []
+    // What this step may spend on its text: the budget less the steps so far and this step's own JSON (less than the ellipsis → nothing fits).
+    const free = options.maxBytes - bytes - stepBytes({ at: now(), text: '' })
+    const cap = steps >= options.maxSteps
+      ? `more than ${String(options.maxSteps)} progress steps in one worker run; the rest is not shown`
+      : free < Buffer.byteLength('…', 'utf8') ? `the progress of this worker run reached ${String(options.maxBytes)} bytes on its card; the rest is not shown` : undefined
+    if (cap !== undefined) {
+      if (!capped) {
+        capped = true
+        options.onDropped?.(cap)
+      }
+      await chain
+      return
+    }
+    steps += 1
+    const at = now()
+    const step: ProgressStep = { at, text: cutProgressText(texts.join('\n'), options.maxChars, free) }
+    bytes += stepBytes(step)
+    chain = chain
+      .then(() => options.emit(step))
+      .catch((error: unknown) => { options.onDropped?.(`the progress sink rejected a step: ${causeOf(error)}`) })
+    await chain
+  }
+  return {
+    push(text) {
+      if (capped) return
+      buffer.push(text)
+      if (timer === undefined) {
+        timer = setTimeout(() => { timer = undefined; void flush() }, options.minIntervalMs)
+        timer.unref?.()
+      }
+    },
+    flush,
+    get steps() { return steps },
+  }
 }
 
 /** `code 1` / `signal SIGTERM` for a failure reason (Orca `claude-stream-json-exit-error.ts:32-81`). */
@@ -495,6 +743,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
   const log = options.log ?? (() => undefined)
   const forwardStderr = options.forwardStderr ?? ((chunk: string) => { process.stderr.write(chunk) })
   const bindings = new Map<string, Binding>()
+  /** Live workers by dispatch id: one long child each; gone from here when the run ended. */
+  const workers = new Map<string, WorkerLive>()
   const outputs = new Map<string, string>()
   const cliSections = new Map<string, string>()
 
@@ -521,14 +771,21 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
 
   /* ------------------------------------------------------------------ teardown ladder */
 
-  /** stdin EOF (already the case mid-turn) → `terminate()` → a bounded wait for the managed range. */
+  /**
+   * How long a teardown may take at most: the spawn seam sends SIGKILL `terminateGraceMs` after `terminate()`
+   * (`deepseek-harness packages/subprocess/subprocess-local/src/spawn.ts:372-375`), so the wait must outlast that
+   * escalation for the kill to be observed instead of reported as a failure the moment it lands.
+   */
+  const teardownWaitMs = limits.terminateGraceMs * 2
+
+  /** stdin EOF (already the case mid-turn) → `terminate()` → a bounded wait that covers the seam's SIGKILL escalation. */
   async function terminateChild(child: SubprocessHandleLike): Promise<Error[]> {
     const failures: Error[] = []
     child.stdin?.end()
     child.terminate()
     try {
-      if (!await child.waitForExit(AbortSignal.timeout(limits.terminateGraceMs))) {
-        failures.push(new Error(`the child did not exit within ${String(limits.terminateGraceMs)} ms after terminate()`))
+      if (!await child.waitForExit(AbortSignal.timeout(teardownWaitMs))) {
+        failures.push(new Error(`the child did not exit within ${String(teardownWaitMs)} ms after terminate()`))
       }
     } catch (error) {
       failures.push(toError(error))
@@ -700,6 +957,43 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       : outcome === PROMPT_TIMED_OUT ? denyReply('the room did not decide in time') : promptOutcomeReply(request, outcome, asked)
   }
 
+  /* ------------------------------------------------------------------ stderr of one child */
+
+  /**
+   * The child's stderr: forwarded to the console per line (redacted — a token split across two
+   * chunks would slip through a per-chunk replace) and the tail kept for a failure reason. Both
+   * the turn and the worker run read the same pipes this way.
+   */
+  function tapStderr(child: SubprocessHandleLike, context: { readonly botId: string; readonly redact: (text: string) => string }): { readonly tail: () => string; readonly flush: () => void } {
+    let tail = ''
+    let carry = ''
+    const forward = (text: string): void => {
+      const at = text.lastIndexOf('\n')
+      if (at === -1) {
+        carry += text
+        return
+      }
+      const complete = `${carry}${text.slice(0, at + 1)}`
+      carry = text.slice(at + 1)
+      forwardStderr(context.redact(complete))
+    }
+    const flush = (): void => {
+      if (carry.length === 0) return
+      const rest = carry
+      carry = ''
+      forwardStderr(context.redact(rest))
+    }
+    child.stderr?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString()
+      tail = `${tail}${text}`.slice(-limits.stderrTailMaxChars)
+      forward(text)
+    })
+    child.stderr?.on('end', flush)
+    child.stderr?.on('close', flush)
+    child.stderr?.on('error', (error: Error) => { log('backend.stderrFailed', { botId: context.botId, reason: causeOf(error) }) })
+    return { tail: () => tail, flush }
+  }
+
   /* ------------------------------------------------------------------ one turn = one child */
 
   /** Spawns the child, writes the turn, reads stdout to its end and settles on the `result` frame (or the exit). */
@@ -732,25 +1026,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     void child.done.then(revokeToken, revokeToken)
     target.child = child
     target.lastSawInit = false
-    let stderrTail = ''
-    // The forwarded copy is redacted per line: a token split across two chunks would slip through a per-chunk replace.
-    let stderrCarry = ''
-    const forwardStderrLine = (text: string): void => {
-      const at = text.lastIndexOf('\n')
-      if (at === -1) {
-        stderrCarry += text
-        return
-      }
-      const complete = `${stderrCarry}${text.slice(0, at + 1)}`
-      stderrCarry = text.slice(at + 1)
-      forwardStderr(redact(complete))
-    }
-    const flushStderr = (): void => {
-      if (stderrCarry.length === 0) return
-      const rest = stderrCarry
-      stderrCarry = ''
-      forwardStderr(redact(rest))
-    }
+    const stderrTap = tapStderr(child, { botId, redact })
     let terminating: Promise<Error[]> | undefined
     const aborted = Promise.withResolvers<void>()
     const onAbort = (): void => {
@@ -762,14 +1038,6 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     if (controller.signal.aborted) onAbort()
     try {
       if (child.stdin === undefined || child.stdout === undefined) throw new TurnFailed('subprocess implementation dropped a piped protocol stream')
-      child.stderr?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString()
-        stderrTail = `${stderrTail}${text}`.slice(-limits.stderrTailMaxChars)
-        forwardStderrLine(text)
-      })
-      child.stderr?.on('end', flushStderr)
-      child.stderr?.on('close', flushStderr)
-      child.stderr?.on('error', (error: Error) => { log('backend.stderrFailed', { botId, reason: causeOf(error) }) })
       child.stdin.on('error', (error: Error) => { log('backend.stdinFailed', { botId, reason: redact(causeOf(error)) }) })
       log('backend.spawn', { botId, kind, resumed: resumeId !== undefined })
 
@@ -866,11 +1134,11 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         // The reply becomes a room post: the token is replaced even here (it would otherwise sit in a persisted post).
         return redact(verdict.text)
       }
-      const tail = redact(stderrTail).trim()
+      const tail = redact(stderrTap.tail()).trim()
       throw new TurnFailed(`claude stream-json exited ${exitStatus(exit)} without a result frame${tail.length > 0 ? `: ${tail}` : ''}`)
     } finally {
       // A child torn down mid-line leaves the rest of its last stderr line here; it is still the console's to see (redacted).
-      flushStderr()
+      stderrTap.flush()
       controller.signal.removeEventListener('abort', onAbort)
       target.child = undefined
       // S2: the turn is over either way — every pending prompt request settles with a deny, and the config file (with the child's token) goes.
@@ -881,6 +1149,119 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
   }
 
   let unloaded = false
+
+  /* ------------------------------------------------------------------ worker = one long turn */
+
+  interface WorkerLive {
+    readonly controller: AbortController
+    /** Settles when the run ended and its status was reported (or was withheld after a cancel). */
+    readonly settled: Promise<void>
+  }
+
+  /** Reads the worker child's stdout to its end and returns how the run ended; undefined after the budget, a cancel or a dispose (never reported). */
+  async function runWorkerChild(live: WorkerLive, context: {
+    readonly botId: string
+    readonly kind: ClaudeStreamJsonKind
+    readonly command: string
+    readonly child: SubprocessHandleLike
+    readonly task: string
+    readonly coalescer: ProgressCoalescer
+    readonly redact: (text: string) => string
+  }): Promise<BackendStatus | undefined> {
+    const { botId, child, kind } = context
+    let terminating: Promise<Error[]> | undefined
+    const aborted = Promise.withResolvers<void>()
+    const onAbort = (): void => {
+      aborted.resolve()
+      terminating ??= terminateChild(child)
+      void terminating.then((failures) => { reportTeardownFailures(botId, context.redact, failures) })
+    }
+    live.controller.signal.addEventListener('abort', onAbort, { once: true })
+    if (live.controller.signal.aborted) onAbort()
+    const stderrTap = tapStderr(child, { botId, redact: context.redact })
+    try {
+      if (child.stdin === undefined || child.stdout === undefined) throw new TurnFailed('subprocess implementation dropped a piped protocol stream')
+      child.stdin.on('error', (error: Error) => { log('backend.stdinFailed', { botId, reason: context.redact(causeOf(error)) }) })
+      const state = { result: undefined as Record<string, unknown> | undefined, badConsecutive: 0, failure: undefined as Error | undefined }
+      const countBad = (message: string): boolean => {
+        state.badConsecutive += 1
+        log('backend.badFrame', { botId, kind, message: context.redact(message), consecutive: state.badConsecutive })
+        if (state.badConsecutive < limits.maxConsecutiveBadFrames) return true
+        state.failure = new TurnFailed(`${String(state.badConsecutive)} consecutive bad stream-json frames: ${context.redact(message)}`)
+        return false
+      }
+      const reading = readNdjson(child.stdout, {
+        maxLineBytes: limits.maxLineBytes,
+        maxLines: limits.maxFramesPerWorker,
+        onLine: (line) => {
+          if (state.result !== undefined) return true
+          if (line.oversize) return countBad(`a frame exceeds ${String(limits.maxLineBytes)} bytes`)
+          let frame: unknown
+          try {
+            frame = JSON.parse(line.text)
+          } catch (error) {
+            return countBad(`unparseable JSON: ${causeOf(error)}`)
+          }
+          if (!isRecord(frame)) return countBad('a frame is not a JSON object')
+          state.badConsecutive = 0
+          // Every text that reaches the room as a card goes through the redactor first: the worker may echo its token into its narration or a failed command.
+          for (const text of workerProgressLines(frame, limits.workerProgressMaxChars)) context.coalescer.push(context.redact(text))
+          if (frame.type === 'result' && isRootFrame(frame)) {
+            state.result = frame
+            log('backend.result', { botId, kind, subtype: typeof frame.subtype === 'string' ? frame.subtype : 'unknown', isError: frame.is_error === true, ...(typeof frame.num_turns === 'number' ? { numTurns: frame.num_turns } : {}) })
+          }
+          return true
+        },
+      }).then((read) => {
+        if (read.truncated && state.failure === undefined) state.failure = new TurnFailed(`stream-json frame budget exceeded (${String(limits.maxFramesPerWorker)} frames)`)
+      }).catch((error: unknown) => {
+        // A stdout destroyed by a cancel is expected; anything else is the run's failure.
+        if (!live.controller.signal.aborted && state.failure === undefined) state.failure = toError(error)
+      })
+      // The task is the one message of this child, then EOF: the worker runs its turn and exits (print.ts:4346-4362).
+      child.stdin.write(`${JSON.stringify(userMessage(context.task, undefined))}\n`)
+      child.stdin.end()
+      const end = await Promise.race([
+        reading.then(async (): Promise<{ readonly kind: 'read'; readonly exit: SubprocessOutcomeLike | undefined }> => {
+          if (state.failure !== undefined) {
+            reportTeardownFailures(botId, context.redact, await (terminating ?? terminateChild(child)))
+            return { kind: 'read', exit: undefined }
+          }
+          return { kind: 'read', exit: await Promise.race([child.done, sleep(limits.exitGraceMs).then(() => undefined)]) }
+        }),
+        aborted.promise.then(() => ({ kind: 'aborted' as const, exit: undefined })),
+      ]).catch((error: unknown) => {
+        throw new TurnFailed(`spawning ${context.command} failed: ${context.redact(causeOf(error))}`)
+      })
+      if (end.kind === 'aborted' || live.controller.signal.aborted) {
+        // Budget, cancel, dispose: the adapter only ends the child and reports nothing — `host/dispatch` owns the F12
+        // settlement (failed + a terminated card) and a cancel is settled by the caller. The teardown is awaited first, so the
+        // session's cancel() and dispose() resolve once the child is really gone, like the turn path does.
+        reportTeardownFailures(botId, context.redact, await (terminating ?? []))
+        return undefined
+      }
+      if (state.failure !== undefined) throw state.failure
+      const exit = end.exit
+      if (exit === undefined) {
+        // The frames are in but the child lingers on: the result stands, the child does not.
+        log('backend.exitForced', { botId, kind })
+        reportTeardownFailures(botId, context.redact, await terminateChild(child))
+      } else if (state.result === undefined || exit.exitCode !== 0) {
+        log(state.result === undefined ? 'backend.exitWithoutResult' : 'backend.exitNonZero', { botId, kind, exitCode: exit.exitCode, signal: exit.signal })
+      }
+      if (state.result === undefined) {
+        const tail = context.redact(stderrTap.tail()).trim()
+        return { kind: 'error', reason: `claude stream-json exited ${exitStatus(exit)} without a result frame${tail.length > 0 ? `: ${tail}` : ''}` }
+      }
+      const denial = denialLine(state.result)
+      if (denial !== undefined) context.coalescer.push(context.redact(denial))
+      return workerVerdict(state.result, exit)
+    } finally {
+      // A child torn down mid-line leaves the rest of its last stderr line here; it is still the console's to see (redacted).
+      stderrTap.flush()
+      live.controller.signal.removeEventListener('abort', onAbort)
+    }
+  }
 
   /**
    * The binding a cached session delivers through. turns keeps one `BackendSession` per bot for the
@@ -944,7 +1325,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         const inflight = bindings.get(snapshot.botId)?.inflight
         if (inflight === undefined) return
         inflight.abort(cause)
-        await Promise.race([bindings.get(snapshot.botId)?.settled ?? Promise.resolve(), sleep(limits.terminateGraceMs + 50)])
+        await Promise.race([bindings.get(snapshot.botId)?.settled ?? Promise.resolve(), sleep(teardownWaitMs + 50)])
       },
     }
   }
@@ -989,9 +1370,96 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       return sessionOf(target)
     },
 
-    async openWorker(_input: BotBackendInput, _worker: WorkerInput): Promise<WorkerSession> {
-      // v1: a worker needs its own session and a 2 h run; the per-turn process model here does not carry it yet.
-      throw new BackendOpenError('config', false, 'claude stream-json workers are not supported yet')
+    async openWorker(input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession> {
+      const bot = input.bot
+      const botId = bot.id
+      const agent: ExternalAgentRef | { readonly kind: 'dsh-agent' } = bot.agent
+      if (!('command' in agent) || !kinds.includes(agent.kind as ClaudeStreamJsonKind)) {
+        throw new BackendOpenError('config', false, `bot ${botId} is not a ${kinds.join(' / ')} bot`)
+      }
+      if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
+      if (agent.command.trim().length === 0) throw new BackendOpenError('config', false, `bot ${botId} has an empty ${agent.kind} command`)
+      // The dispatch id is the worker's identity: its CLI token is minted for it, so `worker-done` cannot be called for another dispatch.
+      const dispatchId = worker.dispatchId
+      if (dispatchId === undefined) throw new BackendOpenError('config', false, `a ${agent.kind} worker needs its dispatch id`)
+      if (unloaded) throw new BackendOpenError('config', false, `the ${agent.kind} backend is disposed`)
+      try {
+        await mkdir(worker.worktreePath, { recursive: true })
+      } catch (error) {
+        throw new BackendOpenError('config', false, `working directory ${worker.worktreePath}: ${causeOf(error)}`)
+      }
+      // dispose() only ends the workers already in the map; an open that crossed the mkdir await while the plugin was
+      // unloading must not spawn now (nothing would ever end that child). From here to `workers.set` there is no await.
+      if (unloaded) throw new BackendOpenError('config', false, `the ${agent.kind} backend is disposed`)
+      // One token for this child only: bound to the bot and the dispatch, revoked when the child exits.
+      const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId }, options.issueToken)
+      const redact = redactor(spawned.token)
+      const argv = buildStreamJsonArgs({
+        command: agent.command, userArgs: agent.args, sessionId: undefined, worker: true,
+        persona: workerPrompt({ botName: bot.name, worktreePath: worker.worktreePath, cliPath: options.cliPath, dispatchId }),
+        onDrop: (flag) => { log('backend.ownedFlagDropped', { botId, kind: agent.kind, flag }) },
+        onKeep: (flag, of) => { log('backend.ownedFlagKeptAsValue', { botId, kind: agent.kind, flag, of }) },
+      })
+      let child: SubprocessHandleLike
+      try {
+        child = options.spawn({ argv, cwd: worker.worktreePath, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }, graceMs: limits.terminateGraceMs, env: spawned.env })
+      } catch (error) {
+        revoke(spawned.token)
+        throw new BackendOpenError('spawn', true, redact(causeOf(error)))
+      }
+      void child.done.then(() => revoke(spawned.token), () => revoke(spawned.token))
+      const controller = new AbortController()
+      const settled = Promise.withResolvers<void>()
+      const coalescer = createProgressCoalescer({
+        emit: (step) => worker.sink.onProgress(step),
+        minIntervalMs: limits.workerProgressMinIntervalMs,
+        maxChars: limits.workerProgressMaxChars,
+        maxSteps: limits.maxProgressPerWorker,
+        maxBytes: progressByteBudget(worker.task, limits),
+        now,
+        onDropped: (reason) => { log('worker.progressDropped', { botId, dispatchId, reason: redact(reason) }) },
+      })
+      const live: WorkerLive = { controller, settled: settled.promise }
+      let ended = false
+      const finish = async (status: BackendStatus | undefined): Promise<void> => {
+        if (ended) return
+        ended = true
+        clearTimeout(timer)
+        // The last lines reach the card before the status settles it (host/dispatch flushes its own buffer the same way).
+        await coalescer.flush()
+        workers.delete(dispatchId)
+        if (status !== undefined) {
+          try { worker.sink.onStatus(status) } catch (error) { log('worker.statusFailed', { botId, dispatchId, reason: redact(causeOf(error)) }) }
+        }
+        settled.resolve()
+      }
+      // F12 in the adapter too, like cli-acp and dsh-agent: host/dispatch owns the budget and the settlement, this only ends the
+      // child at the same point — the abort is never reported (the run then returns undefined).
+      const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)
+      timer.unref?.()
+      workers.set(dispatchId, live)
+      log('worker.open', { botId, kind: agent.kind, dispatchId })
+      void (async () => {
+        let status: BackendStatus | undefined
+        try {
+          status = await runWorkerChild(live, { botId, kind: agent.kind as ClaudeStreamJsonKind, command: agent.command, child, task: worker.task, coalescer, redact })
+        } catch (error) {
+          // A `TurnFailed` carries its own text (`TurnFailed: …` is only the Error wrapper's prefix).
+          const reason = error instanceof TurnFailed ? error.reason : causeOf(error)
+          log('worker.failed', { botId, dispatchId, reason: redact(reason) })
+          status = controller.signal.aborted ? undefined : { kind: 'error', reason: redact(reason) }
+        } finally {
+          await finish(status)
+        }
+      })()
+      return {
+        async cancel(cause) {
+          clearTimeout(timer)
+          controller.abort(new TurnCancelled(cause))
+          // The run resolves after the child's teardown (bounded by the SIGKILL escalation), so a cancel outlives the child.
+          await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
+        },
+      }
     },
 
     async probeReply(_bot, operationId): Promise<ProbeReply> {
@@ -1022,9 +1490,17 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     async dispose(): Promise<void> {
       unloaded = true
       const failures: Error[] = []
+      // A worker's run is never reported after a dispose (the sink's dispatch is gone with the plugin). Every worker is
+      // aborted first and awaited together: each teardown may take the whole SIGKILL escalation.
+      const liveWorkers = [...workers]
+      for (const [, live] of liveWorkers) live.controller.abort(new TurnCancelled('plugin disposed'))
+      await Promise.all(liveWorkers.map(async ([dispatchId, live]) => {
+        await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
+        if (workers.has(dispatchId)) log('worker.disposeIncomplete', { dispatchId })
+      }))
       for (const target of [...bindings.values()]) {
         target.inflight?.abort('plugin disposed')
-        if (target.settled !== undefined) await Promise.race([target.settled, sleep(limits.terminateGraceMs + 50)])
+        if (target.settled !== undefined) await Promise.race([target.settled, sleep(teardownWaitMs + 50)])
         failures.push(...await teardown(target))
       }
       if (failures.length === 1) throw failures[0] as Error

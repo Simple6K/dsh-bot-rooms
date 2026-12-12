@@ -57,7 +57,7 @@ export interface ItemsModule extends ItemsFacade {
   /** 5.3: re-run an `opening` ask older than 30 s; post owed mails. */
   recover(): Promise<void>
   /** 4.1 wake turn body facts for `turns`. */
-  wakeInfo(eventId: string): { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string } | undefined
+  wakeInfo(eventId: string): { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string; readonly itemId: string } | undefined
   /** Immediate pump signal after an append (the timer alone adds up to 30 s). */
   kick(): void
 }
@@ -403,6 +403,7 @@ export function createItems(deps: ItemsDeps): ItemsModule {
         return {
           itemTitle: record.title,
           itemStatus: record.status,
+          itemId: record.id,
           // A human answer (design 1.5 ask row) reaches the owner's turn body as the answers themselves.
           note: typeof data.note === 'string'
             ? data.note

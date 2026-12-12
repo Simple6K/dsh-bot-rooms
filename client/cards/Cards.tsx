@@ -120,12 +120,25 @@ export function QuestionCard(props: { readonly post: PostDto; readonly t: BotRoo
 
 export function WorkerCard(props: { readonly post: PostDto; readonly t: BotRoomsTranslate }): ReactNode {
   const card = props.post.card
+  const store = useClientStore()
+  const { notify } = useToast()
   if (card === undefined || card.type !== 'worker') return null
+  // A running worker can be ended by hand (one command): the dispatch settles failed with a terminated card, the child is cancelled.
+  const dispatchId = props.post.dispatchId
+  const cancel = async (): Promise<void> => {
+    if (dispatchId === undefined) return
+    await runCommand(store, notify, { type: 'dispatch.cancel', dispatchId, reason: 'cancelled from the worker card' }, props.t, props.t('toast.dispatchCancelled'))
+  }
   return (
     <section className="br-card br-card--worker" data-bot-rooms-card="worker" data-state={card.state}>
       <header className="br-card__head"><b>{props.t('card.workerTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{card.state}</span></header>
       <div className="br-card__task">{card.task}</div>
       {card.branch !== undefined ? <div className="br-dim">{card.branch}</div> : null}
+      {card.state === 'running' && dispatchId !== undefined ? (
+        <div className="br-card__actions">
+          <button type="button" className="br-btn br-btn--sm" onClick={() => { void cancel() }}>{props.t('card.cancelWorker')}</button>
+        </div>
+      ) : null}
       {card.steps !== undefined && card.steps.length > 0 ? (
         <ol className="br-steps">
           {card.steps.map((step, index) => (

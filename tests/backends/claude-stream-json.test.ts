@@ -7,7 +7,7 @@
  * dispose and the one-turn-at-a-time defence.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +15,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { BackendOpenError, TurnCancelled, TurnFailed, type BackendSink, type ProgressStep } from '../../host/ports.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_ENV } from '../../shared/protocol/cli.ts'
-import { approvalSummaryOf, buildStreamJsonArgs, createClaudeStreamJsonBackend, joinTextBlocks, personaPrompt, resultVerdict, userArgsOf, userMessage, type ClaudeStreamJsonBackendOptions } from '../../host/backends/claude-stream-json/index.ts'
+import { approvalSummaryOf, buildStreamJsonArgs, CLAUDE_STREAM_JSON_LIMITS, createClaudeStreamJsonBackend, createProgressCoalescer, cutProgressText, denialLine, joinTextBlocks, personaPrompt, progressByteBudget, resultVerdict, userArgsOf, userMessage, workerProgressLines, workerPrompt, workerVerdict, type ClaudeStreamJsonBackendOptions } from '../../host/backends/claude-stream-json/index.ts'
 import { createNodeSpawn } from '../cli-acp/helpers/node-spawn.ts'
 
 const fakeClaude = fileURLToPath(new URL('./helpers/fake-claude.mjs', import.meta.url))
@@ -415,7 +415,7 @@ describe('claude-stream-json · sessions, tokens, lifecycle', () => {
     await assert.rejects(backend.open({ bot: botFor([]), cwd: undefined }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /no working directory/u.test(error.message))
     const noFactory = createClaudeStreamJsonBackend({ readSoul: async () => SOUL })
     await assert.rejects(noFactory.open({ bot: botFor([]), cwd: '/tmp' }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'no-factory')
-    await assert.rejects(backend.openWorker({ bot: botFor([]), cwd: '/tmp' }, { worktreePath: '/tmp', task: 't', sink: makeSink() }), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && error.message.includes('claude stream-json workers are not supported yet'))
+    await assert.rejects(backend.openWorker({ bot: botFor([]), cwd: '/tmp' }, { worktreePath: '/tmp', task: 't', sink: makeSink() }), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /worker needs its dispatch id/u.test(error.message))
   })
 
   it('a backend bound to one kind refuses the other kind', async () => {
@@ -464,5 +464,356 @@ describe('claude-stream-json · sessions, tokens, lifecycle', () => {
     assert.ok((spawn.calls[0]?.terminates ?? 0) >= 1)
     await until(() => revoked, (tokens) => tokens.length === 1, 'the token revocation')
     await assert.rejects(session.deliver(turn('op-2', 'y'), new AbortController().signal), (error: unknown) => error instanceof TurnFailed && /is disposed/u.test(error.reason))
+  })
+})
+
+/* -------------------------------------------------------------------- workers (I · workers): one long print-mode turn per dispatch */
+
+interface WorkerSink extends BackendSink {
+  readonly statuses: Array<{ readonly kind: string; readonly reason?: string }>
+  readonly progress: ProgressStep[]
+}
+
+function workerSink(): WorkerSink {
+  const sink = {
+    statuses: [] as Array<{ readonly kind: string; readonly reason?: string }>,
+    progress: [] as ProgressStep[],
+    onStatus: (state: Parameters<BackendSink['onStatus']>[0]): void => { sink.statuses.push(state) },
+    onApproval: () => Promise.resolve('unavailable' as const),
+    onProgress: async (step: ProgressStep): Promise<void> => { sink.progress.push(step) },
+  }
+  return sink
+}
+
+const workerInput = (worktreePath: string, sink: BackendSink, task = 'make the tests green') => ({ worktreePath, task, dispatchId: 'disp_1', sink })
+/** The `describe` reports once; the run is over when it did (or was cancelled — then never). */
+const statusOf = (sink: WorkerSink): Promise<Array<{ readonly kind: string; readonly reason?: string }>> => until(() => sink.statuses, (all) => all.length > 0, 'the worker status')
+const WORKER_LIMITS = { ...LIMITS, workerProgressMinIntervalMs: 400 }
+
+describe('claude-stream-json · workers', () => {
+  it('pure helpers: the worker prompt (bot name as the persona, no questions, the CLI verbs with the dispatch id, no task), progress lines and the run verdict', () => {
+    const prompt = workerPrompt({ botName: 'Ada', worktreePath: '/repo/.agents/worktrees/bot-rooms-disp_1', cliPath: '/pkg/bin/bot-rooms.mjs', dispatchId: 'disp_1' })
+    assert.match(prompt, /^You are "Ada"/u)
+    assert.match(prompt, /cannot ask the human anything/u)
+    assert.match(prompt, /do not use AskUserQuestion/u)
+    assert.match(prompt, /\/repo\/\.agents\/worktrees\/bot-rooms-disp_1/u)
+    assert.match(prompt, /progress --dispatch-id disp_1/u)
+    assert.match(prompt, /worker-done --dispatch-id disp_1/u)
+    assert.match(prompt, /DSH_BOT_ROOMS_TOKEN/u)
+    assert.doesNotMatch(prompt, /item-update|memory-write|handoff-reply/u, 'a worker is not the bot: no bot verbs')
+    assert.doesNotMatch(prompt, /MARLO|make the tests green/u, 'the task travels as the stdin message, not in the system prompt')
+    assert.doesNotMatch(prompt, /SOUL|MEMORY/u)
+    assert.match(workerPrompt({ botName: 'Ada', worktreePath: '/w', cliPath: undefined, dispatchId: 'disp_1' }), /final reply/u, 'without the CLI path the worker reports in its final text')
+
+    const lines = workerProgressLines({ type: 'assistant', message: { content: [
+      { type: 'tool_use', name: 'Bash', input: { command: 'git status', description: 'x' } },
+      { type: 'tool_use', name: 'Write', input: { file_path: '/wt/a.txt', content: 'ok' } },
+      { type: 'tool_use', name: '', input: {} },
+      { type: 'thinking', thinking: 'not shown' },
+      { type: 'text', text: '  I will\ncommit now\u202E  ' },
+    ] } }, 600)
+    assert.deepEqual(lines, ['tool: Bash · git status', 'tool: Write · /wt/a.txt', 'tool: other', 'I will commit now'])
+    assert.deepEqual(workerProgressLines({ type: 'assistant', parent_tool_use_id: 'toolu_3', message: { content: [{ type: 'text', text: 'inner' }, { type: 'tool_use', name: 'Read', input: { file_path: '/wt/b' } }] } }), ['sub-agent: inner', 'sub-agent tool: Read · /wt/b'])
+    assert.deepEqual(workerProgressLines({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', is_error: true, content: 'permissions not granted' }, { type: 'tool_result', tool_use_id: 'u', is_error: false, content: 'fine' }] } }), ['tool error: permissions not granted'])
+    assert.deepEqual(workerProgressLines({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', is_error: true, content: [{ type: 'text', text: 'blocked' }] }], parent_tool_use_id: 'toolu_3' }, parent_tool_use_id: 'toolu_3' }), ['sub-agent tool error: blocked'])
+    assert.deepEqual(workerProgressLines({ type: 'control_request', request: { subtype: 'can_use_tool' } }), ['permission request received (not answered by the room)'])
+    assert.deepEqual(workerProgressLines({ type: 'system', subtype: 'init' }), [])
+    assert.equal(workerProgressLines({ type: 'assistant', message: { content: [{ type: 'text', text: 'x'.repeat(1_000) }] } })[0]?.length, 600)
+    assert.equal(denialLine({ permission_denials: [{ tool_name: 'Write' }, { tool_name: 'Bash' }, { tool_name: 'Write' }] }), 'permission refused by the CLI (a worker\'s asks never reach the room): Write ×2, Bash ×1')
+    assert.equal(denialLine({ permission_denials: [] }), undefined)
+
+    assert.deepEqual(workerVerdict({ subtype: 'success', is_error: false }, { exitCode: 0, signal: null }), { kind: 'idle' })
+    assert.deepEqual(workerVerdict({ subtype: 'success', is_error: false }, undefined), { kind: 'idle' }, 'frames in, child lingers: the result stands')
+    assert.deepEqual(workerVerdict({ subtype: 'success', is_error: false }, { exitCode: 2, signal: null }), { kind: 'error', reason: 'claude stream-json exited code 2 after its result frame' })
+    assert.deepEqual(workerVerdict({ subtype: 'error_max_turns', is_error: true, errors: ['Reached max turns (1).'] }, { exitCode: 1, signal: null }), { kind: 'error', reason: 'error_max_turns: Reached max turns (1).' })
+    assert.deepEqual(workerVerdict({ terminal_reason: 'aborted_tools' }, { exitCode: 0, signal: null }), { kind: 'error', reason: 'agent aborted the run (aborted_tools)' })
+  })
+
+  it('the progress coalescer merges lines within the interval into one cut step, keeps the order, caps the steps and the bytes and survives a rejecting sink', async () => {
+    const steps: ProgressStep[] = []
+    const dropped: string[] = []
+    const coalescer = createProgressCoalescer({
+      emit: async (step) => { if (step.text.startsWith('boom')) throw new Error('AlreadyReported'); steps.push(step) },
+      minIntervalMs: 60, maxChars: 40, maxSteps: 3, maxBytes: 10_000, onDropped: (reason) => { dropped.push(reason) },
+    })
+    coalescer.push('a'); coalescer.push('b'); coalescer.push('c'.repeat(100))
+    assert.equal(steps.length, 0, 'nothing is emitted before the interval')
+    await coalescer.flush()
+    assert.equal(steps.length, 1)
+    assert.deepEqual(steps[0]?.text.split('\n').slice(0, 2), ['a', 'b'])
+    assert.equal(steps[0]?.text.length, 40, 'a step is cut to maxChars')
+    assert.ok((steps[0]?.text ?? '').endsWith('…'))
+    coalescer.push('boom')
+    await coalescer.flush()
+    coalescer.push('d')
+    await coalescer.flush()
+    assert.deepEqual(steps.map((step) => step.text), [`${'a\nb\n'}${'c'.repeat(35)}…`, 'd'], 'a rejecting sink drops that step only; the steps after it still go, in order')
+    assert.match(dropped[0] ?? '', /progress sink rejected a step: AlreadyReported/u)
+    coalescer.push('e')
+    await coalescer.flush()
+    assert.equal(coalescer.steps, 3, 'three steps were written (the one the sink rejected still counts)')
+    assert.equal(steps.length, 2, 'past maxSteps the rest is dropped')
+    assert.equal(dropped.length, 2)
+    assert.match(dropped[1] ?? '', /more than 3 progress steps/u)
+    coalescer.push('f')
+    assert.equal(dropped.length, 2, 'the cap is logged once')
+    await sleep(80)
+    assert.equal(steps.length, 2)
+
+    // The byte budget counts every step as the card's JSON: CJK text (3 bytes a character) is cut to the bytes still free, then dropped.
+    const cjk: ProgressStep[] = []
+    const cjkDropped: string[] = []
+    const bytes = createProgressCoalescer({
+      emit: async (step) => { cjk.push(step) }, minIntervalMs: 60, maxChars: 600, maxSteps: 200, maxBytes: 100, onDropped: (reason) => { cjkDropped.push(reason) },
+    })
+    bytes.push('进度'.repeat(20))
+    await bytes.flush()
+    assert.equal(cjk.length, 1)
+    assert.ok(cjk[0]?.text.endsWith('…'))
+    assert.ok(Buffer.byteLength(JSON.stringify(cjk[0]), 'utf8') + 1 <= 100, `the step fits the byte budget: ${String(Buffer.byteLength(JSON.stringify(cjk[0]), 'utf8'))}`)
+    bytes.push('more')
+    await bytes.flush()
+    assert.equal(cjk.length, 1, 'past maxBytes the rest is dropped')
+    assert.equal(cjkDropped.length, 1)
+    assert.match(cjkDropped[0] ?? '', /reached 100 bytes/u)
+    assert.equal(cutProgressText('abcdef', 3, 100), 'ab…')
+    assert.equal(cutProgressText('进度进度进度', 600, 10), '进度…')
+    assert.equal(cutProgressText('short', 600, 100), 'short')
+
+    const budget = progressByteBudget('make the tests green')
+    assert.equal(budget, CLAUDE_STREAM_JSON_LIMITS.maxProgressBytesPerWorker, 'a short task leaves the full step budget')
+    assert.ok(progressByteBudget('任'.repeat(8_000)) < budget && progressByteBudget('任'.repeat(8_000)) >= 4 * 1024, 'a task that nearly fills a post leaves the floor')
+    assert.equal(progressByteBudget('任'.repeat(16_000)), 4 * 1024, 'never below the floor')
+  })
+
+  it('one long turn in the worktree: argv (cwd = worktree, no prompt channel / permission / resume flags, the worker prompt), the task on stdin, merged progress, result → onStatus(idle), the token bound to the dispatch and revoked', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const worktree = mkdtempSync(join(tmpdir(), 'br-stream-json-worker-'))
+    const recordPath = join(worktree, 'record.json')
+    const minted: Array<{ readonly botId: string; readonly dispatchId: string | undefined }> = []
+    const revoked: string[] = []
+    const { backend, logs } = makeBackend(spawn, {
+      limits: WORKER_LIMITS, cliPath: '/opt/bot-rooms/bin/bot-rooms.mjs',
+      issueToken: (identity) => { minted.push(identity); return 'tk-worker-1' }, revokeToken: (token) => { revoked.push(token) },
+    })
+    t.after(() => backend.dispose())
+    t.after(() => rmSync(worktree, { recursive: true, force: true }))
+    const sink = workerSink()
+    const session = await backend.openWorker({ bot: botFor(['--mode', 'w-tools', '--model', 'fake-model', '--resume', 'someone-elses-session', '--record', recordPath]), cwd: '/tmp/elsewhere' }, workerInput(worktree, sink))
+    assert.equal(spawn.calls.length, 1, 'the worker child is spawned by openWorker (there is no deliver)')
+    const spec = spawn.calls[0]?.spec
+    assert.ok(spec !== undefined)
+    assert.equal(spec.cwd, worktree, 'the worker runs in the worktree, not in the bot cwd')
+    assert.deepEqual(spec.stdio, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
+    assert.deepEqual(spec.argv.slice(0, 12), [process.execPath, fakeClaude, '--mode', 'w-tools', '--model', 'fake-model', '--record', recordPath, '--print', '--output-format', 'stream-json', '--verbose'])
+    assert.equal(spec.argv[12], '--input-format')
+    assert.equal(spec.argv[13], 'stream-json')
+    assert.equal(spec.argv[14], '--append-system-prompt')
+    assert.equal(spec.argv.length, 16, 'nothing follows the persona: no --resume, no --mcp-config, no --permission-prompt-tool')
+    const persona = spec.argv[15] as string
+    assert.match(persona, /^You are "Ada"/u)
+    assert.match(persona, /cannot ask the human anything/u)
+    assert.match(persona, /progress --dispatch-id disp_1 --text/u)
+    assert.match(persona, /worker-done --dispatch-id disp_1 --subject/u)
+    assert.ok(spec.argv.every((arg) => !/--resume|--mcp-config|--permission-prompt-tool|--permission-mode|--dangerously-skip-permissions|--allowedTools|--tools|--bare/u.test(arg)), 'no resume, prompt-channel, tool or permission flag is ever added for a worker')
+    assert.equal(spec.argv.includes('someone-elses-session'), false, "a worker never resumes anyone's session")
+    assert.equal(spec.env?.[CLI_ENV.botId], 'bot-1')
+    assert.equal(spec.env?.[CLI_ENV.dispatchId], 'disp_1')
+    assert.equal(spec.env?.[CLI_ENV.token], 'tk-worker-1')
+    assert.ok(spec.argv.every((arg) => !arg.includes('tk-worker-1')), 'the token travels in the env, never in the argv')
+    assert.deepEqual(minted, [{ botId: 'bot-1', dispatchId: 'disp_1' }], 'the CLI token is minted for exactly this dispatch, so worker-done cannot be called for another one')
+
+    assert.deepEqual(await statusOf(sink), [{ kind: 'idle' }], 'the result frame ended the run without a report → idle (host/dispatch turns it into F14 unknown)')
+    // The fake writes its record when its stdin closes; it exists once the run ended.
+    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as { readonly argv: string[]; readonly stdinLines: string[]; readonly cwd: string }
+    // `process.cwd()` of the child is the real path (/var → /private/var on macOS).
+    assert.equal(record.cwd, realpathSync(worktree))
+    assert.equal(record.stdinLines.length, 1, 'the task is the one stdin message')
+    const message = JSON.parse(record.stdinLines[0] as string) as Record<string, unknown>
+    assert.equal(message.type, 'user')
+    assert.equal('session_id' in message, false, 'a worker session is never resumed')
+    assert.equal((message.message as { content: string }).content, 'make the tests green')
+    assert.ok(!record.stdinLines[0]?.includes('tk-worker-1'))
+    await until(() => sink.progress, (all) => all.length >= 2, 'both merged progress steps')
+    await sleep(50)
+    assert.deepEqual(sink.progress.map((step) => step.text.split('\n')), [
+      ['tool: Write · /wt/notes/worker.txt', 'tool error: permissions not granted', 'tool: Bash · mkdir -p notes && printf ok > notes/worker.txt', 'tool: Bash · git add notes/worker.txt && git commit -m "Add notes/worker.txt"', 'sub-agent: INNER sub-agent narration (reversed)'],
+      ['tool: Bash · git status', 'permission refused by the CLI (a worker\'s asks never reach the room): Write ×1'],
+    ], 'frames within one interval are one card step; a later frame starts the next; bidi characters are removed')
+    assert.ok(sink.progress.every((step) => step.text.length <= 600))
+    assert.ok(logs.some((entry) => entry.event === 'worker.open' && entry.data.dispatchId === 'disp_1'))
+    assert.ok(logs.some((entry) => entry.event === 'backend.result' && entry.data.isError === false))
+    await until(() => revoked, (tokens) => tokens.length === 1, 'the token is revoked when the child exits')
+    assert.deepEqual(revoked, ['tk-worker-1'])
+    await session.cancel('test done')
+    assert.deepEqual(sink.statuses, [{ kind: 'idle' }], 'a cancel after the run ended changes nothing')
+    assert.equal(spawn.calls[0]?.terminates ?? 0, 0, 'a run that ended by itself is not terminated')
+  })
+
+  it('a crash without a result → onStatus(error) with the exit status and the stderr tail; an error result and a non-zero exit after a result → the CLI\'s own text; nothing lingers', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, stderr } = makeBackend(spawn, { limits: WORKER_LIMITS })
+    t.after(() => backend.dispose())
+    const crashed = workerSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'w-crash']), cwd: undefined }, workerInput('/tmp', crashed))
+    assert.deepEqual(await statusOf(crashed), [{ kind: 'error', reason: 'claude stream-json exited code 3 without a result frame: Error: worker exploded\n    at boot (cli.ts:7)' }])
+    assert.equal(stderr.join(''), 'Error: worker exploded\n    at boot (cli.ts:7)\n', 'the stderr reaches the console as it would with an inherited stderr')
+    const failed = workerSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'w-fail']), cwd: undefined }, workerInput('/tmp', failed, 'x'))
+    assert.deepEqual(await statusOf(failed), [{ kind: 'error', reason: 'error_max_turns: Reached max turns (1).' }])
+    const nonZero = workerSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'w-exit-nonzero']), cwd: undefined }, workerInput('/tmp', nonZero, 'x'))
+    assert.deepEqual(await statusOf(nonZero), [{ kind: 'error', reason: 'claude stream-json exited code 2 after its result frame' }])
+    assert.equal(nonZero.progress.length, 1, 'the progress before the exit was still reported')
+    await until(() => (spawn.calls.map((call) => call.child.exitCode ?? call.child.signalCode)), (codes) => codes.every((code) => code !== null), 'every worker child to be gone')
+  })
+
+  it('a missing executable: the seam answers asynchronously, so the run reports the spawn error on the sink and the child\'s token is revoked exactly once', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const revoked: string[] = []
+    const { backend, logs } = makeBackend(spawn, { issueToken: () => 'tk-worker-missing', revokeToken: (token) => { revoked.push(token) } })
+    t.after(() => backend.dispose())
+    const sink = workerSink()
+    await backend.openWorker({ bot: botFor([], { agent: { kind: 'claude-code', command: '/nonexistent/claude', args: [] } }), cwd: undefined }, workerInput('/tmp', sink))
+    assert.deepEqual(await statusOf(sink), [{ kind: 'error', reason: 'spawning /nonexistent/claude failed: spawn /nonexistent/claude ENOENT' }])
+    await until(() => revoked, (tokens) => tokens.length === 1, 'the token of a child that never ran is revoked')
+    assert.equal(revoked.length, 1)
+    assert.ok(logs.some((entry) => entry.event === 'worker.failed'), 'the spawn failure is logged as the run\'s failure')
+    assert.equal(JSON.stringify(logs).includes('tk-worker-missing'), false)
+  })
+
+  it('a spawn seam that throws synchronously fails the open with BackendOpenError(spawn, retryable) and the token is revoked before', async (t: TestContext) => {
+    const revoked: string[] = []
+    const backend = createClaudeStreamJsonBackend({
+      spawn: () => { throw new Error('spawn refused by the host policy') },
+      readSoul: async () => SOUL, limits: WORKER_LIMITS,
+      issueToken: () => 'tk-worker-thrown', revokeToken: (token) => { revoked.push(token) }, log: () => undefined, forwardStderr: () => undefined,
+    })
+    t.after(() => backend.dispose())
+    await assert.rejects(
+      backend.openWorker({ bot: botFor([]), cwd: undefined }, workerInput('/tmp', workerSink())),
+      (error: unknown) => error instanceof BackendOpenError && error.kind === 'spawn' && error.retryable && /spawn refused by the host policy/u.test(error.message),
+    )
+    assert.deepEqual(revoked, ['tk-worker-thrown'], 'the minted token never outlives the open it was minted for')
+  })
+
+  it('refuses a worker of another kind, an empty command, a missing dispatch id and a missing spawn with BackendOpenError(config / no-factory)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    await assert.rejects(backend.openWorker({ bot: botFor([], { agent: { kind: 'cli-acp', command: 'x', args: [] } }), cwd: undefined }, workerInput('/tmp', workerSink())), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /is not a claude-code \/ ccb-dev bot/u.test(error.message))
+    await assert.rejects(backend.openWorker({ bot: botFor([], { agent: { kind: 'ccb-dev', command: '  ', args: [] } }), cwd: undefined }, workerInput('/tmp', workerSink())), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /empty ccb-dev command/u.test(error.message))
+    await assert.rejects(backend.openWorker({ bot: botFor([]), cwd: undefined }, { worktreePath: '/tmp', task: 't', sink: workerSink() }), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /dispatch id/u.test(error.message))
+    const noFactory = createClaudeStreamJsonBackend({ readSoul: async () => SOUL })
+    await assert.rejects(noFactory.openWorker({ bot: botFor([]), cwd: undefined }, workerInput('/tmp', workerSink())), (error: unknown) => error instanceof BackendOpenError && error.kind === 'no-factory')
+    assert.equal(spawn.calls.length, 0, 'nothing was spawned for a refused worker')
+  })
+
+  it('cancel(cause) terminates the child, flushes the pending progress and reports no status', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const revoked: string[] = []
+    const { backend } = makeBackend(spawn, { limits: WORKER_LIMITS, issueToken: () => 'tk-worker-cancel', revokeToken: (token) => { revoked.push(token) } })
+    t.after(() => backend.dispose())
+    const sink = workerSink()
+    const session = await backend.openWorker({ bot: botFor(['--mode', 'w-hang']), cwd: undefined }, workerInput('/tmp', sink))
+    await until(() => spawn.calls.length, (count) => count === 1, 'the spawn')
+    // The child needs a moment to boot and print its frames; the cancel must land after the tool_use was read.
+    await sleep(400)
+    await session.cancel('stopped by the human')
+    assert.ok((spawn.calls[0]?.terminates ?? 0) >= 1, 'the child is terminated')
+    await until(() => spawn.calls[0]?.child.exitCode ?? spawn.calls[0]?.child.signalCode, (status) => status !== null, 'the child to exit')
+    await sleep(500)
+    assert.deepEqual(sink.statuses, [], 'a cancel never reports (host/dispatch settled it itself)')
+    assert.deepEqual(sink.progress.map((step) => step.text), ['tool: Write · /wt/notes/worker.txt'], 'the progress buffered before the cancel still reaches the card')
+    await until(() => revoked, (tokens) => tokens.length === 1, 'the token is revoked with the child')
+    await session.cancel('again')
+  })
+
+  it('the F12 budget: at workerRunMaxMs the adapter ends the child and reports nothing — host/dispatch owns the budget (failed + a terminated card)', async () => {
+    const spawn = createNodeSpawn()
+    const revoked: string[] = []
+    const { backend, logs } = makeBackend(spawn, { limits: { ...WORKER_LIMITS, workerRunMaxMs: 300 }, issueToken: () => 'tk-worker-budget', revokeToken: (token) => { revoked.push(token) } })
+    const sink = workerSink()
+    const session = await backend.openWorker({ bot: botFor(['--mode', 'w-hang']), cwd: undefined }, workerInput('/tmp', sink))
+    await until(() => spawn.calls[0]?.terminates ?? 0, (count) => count >= 1, 'the child is terminated at the budget')
+    await until(() => spawn.calls[0]?.child.exitCode ?? spawn.calls[0]?.child.signalCode, (status) => status !== null, 'the child to exit')
+    await sleep(300)
+    assert.deepEqual(sink.statuses, [], 'the adapter\'s own timer never reports: the dispatch would otherwise become F14 unknown instead of F12 failed')
+    assert.equal(logs.some((entry) => entry.event === 'worker.failed'), false, 'the budget is not a failure of the run here')
+    assert.ok(logs.some((entry) => entry.event === 'worker.open'), 'the run went through the worker path')
+    await until(() => revoked, (tokens) => tokens.length === 1, 'the token is revoked with the child')
+    await session.cancel('after the budget')
+    await backend.dispose()
+  })
+
+  it('cancel() resolves only after a child that handles SIGTERM has actually exited (the teardown is awaited, not fired and forgotten)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn, { limits: WORKER_LIMITS })
+    t.after(() => backend.dispose())
+    const sink = workerSink()
+    const session = await backend.openWorker({ bot: botFor(['--mode', 'w-slow-term']), cwd: undefined }, workerInput('/tmp', sink))
+    await until(() => sink.progress, (all) => all.length >= 1, 'the tool_use to be read')
+    const started = Date.now()
+    await session.cancel('stopped by the human')
+    const waited = Date.now() - started
+    const child = spawn.calls[0]?.child
+    assert.ok(child?.exitCode !== null && child?.exitCode !== undefined, 'the child has exited when cancel() resolves')
+    assert.ok(waited >= 350, `cancel() waited for the child's own SIGTERM cleanup (400 ms), not just for the signal: ${String(waited)} ms`)
+    assert.deepEqual(sink.statuses, [], 'a cancel never reports')
+  })
+
+  it('a worker that echoes its token into narration, a tool command and a failed tool_result: none of it reaches the progress sink verbatim', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn, { limits: WORKER_LIMITS, issueToken: () => 'SECRETTOKEN123', revokeToken: () => undefined })
+    t.after(() => backend.dispose())
+    const sink = workerSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'w-leak']), cwd: undefined }, workerInput('/tmp', sink))
+    assert.deepEqual(await statusOf(sink), [{ kind: 'idle' }])
+    await until(() => sink.progress, (all) => all.length >= 1, 'the progress step')
+    await sleep(WORKER_LIMITS.workerProgressMinIntervalMs + 100)
+    assert.ok(sink.progress.length >= 1)
+    assert.ok(sink.progress.every((step) => !step.text.includes('SECRETTOKEN123')), `the token never reaches the card: ${JSON.stringify(sink.progress)}`)
+    assert.ok(sink.progress.some((step) => step.text.includes('my token is [token]')), 'the narration is on the card with the token replaced')
+    assert.ok(sink.progress.some((step) => step.text.includes('tool error: curl failed: Authorization: Bearer [token]')), 'a failed tool_result too')
+    assert.equal(JSON.stringify(logs).includes('SECRETTOKEN123'), false, 'nor the log')
+  })
+
+  it('a user\'s own --mcp-config / --permission-prompt-tool are dropped for a worker (logged) — a worker gets no MCP tools and no way to ask — while a turn replaces the pair', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn, { limits: WORKER_LIMITS })
+    t.after(() => backend.dispose())
+    const sink = workerSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'w-exit-nonzero', '--mcp-config', '/tmp/user-mcp.json', '--permission-prompt-tool', 'stdio']), cwd: undefined }, workerInput('/tmp', sink))
+    const argv = spawn.calls[0]?.spec.argv ?? []
+    assert.ok(argv.every((arg) => !/--mcp-config|--permission-prompt-tool|user-mcp\.json|stdio/u.test(arg)), `a worker never carries the user's prompt pair: ${JSON.stringify(argv)}`)
+    assert.ok(logs.some((entry) => entry.event === 'backend.ownedFlagDropped' && entry.data.flag === '--mcp-config'))
+    assert.ok(logs.some((entry) => entry.event === 'backend.ownedFlagDropped' && entry.data.flag === '--permission-prompt-tool'))
+    await statusOf(sink)
+    assert.deepEqual(buildStreamJsonArgs({ command: 'ccb-dev', userArgs: ['--mcp-config', 'x.json', '--permission-prompt-tool', 'y'], persona: 'p', sessionId: undefined }).slice(0, 3), ['ccb-dev', '--mcp-config', 'x.json'], 'without the channel and without the worker flag a user pair is left alone (the documented turn behaviour)')
+    assert.deepEqual(buildStreamJsonArgs({ command: 'ccb-dev', userArgs: ['--mcp-config', 'x.json', '--permission-prompt-tool', 'y'], persona: 'p', sessionId: undefined, worker: true }).slice(0, 2), ['ccb-dev', '--print'])
+  })
+
+  it('dispose() ends a running worker without a report, and a later openWorker is refused — also one that was still awaiting its mkdir when the dispose began', async () => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn, { limits: WORKER_LIMITS })
+    const sink = workerSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'w-hang']), cwd: undefined }, workerInput('/tmp', sink))
+    await until(() => spawn.calls.length, (count) => count === 1, 'the spawn')
+    await backend.dispose()
+    assert.ok((spawn.calls[0]?.terminates ?? 0) >= 1, 'the worker child goes with the plugin')
+    assert.ok(spawn.calls[0]?.child.exitCode !== null || spawn.calls[0]?.child.signalCode !== null, 'dispose() resolved after the child was gone')
+    assert.deepEqual(sink.statuses, [], 'no status after a dispose: the sink\'s dispatch is gone')
+    await assert.rejects(backend.openWorker({ bot: botFor([]), cwd: undefined }, workerInput('/tmp', workerSink())), (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /is disposed/u.test(error.message))
+
+    // The window between the first check and the spawn is the mkdir await: an open that crosses it while the plugin unloads must not spawn.
+    const late = createNodeSpawn()
+    const other = createClaudeStreamJsonBackend({
+      spawn: late, readSoul: async () => SOUL, limits: WORKER_LIMITS, log: () => undefined, forwardStderr: () => undefined,
+    })
+    const opening = other.openWorker({ bot: botFor(['--mode', 'w-hang']), cwd: undefined }, workerInput(join(tmpdir(), `br-stream-json-late-${String(process.pid)}`), workerSink()))
+    const disposing = other.dispose()
+    await assert.rejects(opening, (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /is disposed/u.test(error.message))
+    await disposing
+    assert.equal(late.calls.length, 0, 'no child was spawned for an open that lost the race against dispose()')
   })
 })

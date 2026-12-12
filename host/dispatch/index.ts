@@ -40,6 +40,12 @@ export interface DispatchDeps {
 export interface DispatchModule extends DispatchFacade {
   /** I6 close guard: live worker state of an item. */
   openWorkOf(itemId: string): OpenWork
+  /**
+   * A human ends a `running` dispatch (the worker card's 「取消派工」): the F12 settlement by hand — the dispatch
+   * is `failed` with the reason and the card `terminated`, then the worker is cancelled (nothing is reported for it).
+   * Throws UnknownDispatch / AlreadyReported.
+   */
+  cancel(dispatchId: string, reason?: string | undefined): Promise<void>
   /** 5.3: `running` records with no live worker after a restart become `unknown` (F14). */
   recover(): Promise<void>
   dispose(): Promise<void>
@@ -120,13 +126,28 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     workers.delete(dispatchId)
   }
 
-  /** Ends a `running` dispatch outside `report`; a dispatch that already settled is left alone (I8). */
+  /**
+   * Ends a `running` dispatch outside `report`; a dispatch that already settled is left alone (I8). The state is checked
+   * again *inside* the write (the domain write chain serialises it): two settlements that both saw `running` before their
+   * flush await — the F12 timer and a status landing at the same moment — must not overwrite each other's record and
+   * leave a card in the other state; the second one is a logged no-op.
+   */
   const settleWithoutReport = async (dispatchId: string, state: 'failed' | 'unknown', reason: string, card: 'terminated' | 'unknown'): Promise<void> => {
     const current = table.get(dispatchId)
     if (current === undefined || current.state !== 'running') return
     releaseWorker(dispatchId)
     await flush(dispatchId).catch((error: unknown) => { log('dispatch.progressFlushFailed', { dispatchId, reason: String(error) }) })
-    const settled = await withStorageRetry(() => table.update(dispatchId, (record) => ({ ...record, state, settledAt: now(), reason })), retry)
+    let settled: DispatchRecord
+    try {
+      settled = await withStorageRetry(() => table.update(dispatchId, (record) => {
+        if (record.state !== 'running') throw new BotRoomsError('AlreadyReported', `${dispatchId} is ${record.state}`)
+        return { ...record, state, settledAt: now(), reason }
+      }), retry)
+    } catch (error) {
+      if (!(error instanceof BotRoomsError) || error.code !== 'AlreadyReported') throw error
+      log('dispatch.settleSkipped', { dispatchId, state, reason, current: table.get(dispatchId)?.state })
+      return
+    }
     await settleCard(settled, card)
     log('dispatch.settled', { dispatchId, state, reason })
   }
@@ -231,9 +252,11 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       if (!validation.ok) throw new BotRoomsError(validation.code, workerDone.subject)
       const state = validation.outcome === 'succeeded' ? 'succeeded' : 'failed'
       await flush(dispatchId)
-      await withStorageRetry(() => table.update(dispatchId, (current) => ({
-        ...current, state, settledAt: now(), reason: workerDone.body || undefined,
-      })), retry)
+      // Same guard as `settleWithoutReport`: a settlement that landed during the flush await is not overwritten.
+      await withStorageRetry(() => table.update(dispatchId, (current) => {
+        if (current.state !== 'running') throw new BotRoomsError('AlreadyReported', `${dispatchId} is ${current.state}`)
+        return { ...current, state, settledAt: now(), reason: workerDone.body || undefined }
+      }), retry)
       await settleCard(record, validation.outcome === 'succeeded' ? 'done' : 'failed')
       releaseWorker(dispatchId)
       log('dispatch.done', { dispatchId, state })
@@ -269,6 +292,14 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
           .filter((record) => record.itemId === itemId && (record.state === 'running' || record.state === 'unknown'))
           .map((record) => ({ dispatchId: record.id, state: record.state === 'running' ? 'working' as const : 'unknown' as const })),
       }
+    },
+
+    async cancel(dispatchId, reason) {
+      requireRunning(dispatchId)
+      // Taken before the settlement: `settleWithoutReport` releases the worker (the map entry), the child must still be ended.
+      const session = workers.get(dispatchId)
+      await settleWithoutReport(dispatchId, 'failed', `cancelled by the human${reason === undefined || reason.trim().length === 0 ? '' : `: ${reason.trim()}`}`, 'terminated')
+      if (session !== undefined) await session.cancel('cancelled by the human').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
     },
 
     async recover() {

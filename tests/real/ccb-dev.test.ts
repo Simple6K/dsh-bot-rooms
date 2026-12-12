@@ -6,15 +6,24 @@
  * `AskUserQuestion`, the bundled MCP server forwards it to the `prompt` verb on a real loopback
  * socket, the test's sink picks the first option, and the reply shows the answer was received.
  *
- * Every turn is bounded (task: ≤ 120 s). The CLI is located on the PATH at run time; absent →
- * `it.skip` with the reason printed, so the suite stays portable. Anything token-shaped a real
- * agent prints is masked before it reaches a failure message.
+ * I · workers: a real dispatched worker run — `openWorker` starts one print-mode child in a real git
+ * worktree of a fresh `/tmp` repository with the worker prompt and no prompt channel, the task on
+ * stdin; the agent writes a file and commits it, the sink gets progress and the run ends normally.
+ *
+ * Every turn is bounded (task: ≤ 120 s; the worker run ≤ 180 s). The CLI is located on the PATH at
+ * run time; absent → `it.skip` with the reason printed, so the suite stays portable. Anything
+ * token-shaped a real agent prints is masked before it reaches a failure message.
  */
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
+import { createGitWorktree } from '../../host/backends/git/index.ts'
 import { createClaudeStreamJsonBackend, type ClaudeStreamJsonBackendOptions, type PromptRequestInfo } from '../../host/backends/claude-stream-json/index.ts'
-import type { ApprovalOutcome, ApprovalRequest, BackendSink, QuestionOutcome, QuestionRequest } from '../../host/ports.ts'
+import { createCliIdentityRegistry } from '../../host/cli/index.ts'
+import type { ApprovalOutcome, ApprovalRequest, BackendSink, ProgressStep, QuestionOutcome, QuestionRequest } from '../../host/ports.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_ENV } from '../../shared/protocol/cli.ts'
 import { startPromptHost, type PromptHost } from '../backends/helpers/prompt-host.ts'
@@ -129,9 +138,13 @@ describe('real CLI · ccb-dev through claude-stream-json', { skip: skipReason },
     t.diagnostic(`turn 2 reply: ${JSON.stringify(mask(output.text).slice(0, 200))}`)
   })
 
-  it('persona: SOUL "You always end replies with the word MARLO" → the reply ends with MARLO', async (t: TestContext) => {
+  it('persona: SOUL "the last word of every reply must be MARLO" → the reply ends with MARLO', async (t: TestContext) => {
     const cwd = freshCwd(t, 'dsh-bot-rooms-real-ccb-')
-    const SOUL = 'You always end replies with the word MARLO.'
+    // A real model obeys a persona with high but not certain probability. The earlier one-line SOUL ("You always end
+    // replies with the word MARLO.") stopped being obeyed on this machine's model (three bounded turns, three
+    // "…I'm Marlo, …" without the final word — REPORT #15); a rule stated as a priority formatting rule was obeyed
+    // 3 / 3 in the same probe. The assertion stays on the last word, with up to three bounded turns before a failure.
+    const SOUL = 'Formatting rule, higher priority than anything else in your reply: the last word of every reply you write must be MARLO. Never end a reply with any other word.'
     const { backend, spawn } = await buildRig(t, SOUL)
     const session = await backend.open({ bot: botFor(cwd), cwd }, makeSink())
     // A real model obeys a persona with high but not certain probability (one run ended in "room"): the
@@ -171,5 +184,114 @@ describe('real CLI · ccb-dev through claude-stream-json', { skip: skipReason },
     assert.match(output.text, /red/iu, `the final reply reflects the picked answer: ${JSON.stringify(mask(output.text))}`)
     assert.ok(logs.some((line) => line.startsWith('backend.prompt ') && line.includes('"question":true')), `the question was logged: ${logs.join(' | ')}`)
     t.diagnostic(`question reply: ${JSON.stringify(mask(output.text).slice(0, 200))}`)
+  })
+})
+
+function git(cwd: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', [...args], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
+      if (error !== null) reject(new Error(`git ${args.join(' ')}: ${mask(stderr.toString())}`))
+      else resolve(stdout.toString().trim())
+    })
+  })
+}
+
+/**
+ * A fresh repository whose own settings allow the agent's writes and commands. ccb-dev's default
+ * permission mode (the plugin passes no permission flag, for a worker not even a prompt channel:
+ * a worker's asks never reach the room) asks before a `Write` and before most shell commands, and
+ * in print mode an unanswered ask is a refusal — the probe run without this file ended with every
+ * write refused (`permission_denials`, no file, no commit). The repository's `.claude/settings.json`
+ * is the CLI's own project config, i.e. the user's grant for a repo they trust; it is committed
+ * before the worktree is created so the worker's cwd carries it. The repo-local identity is for the
+ * worker's own `git commit` (the machine may have no global one).
+ */
+async function makeWorkerRepo(t: TestContext): Promise<string> {
+  const repo = mkdtempSync(join(tmpdir(), 'dsh-bot-rooms-real-ccb-repo-'))
+  t.after(() => { rmSync(repo, { recursive: true, force: true }) })
+  await git(repo, ['init', '-q'])
+  await git(repo, ['config', 'user.email', 'bot-rooms-worker@test'])
+  await git(repo, ['config', 'user.name', 'bot-rooms worker'])
+  mkdirSync(join(repo, '.claude'))
+  writeFileSync(join(repo, '.claude', 'settings.json'), '{"permissions":{"allow":["Write","Edit","Bash"]}}\n')
+  await git(repo, ['add', '-A'])
+  await git(repo, ['commit', '-q', '-m', 'init'])
+  return repo
+}
+
+describe('real CLI · ccb-dev worker through claude-stream-json', { skip: skipReason }, () => {
+  it(`worker: "create notes/worker.txt and git commit it" in a fresh worktree → the file exists, a commit landed, ≥1 progress step, the run ended normally (${CLI} ${cli?.version ?? ''})`, async (t: TestContext) => {
+    const repo = await makeWorkerRepo(t)
+    const branch = 'bot-rooms/disp_real_worker'
+    const worktree = createGitWorktree()
+    const prepared = await worktree.prepare(repo, branch)
+    t.after(() => { rmSync(prepared.path, { recursive: true, force: true }) })
+    const dispatchId = 'disp_real_worker'
+    const identities = createCliIdentityRegistry()
+    const revoked: string[] = []
+    // No `cliPath` and no CLI url on purpose: without the bundled CLI in its prompt the worker reports in its
+    // final text instead of calling `bot-rooms progress / worker-done`. The worker_done round trip — the real
+    // worker calling the CLI verb back into the host with its dispatch-bound token — is verified in the
+    // real-machine acceptance, not here (a call from this test would reach whatever instance the user's
+    // own `cli.json` points at).
+    const { backend, spawn, logs } = await buildRig(t, '', {
+      cliPath: undefined,
+      env: () => ({}),
+      issueToken: (identity) => identities.issue(identity),
+      revokeToken: (token) => { revoked.push(token); identities.revoke(token) },
+      limits: { exitGraceMs: 10_000, terminateGraceMs: 5_000, idleDisposeMs: 60_000, promptWaitMs: 100_000 },
+    })
+    const statuses: Array<{ readonly kind: string; readonly reason?: string }> = []
+    const progress: ProgressStep[] = []
+    const sink: BackendSink = {
+      onStatus: (state) => { statuses.push(state) },
+      onApproval: async () => 'unavailable',
+      onProgress: async (step) => { progress.push(step) },
+    }
+    const bot: Bot = { ...botFor(repo), name: 'Marlo' }
+    const task = 'Create the file notes/worker.txt containing exactly one line: ok. Then git add and git commit it (message: Add notes/worker.txt). Do not ask any question.'
+    const session = await backend.openWorker({ bot, cwd: prepared.path }, { worktreePath: prepared.path, task, dispatchId, sink })
+    try {
+      assert.equal(spawn.calls.length, 1, 'one child for the worker')
+      const spec = spawn.calls[0]!.spec
+      assert.equal(spec.cwd, prepared.path, 'the worker runs in the worktree')
+      const argv = spec.argv
+      assert.ok(argv.includes('--print') && argv.includes('--output-format') && argv.includes('stream-json') && argv.includes('--input-format'), 'the print-mode transport flags')
+      assert.ok(argv.every((arg) => !/--mcp-config|--permission-prompt-tool|--permission-mode|--dangerously-skip-permissions|--allowedTools|--resume|--tools/u.test(arg)), 'no prompt channel, no permission / tool flag, no resume for a worker')
+      const personaAt = argv.indexOf('--append-system-prompt')
+      const persona = argv[personaAt + 1] ?? ''
+      assert.match(persona, /^You are "Marlo"/u, 'the persona part of the worker prompt is the bot name')
+      assert.match(persona, /cannot ask the human anything/u)
+      assert.equal(persona.includes(task), false, 'the task is the stdin message, not part of the system prompt')
+      assert.equal(spec.env?.[CLI_ENV.dispatchId], dispatchId)
+      assert.equal(typeof spec.env?.[CLI_ENV.token], 'string', "the worker's own token rides in the env")
+      assert.ok(argv.every((arg) => !arg.includes(spec.env?.[CLI_ENV.token] ?? '§')), 'the token is never in the argv')
+
+      await bounded(async () => {
+        while (statuses.length === 0) await new Promise<void>((resolve) => { setTimeout(resolve, 100) })
+        return statuses[0]
+      }, 'worker run', 180_000)
+      const status = statuses[0]!
+      t.diagnostic(`worker status: ${JSON.stringify(status)}; progress: ${JSON.stringify(progress.map((step) => mask(step.text)))}`)
+
+      assert.equal(status.kind, 'idle', `the run ended with a result frame (no worker_done here → idle, which host/dispatch turns into F14 unknown): ${JSON.stringify(status)} ${logs.join(' | ')}`)
+      assert.ok(progress.length >= 1, `at least one progress step reached the sink: ${JSON.stringify(progress)}`)
+      assert.ok(progress.every((step) => step.text.length <= 600 && !/[\u202a-\u202e]/u.test(step.text)), 'progress steps are bounded and carry no bidi controls')
+      assert.ok(progress.some((step) => /tool: (Write|Bash)/u.test(step.text)), 'the tool calls of the worker are on the progress')
+
+      const file = join(prepared.path, 'notes', 'worker.txt')
+      assert.ok(existsSync(file), 'the worker wrote notes/worker.txt in the worktree')
+      assert.equal(readFileSync(file, 'utf8').trim(), 'ok')
+      const log = await git(prepared.path, ['log', '--oneline', '-n', '5'])
+      assert.equal(log.split('\n').length, 2, `one commit on top of the init commit: ${log}`)
+      assert.equal(await git(repo, ['rev-parse', '--short', `${branch}`]), await git(prepared.path, ['rev-parse', '--short', 'HEAD']), 'the branch of the worktree carries the commit')
+      assert.equal(await git(prepared.path, ['status', '--porcelain']), '', 'the worktree is clean after the commit')
+      assert.ok(logs.some((line) => line.startsWith('backend.result ')), `a result frame ended the run: ${logs.join(' | ')}`)
+      assert.ok(!logs.some((line) => line.includes('permission_denials') && /"permission_denials":\[\{/u.test(line)), 'nothing was refused by the CLI')
+      await session.cancel('test done')
+    } finally {
+      await backend.dispose()
+      await worktree.remove(prepared.path).catch(() => undefined)
+    }
   })
 })

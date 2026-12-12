@@ -95,9 +95,10 @@ export interface WorkerInput {
   /**
    * The worker's sink. `onProgress` feeds the progress card; `onApproval` is never answered by a
    * human in v1 (the adapter fails closed); `onStatus` `{kind:'idle'}` = the worker's run ended
-   * without a report and `{kind:'error'}` = it crashed or exceeded its budget — `host/dispatch`
-   * turns either into F14 `unknown` when the dispatch is still `running` (a report that already
-   * landed makes the status a no-op). A cancel never reports.
+   * without a report and `{kind:'error'}` = it crashed — `host/dispatch` turns either into F14
+   * `unknown` when the dispatch is still `running` (a report that already landed makes the status
+   * a no-op). A cancel never reports, and neither does an adapter's own F12 timer: the budget is
+   * `host/dispatch`'s (it cancels the worker and settles `failed` itself).
    */
   readonly sink: BackendSink
   /** The dispatch the worker reports `progress` / `worker-done` for (ADR-13 CLI contract, worker-scope tools). */

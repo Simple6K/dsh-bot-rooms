@@ -14,7 +14,7 @@ test('naming prefixes follow the locked product decisions', () => {
   assert.equal(TOOL_NAME_PREFIX, 'bot-rooms_')
   assert.equal(TAB_ITEMS_ID, 'dsh-bot-rooms:items')
   assert.equal(TAB_MEMBERS_ID, 'dsh-bot-rooms:members')
-  assert.deepEqual(CLI_VERBS, ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply', 'prompt'])
+  assert.deepEqual(CLI_VERBS, ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply', 'prompt', 'dispatch'])
 })
 
 test('route helpers build the absolute paths the browser passes through hostRouteUrl', () => {

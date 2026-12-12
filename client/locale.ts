@@ -14,7 +14,7 @@ export type BotRoomsLocaleKey =
   | 'shell.connecting' | 'shell.reconnecting' | 'shell.reconnect' | 'shell.failed'
   | 'shell.noItems' | 'shell.openItems' | 'shell.roomDefault' | 'shell.noRoomDefault' | 'shell.useRoomDefault' | 'shell.noWorkingDir'
   | 'shell.todo' | 'shell.postCount' | 'shell.storageUnavailable' | 'shell.designated' | 'tab.bot'
-  | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent'
+  | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent' | 'toast.dispatchCancelled'
   | 'toast.handoffRetrySent' | 'toast.resendSent'
   | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
   | 'toast.roomDefaultSaved' | 'toast.roomDefaultCleared' | 'toast.memberRemoved' | 'toast.memberAdded'
@@ -22,7 +22,7 @@ export type BotRoomsLocaleKey =
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
-  | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle'
+  | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle' | 'card.cancelWorker'
   | 'editor.paused' | 'editor.workingDirs' | 'editor.homeDir' | 'editor.saveProfile' | 'editor.soul' | 'editor.soulCount' | 'editor.saveSoul'
   | 'editor.backend' | `editor.backend.${AgentKind}` | `editor.backendHint.${AgentKind}` | 'editor.backendUnavailable' | 'editor.command' | 'editor.args' | 'editor.argsRefused' | 'editor.needCommand'
   | `agent.${AgentKind}`
@@ -91,6 +91,7 @@ export const DICTIONARY = {
     'toast.tooLong': '正文超过 16 000 字，未发送',
     'toast.retrySent': '已重试该回合',
     'toast.decisionSent': '已提交审批决定',
+    'toast.dispatchCancelled': '已取消派工',
     'toast.answerSent': '已回答',
     'toast.handoffRetrySent': '已重新投递交接',
     'toast.resendSent': '已重发这条唤醒',
@@ -137,6 +138,7 @@ export const DICTIONARY = {
     'card.answerAll': '每道题都选至少一项后才能提交',
     'card.dismiss': '拒绝回答',
     'card.workerTitle': 'Worker 进度',
+    'card.cancelWorker': '取消派工',
     'editor.paused': '暂停（不进受众、不交接）',
     'editor.backend': '后端（只绑 agent，不选模型）',
     'editor.backend.dsh-agent': 'DSH 自带 agent',
@@ -253,6 +255,7 @@ export const DICTIONARY = {
     'toast.tooLong': 'Text over 16 000 characters; not sent',
     'toast.retrySent': 'Turn retry requested',
     'toast.decisionSent': 'Decision submitted',
+    'toast.dispatchCancelled': 'Dispatch cancelled',
     'toast.answerSent': 'Answer submitted',
     'toast.handoffRetrySent': 'Hand-off evaluation re-posted',
     'toast.resendSent': 'Wake re-sent',
@@ -299,6 +302,7 @@ export const DICTIONARY = {
     'card.answerAll': 'Pick at least one option for every question before submitting',
     'card.dismiss': 'Decline to answer',
     'card.workerTitle': 'Worker progress',
+    'card.cancelWorker': 'Cancel worker',
     'editor.paused': 'Paused (never in an audience, never handed off to)',
     'editor.backend': 'Backend (an agent binding, never a model)',
     'editor.backend.dsh-agent': 'DSH built-in agent',

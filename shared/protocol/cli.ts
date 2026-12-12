@@ -85,6 +85,19 @@ export const CLI_REQUEST_SCHEMAS = {
     input: z.record(z.string(), z.unknown()),
     tool_use_id: id.optional(),
   }),
+  /**
+   * Start a worker for the caller's own bot (what `bot-rooms_worker_start` does for a dsh-agent): `roomId` is the
+   * room's id or its exact name (the turn body tells the agent the name), `repo` one of the bot's working
+   * directories — absent → the room's default. `itemId` links the dispatch to a work item like the tool's `item_id`:
+   * the item's owner is woken when the worker reports. A worker's token may not call it (a worker does not dispatch workers).
+   */
+  'dispatch': z.object({
+    botId: id,
+    roomId: id,
+    repo: z.string().min(1).max(4096).optional(),
+    task: text(LIMITS.itemTextMax),
+    itemId: id.optional(),
+  }),
 } as const
 
 export type CliRequest = { [V in CliVerb]: z.infer<(typeof CLI_REQUEST_SCHEMAS)[V]> & { readonly type: V } }[CliVerb]

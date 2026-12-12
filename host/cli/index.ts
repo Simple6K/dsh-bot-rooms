@@ -190,6 +190,20 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         if (deps.prompt === undefined) throw new BotRoomsError('BackendUnavailable', 'no claude-code / ccb-dev backend is running')
         return await deps.prompt(identity.botId, { toolName: request.tool_name, input: request.input, toolUseId: request.tool_use_id })
       }
+      case 'dispatch': {
+        // A worker does not dispatch workers: its token is bound to a dispatch and is refused here, before any Facade call.
+        if (identity?.dispatchId !== undefined) throw new BotRoomsError('unauthorized', 'a worker token cannot start a dispatch')
+        const botId = asBot(request.botId)
+        // The turn body names the room, not its id: an exact name that matches exactly one room is that room; anything
+        // else is taken as an id (the Facade's `RoomNotFound`) — unless it cannot be one (a storage key must be path-safe).
+        const byName = facade.rooms.list().filter((candidate) => candidate.name === request.roomId)
+        const roomId = byName.length === 1 ? byName[0]!.id : /^[a-zA-Z0-9_-]+$/u.test(request.roomId) ? request.roomId : ''
+        if (roomId === '') throw new BotRoomsError('RoomNotFound', request.roomId)
+        const started = await facade.dispatch.start(botId, {
+          roomId, ...(request.repo === undefined ? {} : { repo: request.repo }), task: request.task, ...(request.itemId === undefined ? {} : { itemId: request.itemId }),
+        })
+        return { dispatchId: started.id, roomId: started.roomId, branch: started.branch, worktreePath: started.worktreePath, state: started.state }
+      }
     }
   }
 }

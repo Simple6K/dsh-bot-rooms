@@ -143,3 +143,16 @@ The S6 pass (`DECISIONS.md`「外部 agent：claude-code / ccb-dev / ws 与提�
 | `host/bots/index.ts` (module surface) | new exported `refusedStreamJsonFlag(args)`; `agentRecordOf` throws `invalidRequest` for a refused flag on a stream-json kind | a permission-bypassing start flag would silence every approval / question card of that bot | S6-3 |
 
 Not a contract change: `ClaudeStreamJsonLimits.askCardMaxBytes` (module-internal limit, `host/backends/claude-stream-json`), `host/backends/process.ts` `stripInvisible` (the shared seam), the `editor.argsRefused` locale key (`client/locale.ts`).
+
+## Applied by the stream-json worker review fixes + real-machine acceptance (2026-12-12)
+
+The pass (`DECISIONS.md`「stream-json worker · 审查修复」, W-10…W-13) changed these frozen contracts itself; every change is additive (a new verb, a new optional member, a new command) and a browser or CLI built against the previous shape keeps working.
+
+| Contract | Change | Why | DECISIONS |
+|---|---|---|---|
+| `shared/protocol/routes.ts` | `CLI_VERBS` += `'dispatch'` (a seventh local-token verb, `POST /dsh-bot-rooms/cli/dispatch`) | an external-CLI bot (`ccb-dev` / `claude-code` / `cli-acp`) had no way to start a worker — only the dsh-agent tool and the Facade could; the real-machine acceptance of the worker round trip starts with the bot dispatching | W-10 |
+| `shared/protocol/cli.ts` | `CLI_REQUEST_SCHEMAS['dispatch']` = `{botId, roomId (id or exact room name), repo?, task, itemId?}` | the body of the verb above | W-10, W-12 |
+| `shared/protocol/commands.ts` | `CancelDispatchCommandSchema` = `envelope('dispatch.cancel', {dispatchId, reason?})`, member of `CommandDtoSchema` | a human could not end a running dispatch (only the F12 budget and the plugin unload could); the worker card gets a 「取消派工」 button | W-13 |
+| `shared/domain/types.ts` | `TurnBodyInput.wake.itemId?: string` (optional) | the wake instruction names the item's title only; a CLI bot has no `item_list` tool and cannot link its dispatch to the item, so the owner is never woken by the worker's report | W-12 |
+
+Module-surface changes made in the same pass (not frozen contracts): `host/dispatch` `DispatchModule.cancel` (the Facade type `DispatchFacade` is unchanged — `host/api/service.ts` reaches the module, as it already does for `items.resend`); `host/items` `wakeInfo` returns `itemId`; `host/turns` `WakeInfo.itemId?`; `host/backends/claude-stream-json` `ClaudeStreamJsonLimits.maxProgressBytesPerWorker` / `progressCardReserveBytes`, `buildStreamJsonArgs({worker})`, new exported `cutProgressText` / `progressByteBudget`; `host/backends/cli-prompt.ts` `cliSection` lists the `dispatch` verb; `bin/bot-rooms.mjs` lists the `dispatch` verb and maps `--room-id`.

@@ -35,7 +35,8 @@ export function buildTurnBody({ roomName, botName, original, catchUp, handoff, w
     const why = handoffRejected.reason ? ` Reason: ${handoffRejected.reason}` : ''
     instruction = `${handoffRejected.fromName} declined the hand-off you asked for in your reply.${why} Take the work back or hand it to someone else.`
   } else if (wake) {
-    instruction = `Update to your work item ${JSON.stringify(wake.itemTitle)}, now ${wake.itemStatus}:\n${wake.note || '(No further detail.)'}`
+    // The item id rides along: an external-CLI bot has no item_list tool, and the dispatch / item verbs need the id (its wake names only the title).
+    instruction = `Update to your work item ${JSON.stringify(wake.itemTitle)}, now ${wake.itemStatus}${wake.itemId === undefined ? '' : ` (item id: ${JSON.stringify(wake.itemId)})`}:\n${wake.note || '(No further detail.)'}`
   } else {
     const source = ` (room message ${original.id})`
     const handoffPrefix = handoff ? `${handoff.requesterName} mentioned you with @${botName} in its reply, asking you to take a turn.\n\n` : ''

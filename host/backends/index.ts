@@ -120,7 +120,8 @@ export function createBackends(options: BackendsOptions): BackendRegistry {
       spawn: options.claudeStreamJson?.spawn,
       env: options.claudeStreamJson?.env,
       cliPath: options.claudeStreamJson?.cliPath,
-      limits: options.claudeStreamJson?.limits,
+      // The F12 budget the app-level option sets (tests) reaches this adapter's own worker timer too, like dsh-agent's.
+      limits: { ...(options.workerRunMaxMs === undefined ? {} : { workerRunMaxMs: options.workerRunMaxMs }), ...options.claudeStreamJson?.limits },
       readSoul: options.readSoul,
       readMemory: options.readMemory,
       knownSession: options.claudeStreamJson?.knownSession,

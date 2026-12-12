@@ -220,6 +220,26 @@ describe('host/cli dispatcher over the composition root', () => {
     await assert.rejects(dispatch('memory-write', { botId: 'ghost', delta: 'x' }), /BotNotFound/u)
   })
 
+  it('dispatch starts a worker for the caller\'s own bot (room by id or exact name); a worker token and another bot\'s token are refused before any Facade call', async () => {
+    const app = (await harness()).app()
+    const dispatch = createCliDispatcher({ app })
+    const bot = await app.facade.bots.create({ name: 'Kai', workingDirs: ['/repos/alpha'] })
+    const room = await app.facade.rooms.create({ name: 'cli-dispatch-room', memberIds: [bot.id], replyMode: 'mentions' })
+    // This harness has no git worktree backend: the call reaches `dispatch.start` up to its worktree check, which is what proves the verb's wiring.
+    const asBot: CliIdentity = { botId: bot.id, dispatchId: undefined }
+    const asWorker: CliIdentity = { botId: bot.id, dispatchId: 'disp-1' }
+    const start = { botId: bot.id, roomId: room.id, repo: '/repos/alpha', task: 'make the tests green' }
+    await assert.rejects(dispatch('dispatch', start, asBot), /no git worktree backend/u)
+    await assert.rejects(dispatch('dispatch', { ...start, roomId: 'cli-dispatch-room' }), /no git worktree backend/u, 'an exact room name is the room')
+    await assert.rejects(dispatch('dispatch', { ...start, roomId: 'no such room' }), /RoomNotFound/u)
+    await assert.rejects(dispatch('dispatch', { ...start, repo: '/not/yours' }), /NotYourRepo/u)
+    await assert.rejects(dispatch('dispatch', start, asWorker), (error: unknown) => error instanceof BotRoomsError && error.code === 'unauthorized' && /worker token/u.test(error.message))
+    const other = await app.facade.bots.create({ name: 'Lia' })
+    await assert.rejects(dispatch('dispatch', start, { botId: other.id, dispatchId: undefined }), (error: unknown) => error instanceof BotRoomsError && error.code === 'unauthorized' && /bound to bot/u.test(error.message))
+    await assert.rejects(dispatch('dispatch', { ...start, task: '' }), /invalidRequest/u)
+    assert.equal((await app.facade.dispatch.list(bot.id)).length, 0, 'nothing was started for a refused call')
+  })
+
   it('item-ask opens a question card; handoff-reply for an unknown mail fails with a Facade error', async () => {
     const app = (await harness()).app()
     const dispatch = createCliDispatcher({ app })
@@ -425,6 +445,13 @@ describe('bin/bot-rooms.mjs', () => {
     const unknown = await run(['worker-done', '--dispatch-id', 'nope', '--subject', 's', '--body', 'b'])
     assert.equal(unknown.code, 1)
     assert.ok(unknown.stderr.includes('UnknownDispatch'))
+    // `--room-id` (kebab) is the documented flag: it must reach the Facade as `roomId` (a real ccb-dev bot found it unmapped on the real dsh).
+    const kai = await facade.bots.create({ name: 'Kai', workingDirs: ['/repos/alpha'] })
+    await facade.rooms.create({ name: 'bin-dispatch-room', memberIds: [kai.id], replyMode: 'mentions' })
+    const dispatched = await run(['dispatch', '--bot-id', kai.id, '--room-id', 'bin-dispatch-room', '--repo', '/repos/alpha', '--task', 'make the tests green'])
+    assert.equal(dispatched.code, 1, dispatched.stderr)
+    assert.ok(dispatched.stderr.includes('WorktreeFailed'), `the body reached dispatch.start (no worktree backend in this harness): ${dispatched.stderr}`)
+    assert.equal(dispatched.stderr.includes('invalidRequest'), false)
   })
 
   it('usage errors exit 2 without a request; --help exits 0', async () => {
@@ -435,6 +462,8 @@ describe('bin/bot-rooms.mjs', () => {
     assert.equal((await run(['nope'])).code, 2)
     assert.equal((await run(['memory-write', '--bot-id', 'b'])).code, 2, 'missing --text')
     assert.equal((await run(['handoff-reply', '--bot-id', 'b', '--handoff-id', 'h', '--accept', 'maybe'])).code, 2)
+    assert.equal((await run(['dispatch', '--bot-id', 'b', '--room-id', 'r'])).code, 2, 'missing --task')
+    assert.match(help.stdout, /^\s+dispatch\s+--bot-id <id> --room-id/mu, 'the usage text lists the dispatch verb')
     assert.equal((await run([])).code, 2)
     const noTarget = await run(['memory-write', '--bot-id', 'b', '--text', 'x', '--url', 'http://127.0.0.1:9'], { DSH_BOT_ROOMS_TOKEN: undefined, DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'missing.json') })
     assert.equal(noTarget.code, 1)

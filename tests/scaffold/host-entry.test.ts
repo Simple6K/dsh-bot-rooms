@@ -100,7 +100,7 @@ test('apply registers the load marker, then the app effect (liveness + CLI route
     await waitFor(() => logs.map((entry) => entry[0]), (events) => events.includes('bot-rooms.routes.registered'), 'routes registered', 5_000)
     assert.ok(routes.includes('/dsh-bot-rooms/api/ping') && routes.includes('/dsh-bot-rooms/api/events'))
     assert.equal(routes.includes('/dsh-bot-rooms/api/cmd'), false, 'no Facade routes without storage')
-    assert.equal(routes.filter((path) => path.startsWith('/dsh-bot-rooms/cli/')).length, 7, 'the seven CLI verbs (prompt included, S2) are registered without the Facade')
+    assert.equal(routes.filter((path) => path.startsWith('/dsh-bot-rooms/cli/')).length, 8, 'the eight CLI verbs (prompt and dispatch included) are registered without the Facade')
     assert.ok(errors.some((entry) => entry[0] === 'bot-rooms.storage.unavailable'))
     // The token file exists for the whole run, owner-only, and its token never reaches a log line.
     assert.ok(existsSync(tokenFile), 'cli.json is written under $DSH_HOME')

@@ -264,3 +264,50 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 未验 / 边界：`kill -9` 残留目录的清理只在单测里验（真机不杀 host）；成功正文 / 提问卡里出现 token 的情形只有假 CLI 用例（真实 agent 不会打印 token）；多题 / 多选提问卡本轮未重做；ws 的回合与 `claude` 官方 CLI 仍未验（原因同上一节）。
 
 全量：`pnpm build` 0 错、`pnpm typecheck` 0 错、`pnpm test` 460 条（458 pass + 2 skip：`tests/real/ws-acp.test.ts` 的环境 skip）。注意：`tests/real/ccb-dev.test.ts` 的「SOUL 以 MARLO 结尾」用例依赖真实模型服从人设，全量那一次三次都没 obey、单跑一次即过——见 `DECISIONS.md` S6 的说明。
+
+## I · 真实 ccb-dev 的 worker 回合（2026-12-12，`tests/real/ccb-dev.test.ts`，不经 dsh）
+
+探针（真实 ccb-dev 2.7.1，`--print --output-format stream-json --verbose --input-format stream-json --append-system-prompt <worker 提示>`，stdin 一条 user message，**不加** `--mcp-config` / `--permission-prompt-tool`，不传任何权限旗标）：
+
+| 探针 | 结果 |
+|---|---|
+| /tmp 新建的 git 仓库（只有 init 提交），任务「新建 notes/worker.txt 写入 ok 并 git commit」 | `exit 0`，`result {subtype:"success", is_error:false, permission_denials:[…10 条]}`：`Write` 两次、`mkdir` / `printf` / `touch` / `git hash-object -w` 全部被拒（模型自己换了七种写法），没有文件、没有提交；回复「BLOCKED — could not complete the task…」。default 模式下 CLI 把写操作判为 ask，print 模式无人应答即拒绝——这是 CLI 的行为，与设计一致（worker 的 ask 不进房间） |
+| 同一仓库加上 `.claude/settings.json` = `{"permissions":{"allow":["Write","Edit","Bash"]}}` 并提交，在 `git worktree add` 出来的 worktree 里跑同一任务 | `init permissionMode=default`；`Write notes/worker.txt` → `Bash git add … && git commit …` → 回复「DONE」；`result {subtype:"success", is_error:false, permission_denials:[]}`；worktree 里 `git log` 多一个提交、`notes/worker.txt` = `ok\n` |
+
+用例（每次 `pnpm test` 真实执行，单回合 ≤ 180 s）：三次运行分别 15.7 s / 24.0 s / 27.3 s，全部通过——
+
+- argv：cwd = worktree；`--print --output-format stream-json --verbose --input-format stream-json --append-system-prompt <人设>`；无 `--resume` / `--mcp-config` / `--permission-prompt-tool` / `--permission-mode` / `--allowedTools`；人设以 `You are "Marlo"` 开头、含「cannot ask the human anything」、不含任务文本；token 只在 env、不在 argv。
+- 进度（已打码，一次运行）：`["I'll create the file and commit it in the worktree.\ntool: Write · …/bot-rooms-disp_real_worker/notes/worker.txt", "tool: Bash · git add notes/worker.txt && git commit -m \"Add notes/worker.txt\" && git status", "Succeeded. I created notes/worker.txt … Nothing remains."]`—— narration + tool_use 合并为一步、间隔后的下一步、结尾 narration；每步 ≤ 600 字符、无双向控制符。
+- 状态：`{"kind":"idle"}`（`result` 正常结束；本用例里 worker 没有 CLI 可调，所以没有 `worker_done`，host/dispatch 会按 F14 处理——这正是真机验收要补的那一段）。
+- 磁盘：`notes/worker.txt` 存在且为 `ok`；worktree `git log --oneline` 两行（init + 「Add notes/worker.txt」）；分支指向同一提交；`git status --porcelain` 为空。
+- 收尾：`backend.dispose()` 后无 ccb-dev 子进程残留；测试结束时仓库与 worktree 目录已删；测试日志里 token 形状的串为 0。
+
+未验（留给真机验收，REPORT 未验证项 #13）：真实 dsh 上 `worker_done` 经随包 CLI 回到 host 的完整往返（派工 → 进度卡 → `bot-rooms worker-done` → 派工单 `succeeded` / 卡 `done`）；真实 `claude` 的 worker。
+
+全量：`pnpm build` 0 错、`pnpm typecheck` 0 错、`pnpm test` 473 条（471 pass + 2 skip：`tests/real/ws-acp.test.ts` 的环境 skip）。本轮人设用例的 SOUL 换成了更硬的指令（见 `DECISIONS.md` I-9），全量那一次一次即过。
+
+## ccb-dev worker 真机验收（2026-12-12，隔离 profile `bot-rooms`，端口 3099，真实 ccb-dev 2.7.1）
+
+目的：补上一节留下的那一段——真实 dsh 上 `worker_done` 经随包 CLI 回到 host 的完整往返（REPORT 未验证项 #13），以及取消与失败两条路径。环境：`pkill` 旧实例后 `DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open --port 3099` 重启（每次改完 bundle 都重启一次，共 4 次，`bot-rooms.routes.registered` 每次 9 行启动日志）；仓库 `/tmp/bot-rooms-worker-repo`（`git init -b main` + 一个初始提交：`README.md` 与 **`.claude/settings.json` = `{"permissions":{"allow":["Write","Edit","Bash"]}}`**——CLI 自己的项目配置，插件仍一个旗标都不传；没有它 default 模式下 worker 的每次写都被 CLI 拒绝，见上一节探针）；bot `CCB`（已存在，kind `ccb-dev`）在编辑页把工作目录设为该仓库；新房间「worker 验收」（成员 CCB，只回被 @ 的）。截图 `verification/acceptance-2026-12-11/wrk-*.png`。
+
+| 步骤 | 做了什么 | 结果 |
+|---|---|---|
+| ③ 派工 → 进度卡 → 提交 → `worker-done` → 结算 → CCB 回帖 | 发帖「@CCB 请派一个 worker，在仓库里新建 notes/worker-acceptance.md 写入一行 worker ok 并 git commit。只派发，不要自己动手；worker 回报后告诉我 commit 号。」 | ✅ 全链真实跑通。CCB 读了两遍随包 CLI（`Grep` / `Read` 插件目录 → 两张审批卡，人点「允许」——bot 回合的 ask 进房间）后调用 `bot-rooms dispatch`，回帖「Worker 已派发（dispatch disp_88ff851ba0aa，在独立 worktree 分支 bot-rooms/disp_88ff851ba0aa 上运行），我没有自己动手」；进度卡「Worker 进度 · Running」出现，两步：`tool: Write · …/bot-rooms-disp_88ff851ba0aa/notes/worker-acceptance.md`、`tool: Bash · git add … && git commit … && git rev-parse HEAD …`；worker 在 worktree 里调 `bot-rooms worker-done` → 日志 `dispatch.done {state:"succeeded"}` → 卡「Done」（`wrk-1-worker-card.png`）。仓库：`git log main..bot-rooms/disp_88ff851ba0aa` = `8a3b970 add worker acceptance note`，`git show <branch>:notes/worker-acceptance.md` = `worker ok`；主检出 `git status` 只有未跟踪的 `.agents/`（worktree 目录本身），`notes/` 不在 main 上，main 仍 `35339a5`；无 ccb-dev 子进程残留 |
+| ③' 关联工单的往返（「worker 回报后告诉我 commit 号」） | 没有工单关联的派工不会唤醒 bot（设计如此，ADR-8）。建工单 #3「worker 验收：写入并提交 notes/worker-acceptance-3.md」（owner CCB）→ CCB 被唤醒（正文带 item id，W-12）→ 派工带 `--item-id` | ✅ `dispatch.start` → `worker.open` → 6 步进度（含一条真实的 `tool error: … cat: illegal option -- A`，worker 自己换命令继续）→ `dispatch.done {state:"succeeded"}` → 第二次唤醒（工单的 commented 事件）→ CCB 14:05:40 回帖：「第三个任务已有正式回报：commit 号是 `1e52074839f40bc024d4c8629c78aef901fa224f`（分支 bot-rooms/disp_7f5d9a882655）… 工作项 item_d5f832ca4fc9 已标为 done」（`wrk-2-item-worker-done-reply.png`）。记录 `reason` = worker-done 的正文；`git show <branch>:notes/worker-acceptance-3.md` = `worker ok`；工单 `done` |
+| ⑤ 取消 | 发帖让 CCB 派一个「循环 sleep 共 3 分钟」的 worker；卡出现步骤后点卡上的「取消派工」 | ✅ 结算正确：记录 `failed` / `cancelled by the human: cancelled from the worker card`，卡「Terminated」，按钮消失，日志 `dispatch.settled` 一次；点之前 `ps` 能看到 worker 的进程树（`bun dev.ts --print …` → 运行时 → `zsh -c …` → `sleep 30`），点之后 ccb-dev 的两个进程都没了。⚠️ **worker 的 Bash 工具起的子 shell 没跟着死**：`/bin/zsh -c … sleep 30` 被重新挂到 launchd（ppid 1）跑完自己的 3 分钟才退——ccb-dev 收到 SIGTERM 退出时不收自己的工具子进程，而插件的拆卸只能经 seam `terminate()` 打到 CLI 本体（`SubprocessHandleLike` 没有 pid / 进程组）。见「已知问题」（`wrk-3-long-worker-running.png`、`wrk-4-long-worker-cancelled.png`） |
+| ⑥ 失败路径 | 建工单 #4「worker 验收（必然失败）：把一行 worker ok 写入只读位置 /System/Library/Application Support/bot-rooms/notes.txt 并提交」→ CCB 派工（加了「不用 sudo、不改权限、失败不补救」的约束） | ✅ 卡「Failed」带 4 步进度（`写入失败：目标目录不存在…`），worker 以 `--outcome failed` 回报：记录 `failed`，`reason` = 「失败的步骤和原始报错：(1) 写入 notes.txt 失败 … no such file or directory … (2) git 提交未执行 …」；工单事件唤醒 CCB → 回帖「“必然失败”这项如预期失败了：worker disp_354c0db372f4 以 failed 回报，原因是无法写入 …，提交未执行」（`wrk-5-failed-worker-card.png`、`wrk-6-failed-worker-ccb-explains.png`）；分支停在初始提交 |
+
+真机暴露并修掉的问题（细节在 `DECISIONS.md` W-10…W-13）：
+
+1. **外部 CLI bot 派不了工**：第一次 ③ 之前 CCB 根本没有派工手段（随包 CLI 没有 `dispatch` 动词）。补了第七个动词 `dispatch --bot-id --room-id --task [--repo] [--item-id]`（`CLI_VERBS` 契约变更已登记）。上面四行都是补完之后重跑的结果。
+2. **`--room-id` 到不了 body**：第一次重跑时真实 ccb-dev 自己读 CLI 源码后报告「`--room-id` 这个 flag 在 CLI 的参数映射表里漏了，得写成 `--roomId=` 才生效」——`KEYS` 漏了 `'room-id'`，已补，bin 端到端用例改用文档写法。
+3. **工单唤醒正文没有 item id**：「通知里没有给出 ID，CLI 也没有查询动词」→ 派工带不上 `--item-id`，worker 回报后 bot 不会被唤醒。唤醒正文现在带 ` (item id: "…")`。
+4. **没有人工取消**：验收 ⑤ 之前人无法结束一个派工。加了 `dispatch.cancel` 命令 + 卡上「取消派工」。
+
+其它观察（未改代码）：bot 回合里 CCB 读插件目录要过审批卡（`Read` / `Grep` 工作目录之外）——default 权限 + 提问通道的正常行为；CCB 把「卡上显示 Done」误读成「回报还没到」（卡的徽标是英文 `Done` / `Failed` / `Terminated`，没有中文）；worker 调 `worker-done` 之后再说的两行进度被 sink 拒绝（`worker.progressDropped … AlreadyReported`，只记日志，预期行为）；被取消的派工 CCB 说「还没收到 worker-done」——正确（取消不回报）。`/private/tmp/...` 作为 `--repo` 被 `NotYourRepo` 拒绝是正确的（必须与 bot 资料里的写法一致），CCB 自己换回 `/tmp/...`。
+
+留在隔离 profile 里的数据：房间「worker 验收」19 帖、3 张工单（#2、#4 done，#1 planned——它是在唤醒正文带 id 之前建的，CCB 没能关联）；bot `CCB` 的工作目录 = `/tmp/bot-rooms-worker-repo`；仓库与它的 4 个 worktree 已在收尾时删除；实例仍在 3099 运行，无 ccb-dev 子进程残留。
+
+未验 / 边界：真实 `claude` CLI 仍未装（`claude-code` kind 只以 ccb-dev 代验）；worker 的子进程树不随 CLI 一起死（上面 ⑤ 的 ⚠️）；`cli-acp` bot 经 `dispatch` 动词派工只有假 ACP 用例（`tests/dispatch/worker-flow.test.ts`），真机未点。
+
+全量：`pnpm build` 0 错、`pnpm typecheck` 0 错、`pnpm test` 479 条（477 pass + 2 skip：`tests/real/ws-acp.test.ts` 的环境 skip）；真实 ccb-dev 用例 5 / 5 真实执行。本轮新增 6 条（stream-json ×4：F12 不报 / cancel 等子进程 / token 脱敏 / 用户旗标 + dispose 窗口，合并为 4 个 `it`；dispatch ×2：经真组合根的 F12、人工取消；cli-routes ×1：`dispatch` 动词）。测试日志里 token 形状的串为 0。

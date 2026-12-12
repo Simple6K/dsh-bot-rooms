@@ -35,6 +35,8 @@ export interface WakeInfo {
   readonly itemTitle: string
   readonly itemStatus: ItemStatus
   readonly note: string
+  /** The item's id, named in the turn body (a CLI bot has no way to look a title up). */
+  readonly itemId?: string | undefined
 }
 
 export interface TurnsDeps {

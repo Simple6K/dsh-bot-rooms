@@ -122,12 +122,21 @@ export const DecideApprovalCommandSchema = envelope('approval.decide', {
   decision: z.enum(APPROVAL_DECISIONS),
   alwaysAllow: z.boolean().optional(),
 })
+/**
+ * A human ends a running dispatch from its worker card: the worker is cancelled (its process ends,
+ * nothing is reported for it), the dispatch becomes `failed` with the reason and the card `terminated`
+ * — the F12 settlement, by hand. A dispatch that already settled answers `AlreadyReported`.
+ */
+export const CancelDispatchCommandSchema = envelope('dispatch.cancel', {
+  dispatchId: id,
+  reason: z.string().max(LIMITS.itemTextMax).optional(),
+})
 
 export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateBotCommandSchema, UpdateBotCommandSchema, ImportBotCommandSchema,
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
   RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema,
-  RetryTurnCommandSchema, RetryHandoffCommandSchema,
+  RetryTurnCommandSchema, RetryHandoffCommandSchema, CancelDispatchCommandSchema,
   CreateItemCommandSchema, AnswerQuestionCommandSchema, ResendItemWakeCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
 ])
 export type CommandDto = z.infer<typeof CommandDtoSchema>

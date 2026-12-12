@@ -11,6 +11,7 @@ import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
 import type { Step } from '../../shared/domain/types.ts'
 import { BackendOpenError } from '../../host/ports.ts'
 import { ScriptedBackend, waitFor } from '../helpers/app-harness.ts'
+import { createApiService } from '../../host/api/service.ts'
 import { createHarness } from '../storage/helpers/harness.ts'
 import { FakeWorktree, FakeWorkers } from './helpers.ts'
 
@@ -280,6 +281,25 @@ describe('host/dispatch', () => {
     // The record is settled first; the card patch goes through the room executor a beat later (I8 ordering, F-9).
     await waitFor(async () => (await workerCard(app, roomId, dispatch.id))?.card?.state, (state) => state === 'terminated', 'terminated card')
     assert.deepEqual(workers.opened[0]?.cancels, ['timeout'])
+  })
+
+  it('a human cancels a running dispatch from the browser command: failed with the reason, a terminated card, the worker cancelled once, a late status is a no-op; a second cancel is AlreadyReported', async (t) => {
+    const { app, logs, workers } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/alpha', task: 't' })
+    const service = createApiService({ app, atSeq: () => 0, epoch: () => 'epoch-1' })
+    assert.deepEqual(await service.dispatch({ commandId: 'cancel-dispatch-1', type: 'dispatch.cancel', dispatchId: dispatch.id, reason: 'took too long' }), { type: 'void' })
+    const settled = app.facade.dispatch.get(dispatch.id)
+    assert.equal(settled?.state, 'failed')
+    assert.equal(settled?.reason, 'cancelled by the human: took too long')
+    assert.deepEqual(workers.opened[0]?.cancels, ['cancelled by the human'], 'the worker session is cancelled exactly once, after the settlement')
+    await waitFor(async () => (await workerCard(app, roomId, dispatch.id))?.card?.state, (state) => state === 'terminated', 'terminated card')
+    assert.equal(logs.filter((entry) => entry.event === 'dispatch.settled').length, 1)
+    // The worker ends without a report after the cancel (an adapter never reports a cancel); a late status is a no-op.
+    workers.sink(0).onStatus({ kind: 'idle' })
+    assert.equal(app.facade.dispatch.get(dispatch.id)?.state, 'failed')
+    await assert.rejects(app.dispatch.cancel(dispatch.id), /AlreadyReported/u)
+    await assert.rejects(service.dispatch({ commandId: 'cancel-dispatch-2', type: 'dispatch.cancel', dispatchId: 'disp_unknown', reason: 'x' }), /UnknownDispatch/u)
   })
 
   it('5.3 recover: running records without a live worker become unknown (F14); dispose cancels live workers and clears budgets', async (t) => {

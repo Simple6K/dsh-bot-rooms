@@ -126,6 +126,10 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
       case 'approval.decide':
         await approval.decide(command.callId, command.decision, command.alwaysAllow)
         return { type: 'void' }
+      case 'dispatch.cancel':
+        // The worker card's 「取消派工」: the module owns the settlement (its own surface, like `items.resend` above).
+        await app.dispatch.cancel(command.dispatchId, command.reason)
+        return { type: 'void' }
     }
   }
 
