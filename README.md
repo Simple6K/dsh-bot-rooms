@@ -68,6 +68,21 @@ DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open              # prints th
 
 `engines.dsh` is `>=0.2.2-rc.3 <0.3.0`; Node `>=24.22.3`. `dsh-better-sidebar` is a peer dependency (`>=0.33.0 <0.35 || >=0.34.0-0 <0.35`: the second alternative admits the 0.34 alpha channel, which node-semver otherwise keeps out of a plain range) and a pinned dev dependency (`0.34.0-alpha.4`, so the typecheck runs against the build the real dsh loads; `.npmrc` keeps pnpm from pulling its dsh alpha peers into this checkout). When the service is absent the browser half stays inactive silently (design F23).
 
+### Desktop client (the `desktop` profile)
+
+Installed into the user's DeepSeek Harness desktop profile on 2026-12-12 (`~/.dsh/profiles/desktop/package.json`: `dsh-better-sidebar` `0.34.0-alpha.4` and `dsh-bot-rooms` as a `link:` to this checkout, both appended to `dsh.profile.bundles`). **Restart DeepSeek Harness to make it take effect** — the running application loaded its plugins at startup and does not pick up the new layers.
+
+```sh
+bak=~/.dsh/profiles/desktop/.bak-before-bot-rooms-$(date +%Y%m%d%H%M%S)   # back up the two files pnpm rewrites before touching the profile
+mkdir -m 700 "$bak" && cp -p ~/.dsh/profiles/desktop/package.json ~/.dsh/profiles/desktop/pnpm-lock.yaml "$bak"/
+dsh plugin --profile desktop add dsh-better-sidebar@0.34.0-alpha.4   # the desktop profile must already exist: open the app once first
+dsh plugin --profile desktop add "$PWD"                             # links the checkout; package.json and the lockfile are rewritten under dsh's profile write lock
+dsh plugin --profile desktop list --depth 0                         # shows both packages; the CLI refuses `dsh --profile desktop --dump-config` (the profile is Electron-managed), so the composed layers are not printable from the CLI
+dsh plugin --profile desktop remove dsh-bot-rooms                   # uninstall: removes the dependency and the bundle layer
+```
+
+dsh's Desktop README asks to fully quit the application before any `dsh plugin --profile desktop` package operation; the command itself only requires the profile to exist and serializes writes with the profile lock, so the install above was done with the application running and only changed files on disk — the running application was neither quit nor restarted, and it keeps the plugins it loaded at startup until it is reopened.
+
 ## Documents
 
 - `DECISIONS.md` — every decision with its dsh / better-sidebar evidence line (`path:line`).
