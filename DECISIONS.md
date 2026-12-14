@@ -617,3 +617,17 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 | Q-6 | 测试与审查 | 领域 13 条、组合根 6 条、协议 2 条、客户端 3 条；独立审查 PASS（另跑 7 条对抗用例：跨房间、并发引用、幂等重放、旧记录解析、帖子大小上限） | `tests/domain/quote.test.ts`、`tests/app/quote.test.ts`、`tests/client-infra/quote-draft.test.ts`、`tests/protocol/commands-dto.test.ts` |
 
 未做 / 边界：① 界面只在隔离 profile 的真实客户端里核过加载与交互的前半段（悬停出按钮、点击出引用条、提示变「将唤醒：X（引用）」、光标进输入框、取消后消失；截图 `/tmp/quote-smoke-*.png`）；发出后的引用块、真实 bot 对引用的回答已由用户在桌面客户端验收通过（2026-12-14，`VERIFICATION.md`「桌面客户端验收」）；点击跳回原消息用户未单独反馈；② 只能引用 bot 的消息，自己的消息暂不可引用；③ 被引用的回复里若含 `</quoted_post>` 字样会原样重复，与已有的 `<quoted_room_history>` 同一暴露面；④ 触屏设备没有悬停，按钮只能靠键盘 focus 到达。
+
+## V · dsh 0.3.0-rc.1：兼容性检查与版本号适配（2026-12-14）
+
+输入：用户升级了 dsh（下载 `DeepSeek Harness 0.3.0-rc.1-arm64`），要求「检查兼容性，先把版本号适配拉起来」。检查时新应用尚未装入「应用程序」，桌面客户端未运行；旧应用被改名为 `… 0.2.3-alpha.4.app.bak` 留作备份。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| V-1 | 结论：与 0.3.0-rc.1 兼容，不改代码 | ① 新旧应用归档里的包版本：dsh 全系 `0.2.3-alpha.4 → 0.3.0-rc.1`，cordis `4.2.0-alpha.3 → 4.2.0`，schemastery `3.20.0-alpha.3 → 3.20.0`。② 源码对比（`git diff dsh-v0.2.3-alpha.4 dsh-v0.3.0-rc.1`，标签经 gh-proxy 拉到本机检出，只取对象、不动工作区）：插件 import 的 15 个包里 9 个 `src/` 无变化（cordis、brand、webserver、locale、ui-renderer、ui-sidebar、ui-slots、user-approval、schemastery）；`core/agent` 只改注释；`core/session` 新增 `'rewind'` 会话来源；`system-prompt` 的 persona 配置改为 `Volatile<string>`（插件只用 agent 上下文上的 `systemPrompt.section` / `getSectionOrder`）；`llm` 只改注释；`ui-layout` 新增 `saveLayoutWidths` 等导出，插件只引用类型 `MainPanelId`。③ 实跑：见 VERIFICATION「dsh 0.3.0-rc.1 · 一次性环境」 | `host/backends/dsh-agent/index.ts` 的 import 清单；`client/index.tsx` |
+| V-2 | `engines.dsh` 与三个 dsh-* peer 范围拉到 `>=0.2.2-rc.3 <0.4.0` | dsh 只按 `engines.dsh` 一个范围判定，且 `semver.satisfies(…, { includePrerelease: true })`。用 dsh 自带的 semver 7.8.5 实算：旧范围对 `0.3.0-rc.1` 放行（预发布排在正式版之前），但对 **`0.3.0` 正式版拒绝**、对 `0.3.1-alpha.1` 拒绝——所以现在就必须拉。新范围覆盖 0.2.3-alpha.4、0.3.0-rc.1、0.3.0、0.3.x，拒绝 0.4.0。peer 只在没有 `engines.dsh` 时才被读，写成同一个字符串以免两处漂移（测试断言相等） | dsh `packages/boot/app-boot/src/plugin-compatibility.ts:51-73`；`package.json`；`tests/scaffold/package.test.ts`「engines pin the dsh range…」 |
+| V-3 | 右侧栏插件配对：dsh 0.3.x → `dsh-better-sidebar@0.34.1` | registry 实查：`0.34.0-alpha.4` 的 engines 是 `>=0.2.3-alpha.4 <0.3.0`；`0.34.1`、`0.35.0`、`0.35.1` 都是 `>=0.3.0-rc.1 <0.4.0`。选 0.34.1（与原用的同一条 0.34 线）。peer 范围 `>=0.33.0 <0.35 \|\| >=0.34.0-0 <0.35` 不变：它同时放行 0.33.x、0.34.0-alpha.x、0.34.1；0.35.x 未测，继续挡在外面。dev 依赖固定为 `0.34.1`，类型检查与构建通过 | `package.json`；`pnpm-lock.yaml` 只换了这一条；`tests/scaffold/package.test.ts`「better-sidebar is declared…」 |
+| V-4 | 本机 dsh 源码检出这次不切标签 | dev 依赖是 `link:` 到源码检出（停在 `dsh-v0.2.3-alpha.4`）。切到新标签需要重新 `pnpm install`（两个标签之间锁文件 +1622 / −294）并重建各包的 `lib/` 类型，是单独的一步；而 V-1 已证明插件用到的接口在两个标签间一致，所以现有类型检查仍然有效。要做时再单独做 | `~/Desktop/个人/deepseek-harness`（工作区未改动，只多了标签 `dsh-v0.3.0-rc.1`） |
+| V-5 | 新版本界面差异（记录，不是缺陷） | 0.3.0-rc.1 的网页端默认收起左侧栏，「机器人房间」入口在「全局面板」里，要先点「打开侧边栏」；首次启动有「预览版说明」弹窗。三栏布局在 better-sidebar 0.34.1 下渲染正常 | `/tmp/dsh03-room.png`（一次性环境截图） |
+
+未做 / 边界：① 桌面客户端 profile 里的 `dsh-better-sidebar` 还是 `0.34.0-alpha.4`，新应用装好并打开一次后要换成 0.34.1（届时它的 engines 会被 0.3.0-rc.1 拒绝，浏览器一半静默不激活）；② DSH 自带 agent（`ctx.agents.create` 等）这条路径只在源码层面确认未变，没在 0.3.0-rc.1 上实跑（一次性环境没有模型凭据）；③ `dsh-better-sidebar` 0.35.x 未测；④ 一次性环境 `/tmp/dsh-03-home` 用完即删。

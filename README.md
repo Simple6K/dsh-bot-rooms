@@ -10,6 +10,8 @@ Bot rooms for [DSH](https://github.com/deepseek-ai/deepseek-harness): group-chat
 > - **Fixed:** a `cli-acp` bot's process could outlive its workers and the plugin unload, which made the test suite wait a minute or never end (`DECISIONS.md` X).
 >
 > Checks on this build: `npm run typecheck` clean; the suite without the real-CLI group is 560 / 560 in about 10 s; `tests/real/ccb-dev.test.ts` passes apart from model-side flakes. **Accepted by the user in the desktop app on 2026-12-14**: quote reply; a room-level `bypassPermissions` and `plan` reaching the real ccb-dev (the bot reports the mode it runs in); the member row's 「房间权限」 select listing the modes. **Not yet seen on a real client**: a worker's approval card (`VERIFICATION.md`「桌面客户端验收」).
+>
+> **dsh 0.3.0-rc.1 (2026-12-14).** Compatible without a code change: of the fifteen dsh packages this plugin imports from, nine did not change between `dsh-v0.2.3-alpha.4` and `dsh-v0.3.0-rc.1`, and the rest changed only in comments, additive types or config this plugin does not use (`DECISIONS.md` V). Run for real on the 0.3.0-rc.1 runtime in a throwaway `DSH_HOME` with `dsh-better-sidebar` 0.34.1 and a real ccb-dev: plugin load, the panel, a bot, a room, a turn and a quote turn all work (`VERIFICATION.md`「dsh 0.3.0-rc.1 · 一次性环境」). `engines.dsh` is now `<0.4.0`; the desktop profile's `dsh-better-sidebar` still has to be moved to 0.34.1 once the new app is installed.
 
 ## Layout
 
@@ -67,17 +69,17 @@ Rules: TypeScript strict, ESM, `.ts` extensions in imports (Node strips types fo
 
 ```sh
 dsh --profile bot-rooms --from-default-profile web --dump-config   # a fresh copy of the web template (a bare `dsh plugin add` creates one without the web server)
-dsh plugin --profile bot-rooms add dsh-better-sidebar@0.34.0-alpha.4   # the right-bar host: 0.34.0-alpha.x on the dsh alpha channel (engines.dsh >=0.2.3-alpha.4), 0.33.x on dsh rc.5; 0.33.0 does not import on alpha.4
+dsh plugin --profile bot-rooms add dsh-better-sidebar@0.34.1            # the right-bar host; its version pairs with dsh: 0.34.1 on dsh 0.3.0-rc.x / 0.3.x, 0.34.0-alpha.x on dsh 0.2.3-alpha.x, 0.33.x on dsh rc.5 (each one refuses the other dsh lines by its own engines.dsh)
 dsh plugin --profile bot-rooms add "$PWD"                           # links the checkout and appends the bundle layer
 dsh --profile bot-rooms --dump-config                                # shows a "# == dsh-bot-rooms" layer
 DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-rooms --no-open              # prints the entry URL; mirrors this plugin's events to stderr; /dsh-bot-rooms/api/ping answers once the cookie is set
 ```
 
-`engines.dsh` is `>=0.2.2-rc.3 <0.3.0`; Node `>=24.22.3`. `dsh-better-sidebar` is a peer dependency (`>=0.33.0 <0.35 || >=0.34.0-0 <0.35`: the second alternative admits the 0.34 alpha channel, which node-semver otherwise keeps out of a plain range) and a pinned dev dependency (`0.34.0-alpha.4`, so the typecheck runs against the build the real dsh loads; `.npmrc` keeps pnpm from pulling its dsh alpha peers into this checkout). When the service is absent the browser half stays inactive silently (design F23).
+`engines.dsh` is `>=0.2.2-rc.3 <0.4.0` (0.2.3-alpha.4 and 0.3.0-rc.1 were both run on a real dsh with this plugin; dsh evaluates this one range, prereleases included, and ignores the dsh-* peers while it is present — the `@deepseek-ai/dsh-brand` / `dsh-host-webserver` / `dsh-llm` peers repeat it); Node `>=24.22.3`. `dsh-better-sidebar` is a peer dependency (`>=0.33.0 <0.35 || >=0.34.0-0 <0.35`: the second alternative admits the 0.34 alpha channel, which node-semver otherwise keeps out of a plain range; 0.35.x is untested and stays out) and a pinned dev dependency (`0.34.1`, so the typecheck runs against the build dsh 0.3.0-rc.1 loads; `.npmrc` keeps pnpm from pulling its dsh peers into this checkout). The `@deepseek-ai/*` dev dependencies are `link:`s into the dsh source checkout, which still stands at tag `dsh-v0.2.3-alpha.4`: for everything this plugin imports, the source is identical at `dsh-v0.3.0-rc.1` (`DECISIONS.md` V), so the typecheck stays valid without rebuilding that checkout. When the service is absent the browser half stays inactive silently (design F23).
 
 ### Desktop client (the `desktop` profile)
 
-Installed into the user's DeepSeek Harness desktop profile on 2026-12-12 (`~/.dsh/profiles/desktop/package.json`: `dsh-better-sidebar` `0.34.0-alpha.4` and `dsh-bot-rooms` as a `link:` to this checkout, both appended to `dsh.profile.bundles`). **Restart DeepSeek Harness to make it take effect** — the running application loaded its plugins at startup and does not pick up the new layers.
+Installed into the user's DeepSeek Harness desktop profile on 2026-12-12 (`~/.dsh/profiles/desktop/package.json`: `dsh-better-sidebar` `0.34.0-alpha.4` and `dsh-bot-rooms` as a `link:` to this checkout, both appended to `dsh.profile.bundles`). **Restart DeepSeek Harness to make it take effect** — the running application loaded its plugins at startup and does not pick up the new layers. **With dsh 0.3.0-rc.1 or later the profile's `dsh-better-sidebar` must move from `0.34.0-alpha.4` to `0.34.1`** (the alpha build declares `engines.dsh >=0.2.3-alpha.4 <0.3.0` and is refused there): back up the two files as below, then `dsh plugin --profile desktop add dsh-better-sidebar@0.34.1`. In dsh 0.3.0-rc.1 the left sidebar starts collapsed and the 「机器人房间」 entry sits in the global panel of it (「打开侧边栏」 first).
 
 ```sh
 bak=~/.dsh/profiles/desktop/.bak-before-bot-rooms-$(date +%Y%m%d%H%M%S)   # back up the two files pnpm rewrites before touching the profile

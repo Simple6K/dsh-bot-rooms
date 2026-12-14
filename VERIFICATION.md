@@ -328,3 +328,20 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 未见 / 未验：worker 审批卡在真实客户端的往返（本次没有派工）；「指定成员」模式下的引用；bot 级权限设置在真实客户端（本次用的是房间级）。
 
 附：验收期间发现隔离 profile 与桌面客户端**共用同一份存储**（桌面端建的房间出现在隔离实例的表里）；隔离实例已关闭，桌面客户端是唯一写入方。
+
+## dsh 0.3.0-rc.1 · 一次性环境实跑（2026-12-14）
+
+目的：用户升级 dsh 后确认插件在新运行时可用，且**不碰用户现有的任何数据**。方式：用新应用自带的 CLI（直接从挂载的 DMG 运行，未安装），`DSH_HOME=/tmp/dsh-03-home` 指向一次性目录，profile `br03` 由 web 模板生成（`--from-default-profile web`），装 `dsh-better-sidebar@0.34.1` 与本仓库的 `link:`。此时 `package.json` 的 `engines.dsh` 还是旧范围 `>=0.2.2-rc.3 <0.3.0`——安装未被拒，印证 V-2 的算法结论。真实 ccb-dev 2.7.1。
+
+| 步骤 | 结果 |
+|---|---|
+| `dsh plugin add` 两个包 | ✅（pnpm 只提示 link 的包解析不到 peer，属预期） |
+| 启动（`--no-open --port 3098`） | ✅ `bot-rooms.plugin.loaded` → `effect.storage ok` → `routes.registered`（cliAcp、claudeStreamJson 均 true）→ `dsh web:`；日志无 error / incompatible |
+| 浏览器打开 | ✅ 页面标题变为「DeepSeek Harness」；入口在全局面板，侧栏默认收起；首启弹窗点「继续」 |
+| 面板 | ✅ `[data-bot-rooms-shell]` 渲染，两个 tab（Bot 工单 / 成员） |
+| API：ping / bot.create（ccb-dev）/ room.create | ✅ 均 200 |
+| 回合：`@ccb-t Reply with exactly: PONG` | ✅ audience 1，回复「PONG」，turn `done` |
+| 引用回合：不打 @、`replyToPostId` 指向上一条回复 | ✅ audience 1，回复「PONG」（答的是被引用的那个词）；帖子上带 `replyTo` 摘要 |
+| 截图 | `/tmp/dsh03-panel.png`、`/tmp/dsh03-room.png`（三栏布局正常；「开始使用」登录框是 dsh 自己的首启提示） |
+
+测试后一次性实例已停止。静态结论（包版本、源码差异、semver 实算）见 `DECISIONS.md` V。

@@ -38,15 +38,20 @@ test('manifest declares the web client half with a ./client export', () => {
 })
 
 test('engines pin the dsh range and the Node floor', () => {
-  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.3 <0.3.0')
+  // dsh checks this range alone, with prereleases included (`app-boot/src/plugin-compatibility.ts`). It covers
+  // 0.2.3-alpha.4 and the 0.3 line (0.3.0-rc.1 and 0.3.0 itself): both were run on a real dsh with this plugin.
+  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.3 <0.4.0')
   assert.equal(pkg.engines.node, '>=24.22.3')
+  // dsh only reads the dsh-* peers when engines.dsh is absent; they say the same thing so the two cannot drift apart.
+  for (const name of ['@deepseek-ai/dsh-brand', '@deepseek-ai/dsh-host-webserver', '@deepseek-ai/dsh-llm']) assert.equal(pkg.peerDependencies[name], pkg.engines.dsh, name)
 })
 
 test('better-sidebar is declared as the hard-dependency peer', () => {
   // Two alternatives because node-semver only lets a prerelease satisfy a comparator with the same
   // `major.minor.patch` that itself carries a tag: 0.33.x (dsh rc.5) and 0.34.0-alpha.x (dsh alpha).
+  // 0.34.1 (dsh 0.3.0-rc.x) needs no second alternative; 0.35.x is untested and stays out.
   assert.equal(pkg.peerDependencies['dsh-better-sidebar'], '>=0.33.0 <0.35 || >=0.34.0-0 <0.35')
-  assert.equal(pkg.devDependencies['dsh-better-sidebar'], '0.34.0-alpha.4', 'typecheck against the build the real dsh 0.2.3-alpha.4 loads')
+  assert.equal(pkg.devDependencies['dsh-better-sidebar'], '0.34.1', 'typecheck against the build the real dsh 0.3.0-rc.1 loads')
   assert.ok('@deepseek-ai/cordis' in pkg.peerDependencies, 'cordis is both a peer and a dev dependency')
 })
 
