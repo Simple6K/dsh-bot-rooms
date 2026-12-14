@@ -576,3 +576,42 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 全量结果（本轮）：`pnpm build` 0 错、`pnpm typecheck` 0 错、`pnpm test` 539 / 539（537 过 + 2 条 ws 环境 skip，0 fail）；比上一节多 37 条（`tests/backends/permission-flags` ×10、`tests/backends/worker-prompt-channel` ×7、`tests/dispatch/worker-approval` ×6、`tests/app/permission-flags` ×1，其余为并行的界面那一轮）。观察（未改）：`tests/dispatch/worker-flow.test.ts` 在重负载的并行子集里偶发整文件不结束（两个进程都空闲、等一个不再来的事件）；在同一子集上 HEAD 与工作树交替各跑 3 次，HEAD 1 次复现、工作树 0 次，判定为既有的并发时序问题而非本轮引入。
 
 未做 / 边界：① 真机未验——`allow` 规则把 ask 变放行、各 mode 与 `--permission-prompt-tool` 通道相遇的行为、worker 的审批卡在真实 ccb-dev 上的往返（证据 §7.2 / §7.3 仍标推断）；② 其它 kind 不下发（`PERMISSION_SETTINGS_KINDS`），界面注明由界面那一轮做；③ 「总是允许」在 worker 卡上的真实点击流程由界面那一轮接（主机侧 `approval.decide` 已对 worker 卡生效）。
+
+## U · 权限界面收尾 + 独立审查后的两条修复（2026-12-14）
+
+背景：界面那一轮由工作流完成（bot 编辑页「权限」区、成员页「房间权限」三态、worker 审批卡挂在进度卡上）；工作流在「集成验收」之前被用户叫停（后端 agent 反复全量跑测试并长时间干等——根因见下一节 X，不是权限改动），由主对话接手：类型检查、构建、全量测试、真实 ccb-dev 测试、独立审查。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| U-1 | 独立审查结论 PASS；两条 should-fix 已修 | ① 启动时的第二道关补全：`host/bots` 保存时拒绝的旗标里，`--dangerously-skip-permissions` / `--allow-dangerously-skip-permissions`（布尔）与 `--settings`（带值）在 spawn 时也丢弃并记 `backend.ownedFlagDropped`——手改存储的记录不能成为第三扇门；`--model --settings` 这种「值恰好拼成旗标」照旧保留。② 「每个派工 ≤ 64 张待决卡」原先没有测试盯着：补一条打满上限的用例——第 65 个请求立刻 `unavailable`、不出卡、记 `dispatch.approvalRefused`；决定一张后同一 callId 可再请求 | `host/backends/claude-stream-json/index.ts:81-82` 与 `userArgsOf`；`host/dispatch/index.ts:76`；`tests/backends/permission-flags.test.ts`「the flags host/bots refuses at save time are dropped at spawn too」、`tests/dispatch/worker-approval.test.ts`「at most 64 pending approval cards per worker」。两条用例各做过一次变异验证：去掉对应检查，用例立刻失败 |
+| U-2 | 真实 ccb-dev 测试的结论如实记录 | 首轮整组：5 过、1 败、2 skip（ws 未登录）。败的是「向人提问」往返；单独 2 次 + 按原顺序 3 次重跑全过，子进程 argv 每次都带 `--mcp-config` / `--permission-prompt-tool`。同一时段里最简单的「回 PONG」也出现过 110 s 超时（机器负载 ≈ 6，审查 agent 在并发跑测试）→ 判为外部模型服务波动，不是回归 | `tests/real/ccb-dev.test.ts` |
+| U-3 | 「向人提问」真实用例加有界重试 | 与人设用例同一做法：最多 3 个有界回合，直到有一轮真的提问；其余断言都落在提问的那一轮；新增断言「每个子进程的启动命令都带提问通道的两个旗标」 | `tests/real/ccb-dev.test.ts`「question round trip」 |
+
+未做 / 边界：权限功能的真机场景（默认不下发、worker 审批卡进房间、总是允许、bot 级、房间级覆盖、房间级不下发、手写 bypass 旗标被拒）仍未在真实 dsh 界面里走过——用户要求亲自参与测试。
+
+## X · cli-acp 会话进程泄漏：测试「永远跑不完」的根因（2026-12-14）
+
+现象：`tests/dispatch/worker-flow.test.ts` 的用例 0.7 s 通过，但进程不退出；整组全量要么等 60 s 以上（闲置关闭兜底），要么永不结束。旧版本（`3bcde36`）同样复现（5 次里 2 次），不是权限改动引入。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| X-1 | worker 的 teardown 只删自己 | cli-acp 的会话表按 bot id 存；worker 以同一个 bot id 运行，teardown 却无条件 `bots.delete(botId)`——第一个 worker 结束就把 bot 自己的会话从表里删掉。之后 `dispose()` 找不到它，只剩「闲置 N 分钟后关闭」兜底 | `host/backends/cli-acp/index.ts:303`：`if (bots.get(target.botId) === target) bots.delete(...)` |
+| X-2 | `turns.dispose()` 清空 slot / 队列 / 计数 | 卸载时若有回合在跑，它的 slot 只能由执行器落地 `turn-finished` 来释放，而执行器随后也被卸载 → `hasPending` 永远为 true → CLI 适配器据此推迟闲置关闭 → 进程永活。卸载后不可能再有结算，直接清空 | `host/turns/index.ts:764-769` |
+| X-3 | 两条回归测试，且在旧代码上失败 | cli-acp：「同一 bot 的 worker 关闭后，再次 open 复用同一进程、`dispose()` 能关掉它」；组合根：「回合投递中 dispose 后 `hasPending` 为 false」 | `tests/cli-acp/cli-acp.test.ts`、`tests/app/unload.test.ts`；把这两处的修复还原到 `/tmp` 副本上，两条都失败 |
+
+效果：非真实全量从「240 s 跑不完」变为 10 s 跑完；`worker-flow` 连跑 8 次均在 2 s 内退出、无残留进程。stream-json 后端的 worker 用独立的表（按 dispatchId），无此问题。
+
+## Q · 引用回复（2026-12-14）
+
+输入：用户发现聊天室「没有 bots 已回复内容的引用」。规则由用户选定：**引用 = 隐式 @**——只引用、不打 @，被引用的 bot 自动回答；「指定成员」模式下仍只触发指定的那个，引用只作上下文。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| Q-1 | 只能引用 bot 的文字消息，且必须同房间 | `room.post` 增加 `replyToPostId`；宿主在保留任何东西之前校验：不存在 → `PostNotFound`；别的房间 / 不是 bot 的 message → `invalidRequest` | `host/rooms/index.ts:362` `quoteOf`；`shared/domain/quote.ts` `isQuotable` |
+| Q-2 | 帖子上存快照 | `Post.replyTo = { postId, botId, name, excerpt }`：摘要一行（空白折叠、尾部截断加省略号，≤ 120 码元）。帖子不可变（I14），快照永远成立，渲染不需要加载原帖 | `shared/domain/types.ts` `ReplyRef`；`host/storage/records.ts` `ReplyRefRecordSchema`（可选字段，旧记录照常解析，ADR-3） |
+| Q-3 | 受众：引用的 bot 视同被 @ | `audience / draftAudience / formatAudience` 多一个可选参数 `quotedBotId`；`bot` 模式下不算地址、不是成员不算地址；与 @ 同一个 bot 去重；`Audience.quoted = 'only' / 'added'` 只供输入框提示（「引用了它的回复」/「被 @ 或引用」）。`全员` 模式下引用与 @ 一样把回合收窄到被引用者。暂停 / 已移出的 bot 不被唤醒 | `shared/domain/mentions.ts:120` `quotedAddress` |
+| Q-4 | 机器人拿到被引用的原文 | 回合正文在指令之后追加 `<quoted_post>` 块（自己被引用 / 别人被引用两种措辞），全文重复、超过 2000 码元从尾部截断并标注，标明是引用资料不是指令；原帖已丢失时退回摘要。补课（catch-up）的行也带 `replyTo`，后来者能看到「第二段展开讲讲」指什么 | `shared/domain/turnBody.ts`；`host/turns/index.ts` `quotedOf`；`shared/domain/catchUp.ts` |
+| Q-5 | 界面 | bot 回复行悬停出现「❝ 引用」（键盘 focus 也显示）；输入框上方引用条（作者 + 摘要 + 取消），选中后光标进输入框；发出的帖子顶部显示引用块，点击跳回原消息并高亮（复用工单页的 `scrollToPost`），原帖未加载时提示 | `client/stream/Stream.tsx:164` `QuoteBlock`；`client/panel/Composer.tsx`；`client/store/{state,reducer,controller}.ts` 的 `quotes`（每房间一条草稿，换房间保留，发送后清除）；`client/styles.css` `.br-quote*` |
+| Q-6 | 测试与审查 | 领域 13 条、组合根 6 条、协议 2 条、客户端 3 条；独立审查 PASS（另跑 7 条对抗用例：跨房间、并发引用、幂等重放、旧记录解析、帖子大小上限） | `tests/domain/quote.test.ts`、`tests/app/quote.test.ts`、`tests/client-infra/quote-draft.test.ts`、`tests/protocol/commands-dto.test.ts` |
+
+未做 / 边界：① 界面未在真实客户端里看过（悬停、聚焦、跳回高亮）——交给用户验收；② 只能引用 bot 的消息，自己的消息暂不可引用；③ 被引用的回复里若含 `</quoted_post>` 字样会原样重复，与已有的 `<quoted_room_history>` 同一暴露面；④ 触屏设备没有悬停，按钮只能靠键盘 focus 到达。

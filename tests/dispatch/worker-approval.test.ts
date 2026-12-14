@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { describe, it, type TestContext } from 'node:test'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
-import type { BackendSink } from '../../host/ports.ts'
+import type { ApprovalOutcome, BackendSink } from '../../host/ports.ts'
 import type { Post } from '../../shared/domain/types.ts'
 import { ScriptedBackend, waitFor } from '../helpers/app-harness.ts'
 import { createHarness } from '../storage/helpers/harness.ts'
@@ -167,5 +167,31 @@ describe('B · a worker\'s permission request → approval card on the dispatch 
     await app.rooms.dispose()
     assert.equal(await second.sink.onApproval({ ...REQUEST, callId: 'call_x' }), 'unavailable')
     assert.ok(logs.some((entry) => entry.event === 'dispatch.approvalCardFailed'))
+  })
+
+  it('at most 64 pending approval cards per worker: the 65th request is answered unavailable at once, with no card', async (t: TestContext) => {
+    const built = await setup(t)
+    const { app, logs } = built
+    const { roomId, dispatchId, sink } = await startWorker(built)
+    const raised: Array<Promise<ApprovalOutcome>> = []
+    // In batches the room's system queue takes without backpressure: the bound under test is the dispatch's own.
+    for (let batch = 0; batch < 4; batch += 1) {
+      for (let index = 0; index < 16; index += 1) raised.push(sink.onApproval({ ...REQUEST, callId: `call_${String(batch * 16 + index)}` }))
+      await waitFor(() => app.facade.approval.pending().length, (count) => count === (batch + 1) * 16, `the cards of batch ${String(batch)} to be recorded`, 10_000)
+    }
+    assert.equal((await app.facade.posts.page(roomId)).filter((post) => post.card?.type === 'approval' && post.card.state === 'pending').length, 64)
+    const over = sink.onApproval({ ...REQUEST, callId: 'call_64' })
+    // The refusal is logged before the request returns, so a missing bound shows here at once and not as a hang.
+    assert.ok(logs.some((entry) => entry.event === 'dispatch.approvalRefused' && entry.data.dispatchId === dispatchId && String(entry.data.reason).includes('64')))
+    assert.equal(await over, 'unavailable', 'the 65th pending request is refused before any card is written')
+    assert.equal(app.facade.approval.pending().length, 64)
+    // A refusal leaves no entry behind: once a card is decided, the same call id can ask again and gets a card.
+    await app.facade.approval.decide(`${dispatchId}#call_0`, 'allow')
+    assert.equal(await raised[0], 'allowed-once')
+    await waitFor(() => app.facade.approval.pending().length, (count) => count === 63, 'the decided card to be taken')
+    const again = sink.onApproval({ ...REQUEST, callId: 'call_64' })
+    await waitFor(() => app.facade.approval.pending().length, (count) => count === 64, 'the freed slot takes the next request')
+    await app.facade.approval.decide(`${dispatchId}#call_64`, 'reject')
+    assert.equal(await again, 'rejected')
   })
 })

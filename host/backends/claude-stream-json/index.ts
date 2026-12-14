@@ -45,7 +45,7 @@ import { fileURLToPath } from 'node:url'
 import { CLI_ENV, PROMPT_ENV, type CliPromptReply } from '../../../shared/protocol/cli.ts'
 import { CLI_PREFIX } from '../../../shared/protocol/constants.ts'
 import { LIMITS } from '../../../shared/protocol/limits.ts'
-import { CLAUDE_STREAM_JSON_KINDS, PERMISSION_SETTINGS_KINDS, type ApprovalOutcome, type ClaudeStreamJsonKind } from '../../../shared/protocol/enums.ts'
+import { CLAUDE_STREAM_JSON_KINDS, CLAUDE_STREAM_JSON_REFUSED_FLAGS, PERMISSION_SETTINGS_KINDS, type ApprovalOutcome, type ClaudeStreamJsonKind } from '../../../shared/protocol/enums.ts'
 import { askText } from '../../../shared/domain/items.ts'
 import type { EffectivePermission } from '../../../shared/domain/permissions.ts'
 import type { Bot, ExternalAgentRef, Question } from '../../../shared/domain/types.ts'
@@ -74,6 +74,12 @@ const PROMPT_OWNED_FLAGS: ReadonlySet<string> = new Set(['--mcp-config', '--perm
  * whatever the setting is (the save-time refusal in `host/bots` is the first fence; this is the second).
  */
 export const PERMISSION_OWNED_FLAGS: ReadonlySet<string> = new Set(['--permission-mode', '--allowedTools', '--allowed-tools'])
+/**
+ * The rest of what `host/bots` refuses at save time, for the same second fence: a record edited by hand must not be a
+ * third door. The two skip flags are booleans; `--settings` would load a settings file that can grant the same.
+ */
+const REFUSED_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(CLAUDE_STREAM_JSON_REFUSED_FLAGS.filter((flag) => !PERMISSION_OWNED_FLAGS.has(flag) && flag !== '--settings'))
+const REFUSED_VALUE_FLAGS: ReadonlySet<string> = new Set(['--settings'])
 /**
  * The CLI's single-value user flags (`src/main.tsx` option chain: `--model <model>`, `--effort <level>` …). Their value is
  * whatever token follows, so `--model --print` means "model named --print" to the CLI: such a value is kept, not dropped
@@ -305,8 +311,9 @@ interface PromptQueue {
 
 /**
  * The user's args minus the transport-owned flags (they would break the only channel we read), the permission flags
- * (B: spelled only from the structured setting) and anything from `--` on (a positional prompt would race the stdin
- * message). A token that is the value of a single-value user flag is kept even when it spells an owned flag (`onKeep`).
+ * (B: spelled only from the structured setting), the other flags `host/bots` refuses at save time (dropped here too,
+ * whatever a hand-edited record says) and anything from `--` on (a positional prompt would race the stdin message). A
+ * token that is the value of a single-value user flag is kept even when it spells an owned flag (`onKeep`).
  */
 export function userArgsOf(
   args: readonly string[],
@@ -314,7 +321,9 @@ export function userArgsOf(
   extraOwned: ReadonlySet<string> = new Set(),
   onKeep?: ((flag: string, of: string) => void) | undefined,
 ): string[] {
-  const ownedValue = (flag: string): boolean => OWNED_VALUE_FLAGS.has(flag) || PERMISSION_OWNED_FLAGS.has(flag) || extraOwned.has(flag)
+  const ownedValue = (flag: string): boolean =>
+    OWNED_VALUE_FLAGS.has(flag) || PERMISSION_OWNED_FLAGS.has(flag) || REFUSED_VALUE_FLAGS.has(flag) || extraOwned.has(flag)
+  const ownedBoolean = (flag: string): boolean => OWNED_BOOLEAN_FLAGS.has(flag) || REFUSED_BOOLEAN_FLAGS.has(flag)
   const kept: string[] = []
   let valueOf: string | undefined = undefined
   for (let index = 0; index < args.length; index += 1) {
@@ -325,12 +334,12 @@ export function userArgsOf(
       const owner = valueOf
       valueOf = undefined
       const spelled = arg.includes('=') ? (arg.slice(0, arg.indexOf('=')) as string) : arg
-      if (OWNED_BOOLEAN_FLAGS.has(spelled) || ownedValue(spelled)) onKeep?.(spelled, owner)
+      if (ownedBoolean(spelled) || ownedValue(spelled)) onKeep?.(spelled, owner)
       kept.push(arg)
       continue
     }
     const name = arg.includes('=') ? (arg.slice(0, arg.indexOf('=')) as string) : arg
-    if (OWNED_BOOLEAN_FLAGS.has(name)) {
+    if (ownedBoolean(name)) {
       onDrop?.(name)
       continue
     }

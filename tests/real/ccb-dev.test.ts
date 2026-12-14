@@ -23,7 +23,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { createGitWorktree } from '../../host/backends/git/index.ts'
 import { createClaudeStreamJsonBackend, type ClaudeStreamJsonBackendOptions, type PromptRequestInfo } from '../../host/backends/claude-stream-json/index.ts'
 import { createCliIdentityRegistry } from '../../host/cli/index.ts'
-import type { ApprovalOutcome, ApprovalRequest, BackendSink, ProgressStep, QuestionOutcome, QuestionRequest } from '../../host/ports.ts'
+import type { ApprovalOutcome, ApprovalRequest, BackendSink, ProgressStep, QuestionOutcome, QuestionRequest, TurnOutput } from '../../host/ports.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_ENV } from '../../shared/protocol/cli.ts'
 import { startPromptHost, type PromptHost } from '../backends/helpers/prompt-host.ts'
@@ -168,13 +168,24 @@ describe('real CLI · ccb-dev through claude-stream-json', { skip: skipReason },
 
   it('question round trip: AskUserQuestion → the sink receives red / blue, picks the first → the reply reflects "red"', async (t: TestContext) => {
     const cwd = freshCwd(t, 'dsh-bot-rooms-real-ccb-')
-    const { backend, host, logs } = await buildRig(t, '')
+    const { backend, spawn, host, logs } = await buildRig(t, '')
     const sink = makeSink()
     const session = await backend.open({ bot: botFor(cwd), cwd }, sink)
-    const output = await bounded(() => session.deliver(
-      turn('op-q', 'Use the AskUserQuestion tool to ask me: red or blue? Options "Red" and "Blue". After I answer, reply with exactly one line: "I picked <answer>". Do not answer for me.'),
-      new AbortController().signal,
-    ), 'question turn')
+    // A real model calls the tool with high but not certain probability (one full run ended in 6 s with no question,
+    // the same round passed 5 / 5 right after): up to three bounded turns are tried before the round trip is called
+    // broken, and every assertion below is on the turn that did ask.
+    const replies: string[] = []
+    let output: TurnOutput | undefined
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const result = await bounded(() => session.deliver(
+        turn(`op-q-${String(attempt)}`, 'Use the AskUserQuestion tool to ask me: red or blue? Options "Red" and "Blue". After I answer, reply with exactly one line: "I picked <answer>". Do not answer for me.'),
+        new AbortController().signal,
+      ), `question turn ${String(attempt)}`)
+      if (sink.questions.length === 1) { output = result; break }
+      replies.push(mask(result.text))
+      t.diagnostic(`question attempt ${String(attempt)} raised no question: ${JSON.stringify(mask(result.text).slice(0, 200))}`)
+    }
+    assert.ok(output !== undefined, `no turn raised a question: ${JSON.stringify(replies)}`)
     assert.equal(sink.questions.length, 1, `exactly one question reached the sink: ${JSON.stringify(sink.questions.map((q) => ({ title: q.title, prompts: q.questions.map((question) => question.prompt) })))}`)
     const raised = sink.questions[0]!
     assert.equal(raised.toolName, 'AskUserQuestion')
@@ -182,6 +193,9 @@ describe('real CLI · ccb-dev through claude-stream-json', { skip: skipReason },
     assert.ok(options.includes('red') && options.includes('blue'), `the options red and blue arrived: ${JSON.stringify(options)}`)
     assert.ok(host.seen.length >= 1, 'the bundled MCP server forwarded the request to the prompt verb over the socket')
     assert.match(output.text, /red/iu, `the final reply reflects the picked answer: ${JSON.stringify(mask(output.text))}`)
+    for (const argv of spawn.calls.map((call) => call.spec.argv)) {
+      assert.ok(argv.includes('--mcp-config') && argv.includes('--permission-prompt-tool'), `the prompt channel is on every child's start command: ${argv.filter((arg) => String(arg).startsWith('--')).join(' ')}`)
+    }
     assert.ok(logs.some((line) => line.startsWith('backend.prompt ') && line.includes('"question":true')), `the question was logged: ${logs.join(' | ')}`)
     t.diagnostic(`question reply: ${JSON.stringify(mask(output.text).slice(0, 200))}`)
   })

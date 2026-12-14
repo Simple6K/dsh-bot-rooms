@@ -163,6 +163,30 @@ describe('claude-stream-json · B permission flags: the spawned child', () => {
     assert.equal(argv.some((arg) => /--dangerously-skip-permissions|--allow-dangerously-skip-permissions/u.test(arg)), false, 'never sent (evidence §7.1: bypassPermissions needs no companion flag)')
   })
 
+  it('the flags host/bots refuses at save time are dropped at spawn too: a record edited by hand cannot pass a skip flag or a settings file', async (t: TestContext) => {
+    const { backend, spawn, logs } = makeBackend(t)
+    const session = await backend.open({
+      bot: botFor([
+        '--mode', 'echo',
+        '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--settings=/tmp/grants.json', '--settings', '/tmp/other.json',
+        '--model', '--settings',
+      ]),
+      cwd: '/tmp',
+    }, makeSink())
+    await session.deliver(turn('op-1', 'x'), new AbortController().signal)
+    const argv = spawn.calls[0]?.spec.argv ?? []
+    assert.equal(argv.some((arg) => /--dangerously-skip-permissions|--allow-dangerously-skip-permissions/u.test(arg)), false, `no skip flag reaches the child: ${argv.join(' ')}`)
+    assert.equal(argv.includes('/tmp/grants.json'), false, 'the value of a dropped --settings goes with it')
+    assert.equal(argv.includes('/tmp/other.json'), false)
+    const modelAt = argv.indexOf('--model')
+    assert.equal(argv.filter((arg) => arg === '--settings').length, 1, '--settings survives only as the value of --model')
+    assert.deepEqual(argv.slice(modelAt, modelAt + 2), ['--model', '--settings'], 'a --settings that is the value of a user flag is kept')
+    assert.deepEqual(argv.slice(argv.indexOf('--mode'), argv.indexOf('--mode') + 2), ['--mode', 'echo'], 'the other user args stay')
+    assert.deepEqual(logs.filter((entry) => entry.event === 'backend.ownedFlagDropped').map((entry) => entry.data.flag), [
+      '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--settings', '--settings',
+    ])
+  })
+
   it('a worker: the same flags from (botId, the dispatch\'s room); none → nothing', async (t: TestContext) => {
     const worktree = mkdtempSync(join(tmpdir(), 'br-permission-worker-'))
     t.after(() => rmSync(worktree, { recursive: true, force: true }))
