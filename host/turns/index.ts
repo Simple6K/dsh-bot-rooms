@@ -754,6 +754,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       }
       for (const [, cached] of sessions) await cached.session.cancel('plugin disposed').catch(() => undefined)
       sessions.clear()
+      // Nothing settles after a dispose (the room executor that would land `turn-finished` is gone next):
+      // a slot or queue entry left by an in-flight turn would keep `hasPending` true forever, and the
+      // CLI adapters postpone their idle dispose on exactly that flag.
+      slots.clear()
+      fifo.clear()
+      pending = 0
     },
   }
 

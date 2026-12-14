@@ -435,6 +435,22 @@ describe('cli-acp lifecycle', () => {
     assert.notEqual(spawn.calls[0]?.child.exitCode, null)
   })
 
+  it('a worker of the same bot closing does not orphan the bot session: the next open reuses it and dispose() closes it', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    // The worker runs under its bot's id; its echo prompt ends at once and the adapter tears the worker down.
+    await backend.openWorker({ bot: botFor(['--mode', 'echo']), cwd: '/tmp/wt' }, { worktreePath: '/tmp/wt', task: 'fix the bug', dispatchId: 'disp-1', sink: makeSink() })
+    await until(() => spawn.calls[1]?.child.exitCode, (code) => code !== null, 'worker exit')
+    await until(() => logs.filter((entry) => entry.event === 'backend.closed').length, (count) => count >= 1, 'worker closed')
+    assert.equal(spawn.calls[0]?.child.exitCode, null, 'the bot session outlives its worker')
+    await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    assert.equal(spawn.calls.length, 2, 'one process for the bot and one for the worker: no second session for the same bot')
+    await backend.dispose()
+    assert.notEqual(spawn.calls[0]?.child.exitCode, null, 'dispose() closes the bot session after one of its workers ran')
+  })
+
   it('probeReply knows in-process outputs only (F18)', async (t: TestContext) => {
     const spawn = createNodeSpawn()
     const { backend } = makeBackend(spawn)

@@ -298,7 +298,9 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     target.disposed = true
     if (target.idleTimer !== undefined) clearTimeout(target.idleTimer)
     target.idleTimer = undefined
-    bots.delete(target.botId)
+    // A worker runs under its bot's id: closing the worker must not drop the bot's own session from the
+    // table, or nothing but the idle timer would ever close that process (and never, while a turn is pending).
+    if (bots.get(target.botId) === target) bots.delete(target.botId)
     workers.delete(target)
     // The process is gone: its CLI token must not outlive it.
     revoke(target.token)
