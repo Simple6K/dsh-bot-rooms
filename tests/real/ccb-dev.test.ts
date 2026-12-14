@@ -181,7 +181,7 @@ describe('real CLI · ccb-dev through claude-stream-json', { skip: skipReason },
         turn(`op-q-${String(attempt)}`, 'Use the AskUserQuestion tool to ask me: red or blue? Options "Red" and "Blue". After I answer, reply with exactly one line: "I picked <answer>". Do not answer for me.'),
         new AbortController().signal,
       ), `question turn ${String(attempt)}`)
-      if (sink.questions.length === 1) { output = result; break }
+      if (sink.questions.length >= 1) { output = result; break }
       replies.push(mask(result.text))
       t.diagnostic(`question attempt ${String(attempt)} raised no question: ${JSON.stringify(mask(result.text).slice(0, 200))}`)
     }

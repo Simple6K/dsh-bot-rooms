@@ -38,8 +38,8 @@ const OPHISTORY_MAX = 64
 /**
  * The first start flag of a Claude Code–family kind's args that is refused, if any (`CLAUDE_STREAM_JSON_REFUSED_FLAGS`), in either
  * spelling (`--flag value` / `--flag=value`). The skip flags make the CLI skip the permission prompt tool, so the room would never
- * see an approval or question card for that bot — the opposite of what the editor and README promise; the others are sent only
- * from the structured permission setting.
+ * see an approval or question card for that bot — the opposite of what the editor and README promise. The permission flags are
+ * sent only from the structured permission setting; `--settings` is never sent at all.
  */
 export function refusedStreamJsonFlag(args: readonly string[]): string | undefined {
   return args.find((arg) => CLAUDE_STREAM_JSON_REFUSED_FLAGS.includes(arg.includes('=') ? arg.slice(0, arg.indexOf('=')) as string : arg))
