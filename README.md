@@ -65,6 +65,20 @@ pnpm test             # node --test tests/
 
 Rules: TypeScript strict, ESM, `.ts` extensions in imports (Node strips types for tests), comments explain *why* only, errors are thrown to the caller, every queue is bounded and every retry capped (`shared/protocol/limits.ts`). Spec: `docs/arch/001-architecture.md`; evidence: `docs/ref/evidence/*.json`; constraints: `docs/ref/implementation-constraints.md`.
 
+## Install on another machine
+
+Prerequisites: Node `>=24.22.3`, pnpm, and dsh `0.3.0-rc.1` or another release inside `engines.dsh` (for the desktop app, open it once so the `desktop` profile exists). The agent CLIs you want as bots must be installed and logged in on that machine (see the prerequisites above).
+
+```sh
+git clone https://github.com/Simple6K/dsh-bot-rooms.git
+cd dsh-bot-rooms
+pnpm install && pnpm build            # published npm deps only — no dsh source checkout needed
+dsh plugin --profile desktop add dsh-better-sidebar@0.34.1   # on dsh 0.3.x; see the pairing note below
+dsh plugin --profile desktop add "$PWD"
+```
+
+Then fully quit and reopen DeepSeek Harness — plugins load at startup. In dsh 0.3.0-rc.1 the left sidebar starts collapsed: open it, and the 「机器人房间」 entry is in its global panel. For a CLI-only profile instead of `desktop`, create it from the web template first (`dsh --profile bot-rooms --from-default-profile web --dump-config`) and use that profile name in the two `dsh plugin` lines.
+
 ## Install into dsh (manual, for verification)
 
 ```sh
