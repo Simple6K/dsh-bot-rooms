@@ -58,6 +58,8 @@ export const CreateRoomCommandSchema = envelope('room.create', {
 export const PostCommandSchema = envelope('room.post', {
   roomId: id,
   text: z.string().max(LIMITS.postTextMax),
+  /** The bot reply this post quotes (「引用」); the host refuses anything but a bot message of the same room. */
+  replyToPostId: id.optional(),
 })
 export const MarkReadCommandSchema = envelope('room.markRead', { roomId: id })
 export const AddMemberCommandSchema = envelope('room.addMember', {
@@ -189,7 +191,7 @@ export interface ApprovalRequestInfo {
 }
 
 export type RoomCommand =
-  | { readonly type: 'post'; readonly commandId: string; readonly roomId: string; readonly authorId: string; readonly text: string }
+  | { readonly type: 'post'; readonly commandId: string; readonly roomId: string; readonly authorId: string; readonly text: string; readonly replyToPostId?: string | undefined }
   /** Scheduler side: a delivered turn reached a terminal state. `output` is set only on success. */
   | { readonly type: 'turn-finished'; readonly roomId: string; readonly turnOpId: string; readonly output?: string | undefined; readonly error?: string | undefined; readonly state?: 'failed' | 'cancelled' | undefined }
   /** Inline continuation, startup scan (system) or browser retry (user) — one handler (I5, F34). */

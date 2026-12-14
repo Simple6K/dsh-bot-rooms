@@ -14,6 +14,20 @@ test('a post command validates and keeps its payload', () => {
   assert.deepEqual(parsed, { commandId, type: 'room.post', roomId: 'r1', text: 'hello' })
 })
 
+test('a post command carries the post it quotes (「引用」), and only as a non-empty id', () => {
+  const quoted = CommandDtoSchema.parse({ commandId, type: 'room.post', roomId: 'r1', text: 'hello', replyToPostId: 'p_7' })
+  assert.equal(quoted.type === 'room.post' ? quoted.replyToPostId : undefined, 'p_7')
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.post', roomId: 'r1', text: 'hello', replyToPostId: '' }).success, false)
+})
+
+test('a post DTO carries its quote snapshot; a post without one has no replyTo key', () => {
+  const post = { id: 'p_9', roomId: 'r1', seq: 9, author: { kind: 'human' }, kind: 'message', text: 'hello', createdAt: 0 }
+  const replyTo = { postId: 'p_7', botId: 'b_1', name: 'Ada', excerpt: 'first answer' }
+  assert.deepEqual(PostDtoSchema.parse({ ...post, replyTo }).replyTo, replyTo)
+  assert.equal('replyTo' in PostDtoSchema.parse(post), false)
+  assert.equal(PostDtoSchema.safeParse({ ...post, replyTo: { postId: 'p_7' } }).success, false)
+})
+
 test('post text over the 16k limit is rejected before it reaches the executor', () => {
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.post', roomId: 'r1', text: 'x'.repeat(LIMITS.postTextMax + 1) }).success, false)
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.post', roomId: 'r1', text: 'x'.repeat(LIMITS.postTextMax) }).success, true)

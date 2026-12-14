@@ -63,7 +63,10 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
         return { type: 'room', id: room.id }
       }
       case 'room.post': {
-        const result = await rooms.post({ roomId: command.roomId, authorId: 'human', text: command.text, commandId: command.commandId })
+        const result = await rooms.post({
+          roomId: command.roomId, authorId: 'human', text: command.text, commandId: command.commandId,
+          ...(command.replyToPostId === undefined ? {} : { replyToPostId: command.replyToPostId }),
+        })
         return {
           type: 'post', postId: result.post.id, audience: [...result.audience], paused: [...result.paused],
           turns: result.turns.map((turn) => ({ operationId: turn.operationId, botId: turn.botId })),

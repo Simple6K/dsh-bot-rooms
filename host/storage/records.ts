@@ -137,6 +137,15 @@ export const CardRecordSchema = z.discriminatedUnion('type', [
 ])
 export type CardRecord = z.infer<typeof CardRecordSchema>
 
+/** A human post's quote of a bot reply; shape only, so a record written before it existed still parses (ADR-3). */
+export const ReplyRefRecordSchema = z.object({
+  postId: id,
+  botId: id,
+  name: z.string(),
+  excerpt: z.string(),
+})
+export type ReplyRefRecord = z.infer<typeof ReplyRefRecordSchema>
+
 export const PostRecordSchema = z.object({
   id,
   roomId: id,
@@ -152,6 +161,8 @@ export const PostRecordSchema = z.object({
   itemId: id.optional(),
   dispatchId: id.optional(),
   turnOpId: id.optional(),
+  /** Only on human message posts that quote a bot's reply; optional so older posts still parse (ADR-3). */
+  replyTo: ReplyRefRecordSchema.optional(),
   /** System posts that offer a retry (F31 / F26); optional so posts written before it existed still parse (ADR-3). */
   notice: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('handoff-incomplete'), turnOpId: id }),
@@ -393,6 +404,7 @@ export function toPost(record: PostRecord): Post {
     itemId: record.itemId,
     dispatchId: record.dispatchId,
     turnOpId: record.turnOpId,
+    replyTo: record.replyTo,
     notice: record.notice,
   }
 }

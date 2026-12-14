@@ -10,7 +10,7 @@ import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ReplyMode } from '../../shared/protocol/enums.ts'
 import { MemberPermissionSchema } from '../../shared/protocol/permission.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { askText, audience, operationIdFor, type MemberInfo, type Post, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
+import { askText, audience, isQuotable, operationIdFor, replyRefOf, type MemberInfo, type Post, type ReplyRef, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
 import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
 import type { DispatchModule } from '../dispatch/index.ts'
@@ -355,13 +355,27 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     }
   }
 
+  /**
+   * The quote a post carries (`replyToPostId`): a snapshot of a bot message of the same room, or a
+   * refusal that says which rule it broke. Checked before anything is reserved (step 0 of 4.1).
+   */
+  const quoteOf = (postId: string | undefined, roomId: string): ReplyRef | undefined => {
+    if (postId === undefined) return undefined
+    const quoted = deps.posts.get(postId)
+    if (quoted === undefined) throw new BotRoomsError('PostNotFound', postId)
+    if (quoted.roomId !== roomId) throw new BotRoomsError('invalidRequest', `${postId} is a post of another room`)
+    if (!isQuotable(quoted)) throw new BotRoomsError('invalidRequest', `${postId} is not a bot message`)
+    return replyRefOf(quoted)
+  }
+
   /** Steps 1 → 1.5 → 2 → 3 → 4 of design 4.1 (ADR-6): nothing lands before step 2. */
   async function postCommand(cmd: Extract<RoomCommand, { type: 'post' }>): Promise<PostResult> {
     const room = toRoom_(requireRoom(cmd.roomId))
     if (cmd.text.length > LIMITS.postTextMax) throw new BotRoomsError('TextTooLong', `${cmd.text.length} > ${LIMITS.postTextMax}`)
     const members = membersOf(room)
-    // 1. audience (same function as the client hint, 3.4 table).
-    const resolved = audience(cmd.text, room, members)
+    const replyTo = quoteOf(cmd.replyToPostId, room.id)
+    // 1. audience (same function as the client hint, 3.4 table); the quoted bot is addressed like an @.
+    const resolved = audience(cmd.text, room, members, replyTo?.botId)
     if (resolved.kind === 'invalid') throw new BotRoomsError(AUDIENCE_CODE[resolved.reason], `@ at ${String(resolved.at)}`)
     const turns = services_().turns
     // 1.5. snapshots before the post exists, then the atomic global reservation (I17).
@@ -375,7 +389,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     try {
       post = await deps.posts.append(room.id, {
         id: newId('p'), roomId: room.id, author: { kind: 'human' }, kind: 'message', text: cmd.text, createdAt: now(),
-        commandId: cmd.commandId, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: undefined,
+        commandId: cmd.commandId, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: undefined, replyTo,
       })
     } catch (error) {
       turns.releasePending(resolved.botIds.length)
@@ -576,7 +590,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       return toRoom_(record)
     },
 
-    post: (cmd) => enqueue({ type: 'post', commandId: cmd.commandId, roomId: cmd.roomId, authorId: cmd.authorId, text: cmd.text }, 'user') as Promise<PostResult>,
+    post: (cmd) => enqueue({ type: 'post', commandId: cmd.commandId, roomId: cmd.roomId, authorId: cmd.authorId, text: cmd.text, replyToPostId: cmd.replyToPostId }, 'user') as Promise<PostResult>,
 
     markRead(roomId) {
       requireRoom(roomId)

@@ -131,6 +131,19 @@ export interface RoomMessage {
   /** Hand-off line only: who asked whom; such a line never starts a new chain. */
   readonly mentioned?: boolean | undefined
   readonly requester?: { readonly id: string; readonly name: string } | undefined
+  /** The bot reply a human post quotes (`ReplyRef`); absent on every other message. */
+  readonly replyTo?: ReplyRef | undefined
+}
+
+/**
+ * A human post that quotes a bot's reply. A snapshot taken when the post lands: posts never change
+ * (I14), so the name and the one-line excerpt stay readable without loading the quoted post.
+ */
+export interface ReplyRef {
+  readonly postId: string
+  readonly botId: string
+  readonly name: string
+  readonly excerpt: string
 }
 
 export type PostKind = 'message' | 'system' | 'card'
@@ -159,6 +172,8 @@ export interface Post {
   readonly turnOpId: string | undefined
   /** Only on system posts that offer a retry (F31 / F26); absent everywhere else. */
   readonly notice?: SystemNotice | undefined
+  /** Only on human message posts that quote a bot's reply; absent everywhere else. */
+  readonly replyTo?: ReplyRef | undefined
 }
 
 export type TurnTrigger =
@@ -187,10 +202,22 @@ export type CatchUpLine = {
   readonly author: Author
   readonly text: string
   readonly images?: readonly string[] | undefined
+  /** The quote a human line carries, so 「第二段展开讲讲」 keeps its referent in the history. */
+  readonly replyTo?: ReplyRef | undefined
 }
 
 export type Audience =
-  | { readonly kind: 'ok'; readonly botIds: readonly string[]; readonly addressed: boolean; readonly pausedRemoved: readonly string[] }
+  | {
+    readonly kind: 'ok'
+    readonly botIds: readonly string[]
+    readonly addressed: boolean
+    readonly pausedRemoved: readonly string[]
+    /**
+     * Set only when a quote woke a bot that no `@` already named (the composer hint reads it):
+     * `only` = nobody was @-mentioned, `added` = the quote woke one more than the `@`s did.
+     */
+    readonly quoted?: 'only' | 'added' | undefined
+  }
   /**
    * `unavailable`: a leading `@` matched nothing; `ambiguous`: a `@` matched several members;
    * `notMember`: reply mode `bot` names a bot that is no longer in the room (I10 data inconsistency).
@@ -241,6 +268,8 @@ export interface TurnBodyInput {
   readonly wake?: { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string; readonly itemId?: string | undefined } | undefined
   /** Present for `handoff_result` turns: the target declined; the catch-up is empty for these (3.4). */
   readonly handoffRejected?: { readonly fromName: string; readonly reason: string | undefined } | undefined
+  /** Present when the human post quotes a bot's reply: that reply is repeated as quoted data after the instruction. */
+  readonly quoted?: { readonly postId: string; readonly authorName: string; readonly text: string } | undefined
 }
 
 export type ItemEventKind = 'made' | 'edited' | 'status' | 'commented' | 'linked' | 'reassigned' | 'wait_ended'

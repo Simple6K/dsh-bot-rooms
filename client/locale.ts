@@ -21,6 +21,7 @@ export type BotRoomsLocaleKey =
   | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.pickDesignated'
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
+  | 'stream.quote' | 'stream.quoteCancel' | 'stream.quoteOf' | 'stream.quoteJump' | 'stream.quoteMissing'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle' | 'card.cancelWorker'
   | `card.worker.${WorkerCardState}` | 'card.workerApprovalTitle'
@@ -134,6 +135,11 @@ export const DICTIONARY = {
     'stream.retry': '重试',
     'stream.retryHandoff': '重试交接',
     'stream.resend': '重发',
+    'stream.quote': '❝ 引用',
+    'stream.quoteCancel': '取消引用',
+    'stream.quoteOf': '引用 {name} 的回复',
+    'stream.quoteJump': '跳到被引用的消息',
+    'stream.quoteMissing': '被引用的消息不在已加载的记录里，点「加载更早的消息」后再试',
     'card.pending': '等待审批',
     'card.allowed': '已允许',
     'card.rejected': '已拒绝',
@@ -339,6 +345,11 @@ export const DICTIONARY = {
     'stream.retry': 'Retry',
     'stream.retryHandoff': 'Retry hand-off',
     'stream.resend': 'Re-send',
+    'stream.quote': '❝ Quote',
+    'stream.quoteCancel': 'Remove quote',
+    'stream.quoteOf': 'Quoting {name}',
+    'stream.quoteJump': 'Jump to the quoted message',
+    'stream.quoteMissing': 'The quoted message is not among the loaded messages; load older messages and try again',
     'card.pending': 'Pending',
     'card.allowed': 'Allowed',
     'card.rejected': 'Rejected',

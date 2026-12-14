@@ -103,8 +103,10 @@ export interface RoomsFacade extends RoomScheduler {
    * nothing written) / RoomQueueFull. Step 3 failure: turn records removed, post kept, 1.5
    * reservation released, system post "未唤醒任何成员，请重新 @", throws InternalError (HTTP 500).
    * A thrown command never writes the `commands` table; a repeated `commandId` returns the first result (F22).
+   * `replyToPostId` quotes a bot message (「引用」): the quoted bot is addressed like an `@`. Throws
+   * PostNotFound / invalidRequest (a post of another room, or not a bot message); nothing written.
    */
-  post(cmd: { readonly roomId: string; readonly authorId: string; readonly text: string; readonly commandId: string }): Promise<PostResult>
+  post(cmd: { readonly roomId: string; readonly authorId: string; readonly text: string; readonly commandId: string; readonly replyToPostId?: string | undefined }): Promise<PostResult>
   /** Throws RoomNotFound. Clears the unread counter of the current room only. */
   markRead(roomId: string): void
   /** Throws RoomNotFound / BotNotFound / invalidRequest (already a member — `NotMember` keeps meaning "is not a member"; an invalid `permission`) / RoomFull. */

@@ -122,7 +122,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
         .filter((post) => post.author.kind !== 'bot')
         .slice(-limit)
         .map((post): RoomMessage => ({
-          id: post.id, roomId: post.roomId, seq: post.seq, author: post.author, text: post.text, createdAt: post.createdAt,
+          id: post.id, roomId: post.roomId, seq: post.seq, author: post.author, text: post.text, createdAt: post.createdAt, replyTo: post.replyTo,
           turns: turns
             .filter((record) => record.roomId === roomId && record.trigger.kind === 'post' && record.trigger.postId === post.id)
             .map((record) => ({ operationId: record.operationId, botId: record.botId, botName: bots.get(record.botId)?.name ?? record.botId, error: record.state === 'failed' })),

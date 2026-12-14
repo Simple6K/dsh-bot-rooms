@@ -4,7 +4,7 @@
  * here; `react.ts` binds it to `useSyncExternalStore`.
  */
 import { LIMITS } from '../../shared/protocol/limits.ts'
-import type { TurnDto } from '../../shared/protocol/dto.ts'
+import type { ReplyRefDto, TurnDto } from '../../shared/protocol/dto.ts'
 import type { CommandDto, CommandResponse } from '../../shared/protocol/commands.ts'
 import { SseEventDtoSchema } from '../../shared/protocol/events.ts'
 import type { ResourceQuery } from '../../shared/protocol/routes.ts'
@@ -12,8 +12,8 @@ import type { Transport } from '../transport/index.ts'
 import { TransportError } from '../transport/http.ts'
 import type { SseMessage } from '../transport/sse.ts'
 import {
-  applyEvent, applyResource, applySnapshot, beginSnapshot, initialClientState, selectRoom,
-  setConnection,
+  applyEvent, applyResource, applySnapshot, beginSnapshot, clearQuote, initialClientState, selectRoom,
+  setConnection, setQuote,
 } from './reducer.ts'
 import type { ClientState } from './state.ts'
 import { parseDirtyKey, type DirtyRef } from './state.ts'
@@ -134,6 +134,15 @@ export class ClientStore {
   async loadOlder(roomId: string, beforeSeq: number, limit = 200): Promise<void> {
     const page = await this.transport.http.resource({ kind: 'post', roomId, beforeSeq, limit })
     this.update((state) => applyResource(state, page))
+  }
+
+  /** The composer of `roomId` quotes `quote` (「引用」); quoting another reply replaces it, one quote per draft. */
+  setQuote(roomId: string, quote: ReplyRefDto): void {
+    this.update((state) => setQuote(state, roomId, quote))
+  }
+
+  clearQuote(roomId: string): void {
+    this.update((state) => clearQuote(state, roomId))
   }
 
   /** SOUL.md / MEMORY.md of one bot for the editor page (`/resource?kind=bot`). */

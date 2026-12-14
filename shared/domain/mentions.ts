@@ -112,8 +112,18 @@ function postMentions(text: string, room: RoomRoster, members: readonly MemberIn
   return parse(text, roomMembers(room, members))
 }
 
-/** The audience table (design 3.4) over already-scanned mentions. */
-function resolve(mentions: readonly Mention[], room: RoomRoster, members: readonly MemberInfo[]): Audience {
+/**
+ * The bot a quote addresses (product rule: 「引用 = 隐式 @」, 2026-12-14). It wakes like an `@`
+ * except in `bot` mode, where only the designated member or an explicit `@` wakes and the quote is
+ * context for whoever answers. A bot no longer in the room cannot be addressed by a quote either.
+ */
+function quotedAddress(quotedBotId: string | undefined, room: RoomRoster): string | undefined {
+  if (quotedBotId === undefined || room.replyMode === 'bot' || !room.memberIds.includes(quotedBotId)) return undefined
+  return quotedBotId
+}
+
+/** The audience table (design 3.4) over already-scanned mentions and the bot the post quotes. */
+function resolve(mentions: readonly Mention[], room: RoomRoster, members: readonly MemberInfo[], quotedBotId?: string | undefined): Audience {
   const ambiguous = mentions.find((mention) => mention.match === 'ambiguous')
   if (ambiguous) {
     return { kind: 'invalid', reason: 'ambiguous', at: ambiguous.start }
@@ -122,7 +132,9 @@ function resolve(mentions: readonly Mention[], room: RoomRoster, members: readon
   if (unavailable) {
     return { kind: 'invalid', reason: 'unavailable', at: unavailable.start }
   }
-  const addressed = unique(mentions)
+  const mentioned = unique(mentions)
+  const quoted = quotedAddress(quotedBotId, room)
+  const addressed = quoted === undefined || mentioned.includes(quoted) ? mentioned : [...mentioned, quoted]
   const designated = room.designatedBotId
   if (!addressed.length && room.replyMode === 'bot' && (designated === undefined || !room.memberIds.includes(designated))) {
     // removeMember already degraded the mode (I10); reaching here means the data is inconsistent.
@@ -140,25 +152,30 @@ function resolve(mentions: readonly Mention[], room: RoomRoster, members: readon
   const paused = new Set(members.filter((member) => member.paused).map((member) => member.id))
   const botIds = targets.filter((id) => !paused.has(id))
   const pausedRemoved = addressed.length > 0 ? addressed.filter((id) => paused.has(id)) : []
-  return { kind: 'ok', botIds, addressed: addressed.length > 0, pausedRemoved }
+  const byQuote = quoted !== undefined && !mentioned.includes(quoted)
+  return {
+    kind: 'ok', botIds, addressed: addressed.length > 0, pausedRemoved,
+    ...(byQuote ? { quoted: mentioned.length > 0 ? 'added' as const : 'only' as const } : {}),
+  }
 }
 
 /**
  * Who a post wakes (design 3.4 audience table). The same function feeds the host guard and the
  * client hint, so a preview can never disagree with the host's decision. Host maps `invalid`:
  * `unavailable` → MentionInvalid, `ambiguous` → MentionAmbiguous, `notMember` → NotMember.
+ * `quotedBotId` is the author of the bot reply the post quotes, if any.
  */
-export function audience(text: string, room: RoomRoster, members: readonly MemberInfo[]): Audience {
-  return resolve(postMentions(text, room, members), room, members)
+export function audience(text: string, room: RoomRoster, members: readonly MemberInfo[], quotedBotId?: string | undefined): Audience {
+  return resolve(postMentions(text, room, members), room, members, quotedBotId)
 }
 
 /**
  * Who a draft reaches: a `none` mention still being typed at the very end reaches no one yet
  * (Orca botGroupDraftAudience), so the hint does not flash "no match" on every keystroke.
  */
-export function draftAudience(draft: string, room: RoomRoster, members: readonly MemberInfo[]): Audience {
+export function draftAudience(draft: string, room: RoomRoster, members: readonly MemberInfo[], quotedBotId?: string | undefined): Audience {
   const mentions = postMentions(draft, room, members).filter((mention) => !(mention.match === 'none' && mention.end === draft.length))
-  return resolve(mentions, room, members)
+  return resolve(mentions, room, members, quotedBotId)
 }
 
 export type AudienceMode = RoomRoster['replyMode'] | Pick<RoomRoster, 'replyMode' | 'designatedBotId'>
@@ -167,13 +184,13 @@ export type AudienceMode = RoomRoster['replyMode'] | Pick<RoomRoster, 'replyMode
  * 「将唤醒谁」 under the composer (prototype audienceOf): Chinese, no i18n hook in v1. The words
  * come from the same `draftAudience` the host's refusal comes from, so they cannot disagree.
  */
-export function formatAudience(draft: string, members: readonly MemberInfo[], mode: AudienceMode): string {
+export function formatAudience(draft: string, members: readonly MemberInfo[], mode: AudienceMode, quotedBotId?: string | undefined): string {
   const room: RoomRoster = {
     memberIds: members.map((member) => member.id),
     replyMode: typeof mode === 'string' ? mode : mode.replyMode,
     designatedBotId: typeof mode === 'string' ? undefined : mode.designatedBotId
   }
-  const result = draftAudience(draft, room, members)
+  const result = draftAudience(draft, room, members, quotedBotId)
   if (result.kind === 'invalid') {
     return result.reason === 'ambiguous'
       ? '这个 @ 对应多个同名成员，请改用完整名字'
@@ -187,7 +204,8 @@ export function formatAudience(draft: string, members: readonly MemberInfo[], mo
     if (result.botIds.length === 0) {
       return `${names(result.pausedRemoved).join('、')} 已暂停，本帖不唤醒任何成员`
     }
-    return `将唤醒：${names(result.botIds).join('、')}（被 @）${paused}`
+    const why = result.quoted === 'only' ? '引用了它的回复' : result.quoted === 'added' ? '被 @ 或引用' : '被 @'
+    return `将唤醒：${names(result.botIds).join('、')}（${why}）${paused}`
   }
   if (room.replyMode === 'all') {
     return result.botIds.length > 0 ? `将唤醒：${names(result.botIds).join('、')}（没人被 @，全员各回）` : '全员已暂停，本帖不唤醒任何成员'

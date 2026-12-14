@@ -23,7 +23,11 @@ export function catchUpLines({ messages, completed, botId }: CatchUpInput): Catc
     const lines: CatchUpLine[] = []
     // The post it last answered is not news; what followed it is.
     if (seen === -1 || index > 0) {
-      lines.push({ author: message.author, text: message.text, ...(message.images?.length ? { images: message.images } : {}) })
+      lines.push({
+        author: message.author, text: message.text,
+        ...(message.images?.length ? { images: message.images } : {}),
+        ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
+      })
     }
     for (const turn of message.turns) {
       const text = turn.error ? undefined : completed.get(turn.operationId)

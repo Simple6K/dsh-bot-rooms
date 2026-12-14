@@ -5,7 +5,7 @@
 import { EVENT_BUS_RING } from '../../shared/protocol/constants.ts'
 import type { SseEventDto } from '../../shared/protocol/events.ts'
 import type {
-  DispatchDto, ItemDto, PostDto, ResourcePage, RoomDto, RoomSummaryDto, StateDto, TurnBoardEntryDto, TurnDto,
+  DispatchDto, ItemDto, PostDto, ReplyRefDto, ResourcePage, RoomDto, RoomSummaryDto, StateDto, TurnBoardEntryDto, TurnDto,
 } from '../../shared/protocol/dto.ts'
 import { dirtyKey, initialClientState, NO_DISPATCHES, type ClientState } from './state.ts'
 
@@ -213,6 +213,18 @@ export function selectRoom(state: ClientState, roomId: string): ClientState {
 
 export function setConnection(state: ClientState, patch: Partial<Pick<ClientState, 'connection' | 'reconnectAttempt' | 'error'>>): ClientState {
   return { ...state, ...patch }
+}
+
+/** 「引用」: the composer of `roomId` now quotes `quote` (one per room; a second pick replaces the first). */
+export function setQuote(state: ClientState, roomId: string, quote: ReplyRefDto): ClientState {
+  return { ...state, quotes: new Map(state.quotes).set(roomId, quote) }
+}
+
+export function clearQuote(state: ClientState, roomId: string): ClientState {
+  if (!state.quotes.has(roomId)) return state
+  const quotes = new Map(state.quotes)
+  quotes.delete(roomId)
+  return { ...state, quotes }
 }
 
 /** Approval cards still waiting for a human in `roomId` (design 4.3 "审批卡"); the cards live on posts. */

@@ -10,6 +10,10 @@ export const LIMITS = {
   postBytesMax: 64 * 1024,
   catchUpMax: 24_000,
   catchUpWindow: 40,
+  /** A quote's one-line preview, on the post and in the composer (code units). */
+  quoteExcerptMax: 120,
+  /** The quoted reply as a turn body repeats it, cut from the tail (code units). */
+  quoteTextMax: 2_000,
   soulMax: 8_000,
   memoryDeltaMax: 4_000,
   skillsListMax: 2_000,

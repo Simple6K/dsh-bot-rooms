@@ -12,7 +12,7 @@ import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
 import {
   buildTurnBody, catchUpLines, cutTailAtCodeUnits, fitCatchUp, operationIdFor,
-  type ItemStatus, type Post, type RoomMessage, type Turn, type TurnState, type TurnTrigger,
+  type ItemStatus, type Post, type RoomMessage, type Turn, type TurnBodyInput, type TurnState, type TurnTrigger,
 } from '../../shared/domain/index.ts'
 import type { BotsFacade, ReserveOptions, TurnsFacade, TurnSettlement } from '../facade.ts'
 import { newId } from '../ids.ts'
@@ -173,7 +173,14 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const turns = table.list()
       .filter((record) => record.roomId === post.roomId && record.trigger.kind === 'post' && record.trigger.postId === post.id)
       .map((record) => ({ operationId: record.operationId, botId: record.botId, botName: botName(record.botId), error: record.state === 'failed' }))
-    return { id: post.id, roomId: post.roomId, seq: post.seq, author: post.author, text: post.text, createdAt: post.createdAt, turns }
+    return { id: post.id, roomId: post.roomId, seq: post.seq, author: post.author, text: post.text, createdAt: post.createdAt, turns, replyTo: post.replyTo }
+  }
+
+  /** The reply a post quotes, for the turn body: the stored post's whole text, or its excerpt if that post is gone. */
+  function quotedOf(post: Post): NonNullable<TurnBodyInput['quoted']> | undefined {
+    const ref = post.replyTo
+    if (ref === undefined) return undefined
+    return { postId: ref.postId, authorName: ref.name, text: deps.postOf(ref.postId)?.text || ref.excerpt }
   }
 
   function input(turn: Turn): TurnInput {
@@ -184,7 +191,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       case 'post': {
         const post = deps.postOf(turn.trigger.postId)
         if (post === undefined) throw new BotRoomsError('InternalError', `post ${turn.trigger.postId} of turn ${turn.operationId} is gone`)
-        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body: buildTurnBody({ roomName, botName: name, original: messageOf(post), catchUp }) }
+        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body: buildTurnBody({ roomName, botName: name, original: messageOf(post), catchUp, quoted: quotedOf(post) }) }
       }
       case 'handoff': {
         const post = deps.postOf(turn.trigger.fromPostId)

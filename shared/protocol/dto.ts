@@ -128,6 +128,15 @@ export const SystemNoticeDtoSchema = z.discriminatedUnion('kind', [
 ])
 export type SystemNoticeDto = z.infer<typeof SystemNoticeDtoSchema>
 
+/** The bot reply a human post quotes (same shape as domain `ReplyRef`): a snapshot, readable without the quoted post. */
+export const ReplyRefDtoSchema = z.object({
+  postId: id,
+  botId: id,
+  name: z.string(),
+  excerpt: z.string(),
+})
+export type ReplyRefDto = z.infer<typeof ReplyRefDtoSchema>
+
 export const PostDtoSchema = z.object({
   id,
   roomId: id,
@@ -141,6 +150,8 @@ export const PostDtoSchema = z.object({
   card: CardDtoSchema.optional(),
   itemId: id.optional(),
   dispatchId: id.optional(),
+  /** Present on a human message post that quotes a bot's reply; absent everywhere else. */
+  replyTo: ReplyRefDtoSchema.optional(),
   turnOpId: id.optional(),
   notice: SystemNoticeDtoSchema.optional(),
 })

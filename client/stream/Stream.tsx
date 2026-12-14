@@ -5,10 +5,12 @@
  * (design "保留「思考中」占位"), a retry button on a failed turn (F1), and the two system notices
  * that carry a command of their own: 「重试交接」 (F31) and 「重发」 (F26 / F32). A worker's approval
  * card (an approval post carrying the dispatch id) is not a row of its own: it hangs on that dispatch's
- * progress card (`client/cards/workerApprovals.ts`).
+ * progress card (`client/cards/workerApprovals.ts`). A bot reply offers 「引用」 (quote it in the
+ * composer); a post that quotes one shows the quote block.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { PostDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
+import { quoteExcerpt } from '../../shared/domain/index.ts'
+import type { PostDto, ReplyRefDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { selectThinkingBots } from '../store/reducer.ts'
 import { NO_POSTS } from '../store/state.ts'
@@ -17,6 +19,7 @@ import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
 import { groupWorkerApprovals } from '../cards/workerApprovals.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
+import { scrollToPost } from './scroll.ts'
 
 /** Fenced and inline code become `<pre>` / `<code>`; everything else is plain text with line breaks. */
 export function renderRich(text: string): ReactNode {
@@ -120,10 +123,20 @@ function Message(props: {
         <span className="br-ava" style={{ background: props.store.getSnapshot().bots.find((entry) => entry.id === bot.botId)?.avatarColor }}>{(bot.name || props.nameOf(bot.botId)).slice(0, 1)}</span>
       ) : null}
       <div className="br-msg__body">
+        {post.replyTo === undefined ? null : <QuoteBlock replyTo={post.replyTo} t={t} notify={props.notify} />}
         <div className="br-msg__meta">
           <b>{bot === undefined ? t('stream.you') : bot.name}</b>
           <span className="br-dim">{new Date(post.createdAt).toLocaleTimeString()}</span>
           {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
+          {bot !== undefined ? (
+            <button
+              type="button"
+              className="br-btn br-btn--ghost br-btn--sm br-msg__quote"
+              data-bot-rooms-quote-button={post.id}
+              title={t('stream.quoteOf', { name: bot.name })}
+              onClick={() => { props.store.setQuote(post.roomId, { postId: post.id, botId: bot.botId, name: bot.name, excerpt: quoteExcerpt(post.text) }) }}
+            >{t('stream.quote')}</button>
+          ) : null}
         </div>
         <div className="br-msg__text">{renderRich(post.text)}</div>
         {post.turnOpId === undefined || bot === undefined ? null : (
@@ -140,6 +153,28 @@ function Message(props: {
         ))}
       </div>
     </li>
+  )
+}
+
+/**
+ * 「引用」 block on a post that quotes a bot reply: who, and a one-line excerpt (a snapshot on the
+ * post, so it renders without the quoted one). A click scrolls back to the quoted message and
+ * flashes it — the same `scrollToPost` the items tab uses.
+ */
+function QuoteBlock(props: {
+  readonly replyTo: ReplyRefDto
+  readonly t: BotRoomsTranslate
+  readonly notify: ReturnType<typeof useToast>['notify']
+}): ReactNode {
+  const jump = async (): Promise<void> => {
+    if (!(await scrollToPost(props.replyTo.postId))) props.notify(props.t('stream.quoteMissing'), 'info')
+  }
+  return (
+    <button type="button" className="br-quote" data-bot-rooms-quote={props.replyTo.postId} title={props.t('stream.quoteJump')} onClick={() => { void jump() }}>
+      <span aria-hidden="true">❝</span>
+      <b>{props.replyTo.name}</b>
+      <span className="br-quote__excerpt">{props.replyTo.excerpt}</span>
+    </button>
   )
 }
 

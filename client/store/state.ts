@@ -6,7 +6,7 @@
  */
 import type { ResourceKind } from '../../shared/protocol/enums.ts'
 import type { SseEventDto } from '../../shared/protocol/events.ts'
-import type { BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
+import type { BotDto, DispatchDto, ItemDto, PostDto, ReplyRefDto, RoomDto, RoomSummaryDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'failed'
 
@@ -32,6 +32,8 @@ export interface ClientState {
   readonly posts: ReadonlyMap<string, readonly PostDto[]>
   readonly items: ReadonlyMap<string, readonly ItemDto[]>
   readonly turns: ReadonlyMap<string, TurnBoardEntryDto>
+  /** The bot reply each room's composer is quoting right now (roomId → quote); cleared when the post is sent. */
+  readonly quotes: ReadonlyMap<string, ReplyRefDto>
   /** Worker dispatches of the selected room (BotLight `workerRunning`); empty without a room. */
   readonly dispatches: readonly DispatchDto[]
   /** `${kind}:${id | roomId}` entries whose resource must be refetched through `/resource`. */
@@ -69,6 +71,7 @@ export const initialClientState: ClientState = Object.freeze({
   posts: new Map(),
   items: new Map(),
   turns: new Map(),
+  quotes: new Map(),
   dispatches: NO_DISPATCHES,
   dirty: new Set(),
   pending: [],

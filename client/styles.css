@@ -242,3 +242,15 @@
 .br-card__approvals { display: flex; flex-direction: column; gap: 6px; }
 .br-card__approvals .br-card { max-width: none; background: var(--br-bg); }
 
+/* 「引用」: a bot reply's quote button sits at the end of its meta line and shows on hover or keyboard focus. */
+.br-msg__quote { opacity: 0; margin-left: auto; transition: opacity 0.12s; }
+.br-msg:hover .br-msg__quote, .br-msg__quote:focus-visible { opacity: 1; }
+/* The quote block on a post (who + one-line excerpt; a click jumps back) and the composer's quote bar share one look. */
+.br-quote, .br-quotebar { display: flex; gap: 6px; align-items: center; max-width: 100%; padding: 3px 8px 3px 10px; font-size: 11px; text-align: left; color: var(--br-text3); background: var(--br-layer2); border: 0; border-left: 2px solid var(--br-accent); border-radius: 0 var(--br-rs) var(--br-rs) 0; }
+.br-quote { margin: 0 0 6px; cursor: pointer; }
+.br-quote:hover { color: var(--br-text); }
+.br-quotebar { margin-bottom: 6px; padding: 4px 8px 4px 10px; }
+.br-quote__excerpt, .br-quotebar__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.br-quote__excerpt { flex: 0 1 auto; }
+.br-quotebar__text { flex: 1; }
+
