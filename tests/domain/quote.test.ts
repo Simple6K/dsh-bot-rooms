@@ -83,7 +83,7 @@ test('the usual refusals come first: a bad leading @ is refused even with a quot
 })
 
 test('the composer hint says why a bot wakes: the quote, the @, or both', () => {
-  assert.equal(formatAudience('讲讲', BOTS, 'mentions', 'ada'), '将唤醒：Ada（引用了它的回复）')
+  assert.equal(formatAudience('讲讲', BOTS, 'mentions', 'ada'), '将唤醒：Ada（引用）')
   assert.equal(formatAudience('@Bob 看看', BOTS, 'mentions', 'ada'), '将唤醒：Bob、Ada（被 @ 或引用）')
   assert.equal(formatAudience('@Ada 讲讲', BOTS, 'mentions', 'ada'), '将唤醒：Ada（被 @）')
   assert.equal(formatAudience('讲讲', BOTS, 'mentions'), '无人（只有 @ 才唤醒）')

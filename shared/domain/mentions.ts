@@ -204,7 +204,8 @@ export function formatAudience(draft: string, members: readonly MemberInfo[], mo
     if (result.botIds.length === 0) {
       return `${names(result.pausedRemoved).join('、')} 已暂停，本帖不唤醒任何成员`
     }
-    const why = result.quoted === 'only' ? '引用了它的回复' : result.quoted === 'added' ? '被 @ 或引用' : '被 @'
+    // Short on purpose: the hint shares one line with the composer note in the narrow three-column layout.
+    const why = result.quoted === 'only' ? '引用' : result.quoted === 'added' ? '被 @ 或引用' : '被 @'
     return `将唤醒：${names(result.botIds).join('、')}（${why}）${paused}`
   }
   if (room.replyMode === 'all') {
