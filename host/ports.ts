@@ -22,6 +22,11 @@ export interface ApprovalRequest {
   readonly toolName: string
   readonly reason?: string | undefined
   readonly turnOpId: string
+  /**
+   * Set when a worker (not a turn) is asking: the dispatch the card attaches to (`host/dispatch` holds the
+   * resolver then); `turnOpId` is empty for such a request.
+   */
+  readonly dispatchId?: string | undefined
 }
 
 /**
@@ -93,16 +98,24 @@ export interface WorkerInput {
   readonly worktreePath: string
   readonly task: string
   /**
-   * The worker's sink. `onProgress` feeds the progress card; `onApproval` is never answered by a
-   * human in v1 (the adapter fails closed); `onStatus` `{kind:'idle'}` = the worker's run ended
-   * without a report and `{kind:'error'}` = it crashed — `host/dispatch` turns either into F14
-   * `unknown` when the dispatch is still `running` (a report that already landed makes the status
-   * a no-op). A cancel never reports, and neither does an adapter's own F12 timer: the budget is
-   * `host/dispatch`'s (it cancels the worker and settles `failed` itself).
+   * The worker's sink. `onProgress` feeds the progress card; `onApproval` is a permission request
+   * of the worker (a tool other than a question) that `host/dispatch` turns into an approval card on
+   * the dispatch and settles with the human's decision — `cancelled` when the dispatch settles,
+   * `unavailable` when no live dispatch can show a card; `onQuestion` is never called for a worker
+   * (a worker cannot ask). `onStatus` `{kind:'idle'}` = the worker's run ended without a report and
+   * `{kind:'error'}` = it crashed — `host/dispatch` turns either into F14 `unknown` when the dispatch
+   * is still `running` (a report that already landed makes the status a no-op). A cancel never
+   * reports, and neither does an adapter's own F12 timer: the budget is `host/dispatch`'s (it
+   * cancels the worker and settles `failed` itself).
    */
   readonly sink: BackendSink
   /** The dispatch the worker reports `progress` / `worker-done` for (ADR-13 CLI contract, worker-scope tools). */
   readonly dispatchId?: string | undefined
+  /**
+   * The room the dispatch was started in: the room level of the permission rule is read from it
+   * (`shared/domain/permissions.ts`). Absent → only the bot level applies.
+   */
+  readonly roomId?: string | undefined
 }
 
 /** Optional teardown a `BotBackend` may offer beyond the frozen port; `createBackends` calls it on unload. */

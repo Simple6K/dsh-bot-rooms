@@ -121,10 +121,12 @@
 .br-badge--waiting { color: var(--br-blue); border-color: rgba(77, 147, 248, 0.5); }
 .br-roomdefault { display: flex; flex-direction: column; gap: 4px; border: 1px dashed var(--br-line2); border-radius: var(--br-rs); padding: 8px 10px; font-size: 12px; }
 .br-roomdefault__label { color: var(--br-text4); font-size: 11px; }
-/* Tracks are packed left: the tab also renders in the wider better-sidebar column (≈ 680 px), where a `1fr` name track pushed the remove button to the far edge. */
-.br-member { display: grid; grid-template-columns: 20px minmax(0, max-content) auto; justify-content: start; gap: 4px 8px; align-items: center; border: 1px solid var(--br-line); background: var(--br-layer1); border-radius: var(--br-r); padding: 8px 10px; font-size: 12px; }
+/* The member row: a head grid (avatar / name / remove button, dirs spanning it) stacked above the room-permission control, which then spans the whole row. */
+.br-member { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--br-line); background: var(--br-layer1); border-radius: var(--br-r); padding: 8px 10px; font-size: 12px; }
+/* Head tracks are packed left: the tab also renders in the wider better-sidebar column (≈ 680 px), where a `1fr` name track pushed the remove button to the far edge. */
+.br-member__head { display: grid; grid-template-columns: 20px minmax(0, max-content) auto; justify-content: start; gap: 4px 8px; align-items: center; min-width: 0; }
 /* The remove button sits on the name row (`grid-row: 1`: auto-placement would put it after the spanning dirs row); without an explicit column the 20px avatar column squeezed it onto one glyph per line (real-machine smoke). */
-.br-member > .br-btn { grid-column: 3; grid-row: 1; justify-self: end; white-space: nowrap; }
+.br-member__head > .br-btn { grid-column: 3; grid-row: 1; justify-self: end; white-space: nowrap; }
 .br-member__name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .br-member__dirs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .br-path { font-size: 11px; color: var(--br-text3); background: var(--br-layer2); border: 0; border-radius: 4px; padding: 1px 6px; font-family: var(--br-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
@@ -219,4 +221,24 @@
 .br-badge--catchup:hover { color: var(--br-text); border-color: var(--br-line3); }
 .br-catchup { margin-top: 4px; }
 .br-catchup__text { margin: 6px 0 0; padding: 8px 10px; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--br-mono, ui-monospace, monospace); color: var(--br-text3); background: var(--br-layer1); border: 1px solid var(--br-line); border-radius: 6px; }
+
+/* ---- permission settings: the bot editor's section and the member row's control share these ---- */
+.br-perm { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* The default state is the point of the rule, so it is said out loud and framed (not a dim caption). */
+.br-perm__unset { font-size: 12px; color: var(--br-text2); padding: 6px 8px; border: 1px dashed var(--br-line2); border-left: 2px solid var(--br-accent); border-radius: var(--br-rs); overflow-wrap: anywhere; }
+.br-perm__current, .br-perm__kind-note, .br-perm__unsaved, .br-perm__effective { font-size: 11px; overflow-wrap: anywhere; }
+.br-perm__effective { color: var(--br-text3); }
+/* A select's intrinsic width is its longest option: in the narrow column the row wraps instead of widening. */
+.br-perm__row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.br-perm__label { font-size: 11px; color: var(--br-text3); flex: none; }
+.br-perm__select { min-width: 0; max-width: 100%; }
+.br-perm__allow { width: 100%; font: 11px/1.4 var(--br-mono); resize: vertical; }
+.br-perm .br-hint { margin-top: 0; }
+.br-hint--danger { color: var(--br-red); }
+/* Below the member head: the full width of the row, in the narrow column and in the sidebar alike. */
+.br-member__perm { padding-top: 6px; border-top: 1px solid var(--br-line); }
+
+/* ---- worker card: the worker's approval cards hang inside its progress card ---- */
+.br-card__approvals { display: flex; flex-direction: column; gap: 6px; }
+.br-card__approvals .br-card { max-width: none; background: var(--br-bg); }
 

@@ -13,6 +13,7 @@ import { useClientState, useClientStore } from '../store/react.tsx'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { agentNameOf, isExternalAgentKind } from '../panel/agentDraft.ts'
 import { useToast } from '../panel/toast.tsx'
+import { MemberPermissionControl } from './MemberPermissionControl.tsx'
 import { revealPath } from './registration.ts'
 
 export const MEMBERS_TAB_CLASS = 'br-tab br-tab--members'
@@ -65,23 +66,30 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
                 const dirs = bot?.workingDirs ?? []
                 return (
                   <li key={botId} className="br-member" data-bot-rooms-member={botId}>
-                    <span className="br-ava" style={{ background: bot?.avatarColor }}>{(bot?.name ?? botId).slice(0, 1)}</span>
-                    <span className="br-member__name">{bot?.name ?? botId}{bot?.paused === true ? <i className="br-dim"> ({props.t('members.paused')})</i> : null}{bot !== undefined && isExternalAgentKind(bot.agent.kind) ? <i className="br-dim" data-bot-rooms-member-agent={bot.agent.kind}> · {agentNameOf(bot.agent, props.t)}</i> : null}</span>
-                    <span className="br-member__dirs">
-                      {dirs.length === 0
-                        ? (roomDefault === undefined
-                          ? <span className="br-dim">{props.t('shell.noWorkingDir')}</span>
-                          : <button type="button" className="br-path br-dim" onClick={() => { reveal(roomDefault) }} title={roomDefault}>{props.t('shell.useRoomDefault')}</button>)
-                        : dirs.map((dir) => (
-                          <button key={dir} type="button" className="br-path" title={dir} onClick={() => { reveal(dir) }}>{dir}</button>
-                        ))}
-                    </span>
-                    <button
-                      type="button"
-                      className="br-btn br-btn--ghost br-btn--sm"
-                      title={props.t('members.removeHint')}
-                      onClick={() => { void runCommand(store, notify, { type: 'room.removeMember', roomId, botId }, props.t, props.t('toast.memberRemoved')) }}
-                    >{props.t('members.remove')}</button>
+                    {/* The head is its own packed grid; the permission control below it spans the whole row, not just the packed tracks. */}
+                    <div className="br-member__head">
+                      <span className="br-ava" style={{ background: bot?.avatarColor }}>{(bot?.name ?? botId).slice(0, 1)}</span>
+                      <span className="br-member__name">{bot?.name ?? botId}{bot?.paused === true ? <i className="br-dim"> ({props.t('members.paused')})</i> : null}{bot !== undefined && isExternalAgentKind(bot.agent.kind) ? <i className="br-dim" data-bot-rooms-member-agent={bot.agent.kind}> · {agentNameOf(bot.agent, props.t)}</i> : null}</span>
+                      <span className="br-member__dirs">
+                        {dirs.length === 0
+                          ? (roomDefault === undefined
+                            ? <span className="br-dim">{props.t('shell.noWorkingDir')}</span>
+                            : <button type="button" className="br-path br-dim" onClick={() => { reveal(roomDefault) }} title={roomDefault}>{props.t('shell.useRoomDefault')}</button>)
+                          : dirs.map((dir) => (
+                            <button key={dir} type="button" className="br-path" title={dir} onClick={() => { reveal(dir) }}>{dir}</button>
+                          ))}
+                      </span>
+                      <button
+                        type="button"
+                        className="br-btn br-btn--ghost br-btn--sm"
+                        title={props.t('members.removeHint')}
+                        onClick={() => { void runCommand(store, notify, { type: 'room.removeMember', roomId, botId }, props.t, props.t('toast.memberRemoved')) }}
+                      >{props.t('members.remove')}</button>
+                    </div>
+                    {/* Room level of the permission rule (room → bot → nothing sent); one control per member, keyed by member so its open editor follows the row. */}
+                    {bot !== undefined ? (
+                      <MemberPermissionControl key={botId} roomId={roomId} bot={bot} stored={room.memberPermissions?.[botId]} t={props.t} />
+                    ) : null}
                   </li>
                 )
               })}

@@ -491,11 +491,13 @@ const statusOf = (sink: WorkerSink): Promise<Array<{ readonly kind: string; read
 const WORKER_LIMITS = { ...LIMITS, workerProgressMinIntervalMs: 400 }
 
 describe('claude-stream-json · workers', () => {
-  it('pure helpers: the worker prompt (bot name as the persona, no questions, the CLI verbs with the dispatch id, no task), progress lines and the run verdict', () => {
+  it('pure helpers: the worker prompt (bot name as the persona, no questions but permission cards on the dispatch, the CLI verbs with the dispatch id, no task), progress lines and the run verdict', () => {
     const prompt = workerPrompt({ botName: 'Ada', worktreePath: '/repo/.agents/worktrees/bot-rooms-disp_1', cliPath: '/pkg/bin/bot-rooms.mjs', dispatchId: 'disp_1' })
     assert.match(prompt, /^You are "Ada"/u)
-    assert.match(prompt, /cannot ask the human anything/u)
-    assert.match(prompt, /do not use AskUserQuestion/u)
+    assert.match(prompt, /cannot ask the human any question/u)
+    assert.match(prompt, /do not use AskUserQuestion \(it is denied\)/u)
+    assert.match(prompt, /approval card on your dispatch/u, 'B: a worker\'s permission request does reach the room')
+    assert.doesNotMatch(prompt, /never reaches the room/u)
     assert.match(prompt, /\/repo\/\.agents\/worktrees\/bot-rooms-disp_1/u)
     assert.match(prompt, /progress --dispatch-id disp_1/u)
     assert.match(prompt, /worker-done --dispatch-id disp_1/u)
@@ -519,7 +521,7 @@ describe('claude-stream-json · workers', () => {
     assert.deepEqual(workerProgressLines({ type: 'control_request', request: { subtype: 'can_use_tool' } }), ['permission request received (not answered by the room)'])
     assert.deepEqual(workerProgressLines({ type: 'system', subtype: 'init' }), [])
     assert.equal(workerProgressLines({ type: 'assistant', message: { content: [{ type: 'text', text: 'x'.repeat(1_000) }] } })[0]?.length, 600)
-    assert.equal(denialLine({ permission_denials: [{ tool_name: 'Write' }, { tool_name: 'Bash' }, { tool_name: 'Write' }] }), 'permission refused by the CLI (a worker\'s asks never reach the room): Write ×2, Bash ×1')
+    assert.equal(denialLine({ permission_denials: [{ tool_name: 'Write' }, { tool_name: 'Bash' }, { tool_name: 'Write' }] }), 'permission refused by the CLI before the room was asked: Write ×2, Bash ×1')
     assert.equal(denialLine({ permission_denials: [] }), undefined)
 
     assert.deepEqual(workerVerdict({ subtype: 'success', is_error: false }, { exitCode: 0, signal: null }), { kind: 'idle' })
@@ -609,13 +611,14 @@ describe('claude-stream-json · workers', () => {
     assert.equal(spec.argv[12], '--input-format')
     assert.equal(spec.argv[13], 'stream-json')
     assert.equal(spec.argv[14], '--append-system-prompt')
-    assert.equal(spec.argv.length, 16, 'nothing follows the persona: no --resume, no --mcp-config, no --permission-prompt-tool')
+    assert.equal(spec.argv.length, 16, 'nothing follows the persona: no --resume; no prompt channel here (no CLI url wired) and no permission setting')
     const persona = spec.argv[15] as string
     assert.match(persona, /^You are "Ada"/u)
-    assert.match(persona, /cannot ask the human anything/u)
+    assert.match(persona, /cannot ask the human any question/u)
+    assert.match(persona, /approval card on your dispatch/u)
     assert.match(persona, /progress --dispatch-id disp_1 --text/u)
     assert.match(persona, /worker-done --dispatch-id disp_1 --subject/u)
-    assert.ok(spec.argv.every((arg) => !/--resume|--mcp-config|--permission-prompt-tool|--permission-mode|--dangerously-skip-permissions|--allowedTools|--tools|--bare/u.test(arg)), 'no resume, prompt-channel, tool or permission flag is ever added for a worker')
+    assert.ok(spec.argv.every((arg) => !/--resume|--mcp-config|--permission-prompt-tool|--permission-mode|--dangerously-skip-permissions|--allowedTools|--tools|--bare/u.test(arg)), 'no resume, no prompt channel without a CLI url, no permission flag without a setting')
     assert.equal(spec.argv.includes('someone-elses-session'), false, "a worker never resumes anyone's session")
     assert.equal(spec.env?.[CLI_ENV.botId], 'bot-1')
     assert.equal(spec.env?.[CLI_ENV.dispatchId], 'disp_1')
@@ -638,7 +641,7 @@ describe('claude-stream-json · workers', () => {
     await sleep(50)
     assert.deepEqual(sink.progress.map((step) => step.text.split('\n')), [
       ['tool: Write · /wt/notes/worker.txt', 'tool error: permissions not granted', 'tool: Bash · mkdir -p notes && printf ok > notes/worker.txt', 'tool: Bash · git add notes/worker.txt && git commit -m "Add notes/worker.txt"', 'sub-agent: INNER sub-agent narration (reversed)'],
-      ['tool: Bash · git status', 'permission refused by the CLI (a worker\'s asks never reach the room): Write ×1'],
+      ['tool: Bash · git status', 'permission refused by the CLI before the room was asked: Write ×1'],
     ], 'frames within one interval are one card step; a later frame starts the next; bidi characters are removed')
     assert.ok(sink.progress.every((step) => step.text.length <= 600))
     assert.ok(logs.some((entry) => entry.event === 'worker.open' && entry.data.dispatchId === 'disp_1'))

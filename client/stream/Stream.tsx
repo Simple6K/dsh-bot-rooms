@@ -3,15 +3,18 @@
  * landing order, decision 10), bot replies with avatar + name, system notices dim, card posts
  * through `client/cards`, a 「思考中」 placeholder per bot with a reserved / delivered turn
  * (design "保留「思考中」占位"), a retry button on a failed turn (F1), and the two system notices
- * that carry a command of their own: 「重试交接」 (F31) and 「重发」 (F26 / F32).
+ * that carry a command of their own: 「重试交接」 (F31) and 「重发」 (F26 / F32). A worker's approval
+ * card (an approval post carrying the dispatch id) is not a row of its own: it hangs on that dispatch's
+ * progress card (`client/cards/workerApprovals.ts`).
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { PostDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { selectThinkingBots } from '../store/reducer.ts'
 import { NO_POSTS } from '../store/state.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
+import { groupWorkerApprovals } from '../cards/workerApprovals.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
 
@@ -42,6 +45,8 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
   const thinking = selectThinkingBots(state, roomId)
   const bottom = useRef<HTMLDivElement>(null)
   const count = useRef(0)
+  // A worker's approval cards render inside that dispatch's progress card; the groups only change with the list.
+  const groups = useMemo(() => groupWorkerApprovals(posts), [posts])
   useEffect(() => {
     // Only follow the stream when something new landed, not on every re-render.
     if (posts.length === count.current) return
@@ -64,7 +69,12 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
       {posts.length === 0 ? <p className="br-empty">{props.t('shell.noMessages')}</p> : null}
       {posts.length > 0 && (posts[0]!.seq > 1) ? <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { void older() }}>{props.t('stream.loadOlder')}</button> : null}
       <ol className="br-msgs">
-        {posts.map((post) => <Message key={post.id} post={post} failedTurns={failedTurnsOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} />)}
+        {posts.map((post) => {
+          // Rendered inside its worker card (`groupWorkerApprovals`), not as a row of its own.
+          if (groups.nested.has(post.id)) return null
+          const approvals = post.card?.type === 'worker' && post.dispatchId !== undefined ? groups.approvalsOf.get(post.dispatchId) : undefined
+          return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedTurnsOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} />
+        })}
       </ol>
       {thinking.map((botId) => (
         <div key={botId} className="br-thinking" data-bot-rooms-thinking={botId}>
@@ -80,6 +90,8 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
 
 function Message(props: {
   readonly post: PostDto
+  /** For a worker card: the approval posts hung on it; `undefined` for every other post. */
+  readonly approvals: readonly PostDto[] | undefined
   /** Turns this post caused that ended `failed` / `unknown` (one retry each). */
   readonly failedTurns: readonly TurnBoardEntryDto[]
   readonly t: BotRoomsTranslate
@@ -98,7 +110,7 @@ function Message(props: {
       <li className="br-msg br-msg--card" data-bot-rooms-post={post.id}>
         {post.card.type === 'approval' ? <ApprovalCard post={post} t={t} /> : null}
         {post.card.type === 'question' ? <QuestionCard post={post} t={t} /> : null}
-        {post.card.type === 'worker' ? <WorkerCard post={post} t={t} /> : null}
+        {post.card.type === 'worker' ? <WorkerCard post={post} approvals={props.approvals} t={t} /> : null}
       </li>
     )
   }

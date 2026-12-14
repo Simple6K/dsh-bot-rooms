@@ -10,6 +10,7 @@
 import { z } from 'zod'
 import { APPROVAL_DECISIONS, APPROVAL_OUTCOMES, REPLY_MODES } from './enums.ts'
 import { LIMITS } from './limits.ts'
+import { AgentPermissionSettingsSchema, MemberPermissionSchema } from './permission.ts'
 import { AgentRefDtoSchema, CardDtoSchema, ItemActorDtoSchema, ItemLinkDtoSchema, type SystemNoticeDto } from './dto.ts'
 
 const id = z.string().min(1)
@@ -23,6 +24,8 @@ export const CreateBotCommandSchema = envelope('bot.create', {
   avatarColor: z.string().optional(),
   workingDirs: z.array(z.string()).default([]),
   agent: AgentRefDtoSchema.default({ kind: 'dsh-agent' }),
+  /** The bot-level permission setting; absent = not set (the default). */
+  permission: AgentPermissionSettingsSchema.optional(),
 })
 export const UpdateBotCommandSchema = envelope('bot.update', {
   botId: id,
@@ -33,6 +36,8 @@ export const UpdateBotCommandSchema = envelope('bot.update', {
     paused: z.boolean().optional(),
     /** The backend binding (decision 4): the built-in dsh agent loop, or an external CLI kind (`cli-acp` over ACP; `claude-code` / `ccb-dev` over stream-json). */
     agent: AgentRefDtoSchema.optional(),
+    /** The bot-level permission setting; `null` clears it (back to not set), absent leaves it alone. */
+    permission: AgentPermissionSettingsSchema.nullable().optional(),
   }),
 })
 export const ImportBotCommandSchema = envelope('bot.import', {
@@ -55,8 +60,23 @@ export const PostCommandSchema = envelope('room.post', {
   text: z.string().max(LIMITS.postTextMax),
 })
 export const MarkReadCommandSchema = envelope('room.markRead', { roomId: id })
-export const AddMemberCommandSchema = envelope('room.addMember', { roomId: id, botId: id })
+export const AddMemberCommandSchema = envelope('room.addMember', {
+  roomId: id,
+  botId: id,
+  /** The room's setting for this member at join time; absent = inherit (the same as joining without one). */
+  permission: MemberPermissionSchema.optional(),
+})
 export const RemoveMemberCommandSchema = envelope('room.removeMember', { roomId: id, botId: id })
+/**
+ * The room's permission setting for one member bot (inherit / send nothing / send these). `{ inherit: true }` is
+ * also how a setting is cleared: an inheriting member is stored like one that never had a setting. Throws
+ * RoomNotFound / NotMember / invalidRequest.
+ */
+export const SetMemberPermissionCommandSchema = envelope('room.setMemberPermission', {
+  roomId: id,
+  botId: id,
+  permission: MemberPermissionSchema,
+})
 export const SetReplyModeCommandSchema = envelope('room.setReplyMode', {
   roomId: id,
   mode: z.enum(REPLY_MODES),
@@ -135,7 +155,7 @@ export const CancelDispatchCommandSchema = envelope('dispatch.cancel', {
 export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateBotCommandSchema, UpdateBotCommandSchema, ImportBotCommandSchema,
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
-  RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema,
+  RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema, SetMemberPermissionCommandSchema,
   RetryTurnCommandSchema, RetryHandoffCommandSchema, CancelDispatchCommandSchema,
   CreateItemCommandSchema, AnswerQuestionCommandSchema, ResendItemWakeCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
 ])
@@ -179,8 +199,14 @@ export type RoomCommand =
   | { readonly type: 'wake'; readonly roomId: string; readonly itemId: string; readonly eventId: string; readonly botId: string }
   /** The only write path for card state: executor applies `posts.mutateCard` (ADR-5). */
   | { readonly type: 'card-patch'; readonly roomId: string; readonly postId: string; readonly patch: CardPatchInfo }
-  | { readonly type: 'approval-requested'; readonly roomId: string; readonly callId: string; readonly turnOpId: string; readonly botId: string; readonly request: ApprovalRequestInfo }
-  | { readonly type: 'approval-resolved'; readonly roomId: string; readonly callId: string; readonly outcome: ApprovalOutcomeInfo }
+  /**
+   * A backend raised a permission request. Turn card: `turnOpId` names the turn (the resolver lives in
+   * `host/turns`, I19). Worker card (backward compatible): `dispatchId` names the dispatch the card attaches to
+   * and `turnOpId` is empty (the resolver lives in `host/dispatch`).
+   */
+  | { readonly type: 'approval-requested'; readonly roomId: string; readonly callId: string; readonly turnOpId: string; readonly botId: string; readonly request: ApprovalRequestInfo; readonly dispatchId?: string | undefined }
+  /** `dispatchId` set → the card belongs to a worker dispatch (`host/dispatch` resolves it), else to a turn. */
+  | { readonly type: 'approval-resolved'; readonly roomId: string; readonly callId: string; readonly outcome: ApprovalOutcomeInfo; readonly dispatchId?: string | undefined }
   /** A host-authored notice (step-3 failure, degraded reply mode, unreadable reply after a restart). Resolves to the post id. `notice` marks the posts that offer a retry (F31 / F26). */
   | { readonly type: 'system-post'; readonly roomId: string; readonly text: string; readonly notice?: SystemNoticeDto | undefined }
   /** Items pump: append the question card of `items.ask` (design 1.5 ask row). Resolves to the post id. */

@@ -25,7 +25,7 @@ import { registerFacadeRoutes } from './api/routes.ts'
 import { createApiService } from './api/service.ts'
 import { registerApiRoutes } from './api/sse.ts'
 import { subscribeDomain, subscribeFacade, STORAGE_DOMAIN_NAME } from './api/subscribe.ts'
-import { createBackends } from './backends/index.ts'
+import { createBackends, createEffectivePermission } from './backends/index.ts'
 import type { SpawnLike } from './backends/cli-acp/index.ts'
 import { createCliDispatcher, createCliIdentityRegistry, generateToken, registerCliRoutes, removeTokenFile, tokenFilePath, writeTokenFile } from './cli/index.ts'
 import { ToolRegisterError } from './ports.ts'
@@ -144,6 +144,11 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       knownSession: knownSessionOf('dsh-agent'),
       onSession: (botId, sessionId) => recordSession('dsh-agent', botId, sessionId),
       isAllowed: (botId, toolName) => app?.facade.approval.isAllowed(botId, toolName) ?? false,
+      // B: room level → bot level → nothing; read from the records at every spawn (a setting edited between two turns applies to the next one).
+      effectivePermission: createEffectivePermission({
+        bot: (botId) => app?.facade.bots.get(botId),
+        room: (roomId) => app?.facade.rooms.get(roomId),
+      }),
       // 3.5 工具触达: the dsh-agent adapter calls this after create / resume; `app` exists by the first turn.
       registrar: {
         register: (scope, botId, binding) => {

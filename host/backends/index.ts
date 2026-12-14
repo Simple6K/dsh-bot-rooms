@@ -10,7 +10,9 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { CliPromptReply } from '../../shared/protocol/cli.ts'
+import { effectivePermission, type EffectivePermission } from '../../shared/domain/permissions.ts'
 import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
+import type { MemberPermission } from '../../shared/domain/types.ts'
 import { BackendOpenError, type BotBackend, type BotBackendInput, type DisposableBackend, type WorkerInput, type WorkerSession } from '../ports.ts'
 import { dataPath } from '../storage/dsh-home.ts'
 import type { SkillFile } from '../storage/home.ts'
@@ -61,9 +63,31 @@ export interface ClaudeStreamJsonOptions {
   readonly revokeToken?: ((token: string) => void) | undefined
   /** S6: the room's allowlist (`facade.approval.isAllowed`), read by the backend itself before an approval card is raised; default from `BackendsOptions.isAllowed`. */
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
+  /**
+   * B: the three-level permission setting of a child (room → bot → none) as `createEffectivePermission` computes it;
+   * default from `BackendsOptions.effectivePermission`. Read at every spawn for both the turn and the worker path.
+   */
+  readonly effectivePermission?: ((botId: string, roomId: string | undefined) => EffectivePermission | undefined) | undefined
   /** S2: the prompt channel switch of the stream-json backend (default on). */
   readonly promptChannel?: boolean | undefined
   readonly promptServerPath?: string | undefined
+}
+
+/**
+ * B: the resolver the composition root injects — the bot's own setting under the room's setting for it
+ * (`effectivePermission`, `shared/domain/permissions.ts`). A bot that no longer exists, or a room that does not, reads as
+ * "nothing set" at that level (never a turn failure): the agent then runs on its own local configuration.
+ */
+export function createEffectivePermission(deps: {
+  readonly bot: (botId: string) => Pick<BotBackendInput['bot'], 'permission'> | undefined
+  readonly room: (roomId: string) => { readonly memberPermissions?: Readonly<Record<string, MemberPermission>> | undefined } | undefined
+}): (botId: string, roomId: string | undefined) => EffectivePermission | undefined {
+  return (botId, roomId) => {
+    const bot = deps.bot(botId)
+    if (bot === undefined) return undefined
+    const room = roomId === undefined ? undefined : deps.room(roomId)
+    return effectivePermission(bot, { permission: room?.memberPermissions?.[botId] })
+  }
 }
 
 export interface SkillsHomeCallbacks {
@@ -81,6 +105,8 @@ export interface BackendsOptions extends Omit<DshAgentBackendOptions, 'ctx' | 'l
   readonly claudeStreamJson?: ClaudeStreamJsonOptions | undefined
   /** Home skills mount (`backends/skills-home`); absent → the dsh-agent adapter mounts nothing. */
   readonly skillsHome?: SkillsHomeCallbacks | undefined
+  /** B: the permission setting resolver of every stream-json child (turn and worker); `createEffectivePermission` builds it over the Facade. */
+  readonly effectivePermission?: ((botId: string, roomId: string | undefined) => EffectivePermission | undefined) | undefined
 }
 
 export function createBackends(options: BackendsOptions): BackendRegistry {
@@ -132,6 +158,8 @@ export function createBackends(options: BackendsOptions): BackendRegistry {
       revokeToken: options.claudeStreamJson?.revokeToken,
       // S6: the allowlist behind 「总是允许此工具」 reaches the stream-json backend too, so the checkbox on its approval cards is real.
       isAllowed: options.cliAcp?.isAllowed ?? options.isAllowed,
+      // B: the same resolver for both kinds and both paths; the kind check is the adapter's (it alone serves these kinds).
+      effectivePermission: options.claudeStreamJson?.effectivePermission ?? options.effectivePermission,
       log: log as CliAcpLog,
       ...(options.claudeStreamJson?.promptChannel === undefined ? {} : { promptChannel: options.claudeStreamJson.promptChannel }),
       ...(options.claudeStreamJson?.promptServerPath === undefined ? {} : { promptServerPath: options.claudeStreamJson.promptServerPath }),

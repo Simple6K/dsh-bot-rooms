@@ -7,7 +7,7 @@ import type {
   BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnDto, TurnBoardEntryDto,
 } from '../../shared/protocol/dto.ts'
 import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
-import type { AgentRef, Bot, Dispatch, Room } from '../../shared/domain/types.ts'
+import type { AgentPermissionSettings, AgentRef, Bot, Dispatch, MemberPermission, Room } from '../../shared/domain/types.ts'
 import type { RoomSummary } from '../facade.ts'
 import type { DispatchRecord, ItemRecord, PostRecord, TurnRecord } from '../storage/records.ts'
 
@@ -17,7 +17,23 @@ export function botToDto(bot: Bot, extra: { readonly backendUnavailable?: boolea
     agent: agentRefToDto(bot.agent),
     paused: bot.paused,
     ...(extra.backendUnavailable === true ? { backendUnavailable: true } : {}),
+    ...(bot.permission === undefined ? {} : { permission: permissionSettingsToDto(bot.permission) }),
   }
+}
+
+/** A permission setting crosses with its rule list copied; an absent member is left out, never sent as `undefined`. */
+export function permissionSettingsToDto(settings: AgentPermissionSettings): NonNullable<BotDto['permission']> {
+  return {
+    ...(settings.mode === undefined ? {} : { mode: settings.mode }),
+    ...(settings.allow === undefined ? {} : { allow: [...settings.allow] }),
+  }
+}
+
+/** A member's tri-state crosses as stored (inherit / send nothing / send these). */
+export function memberPermissionToDto(permission: MemberPermission): NonNullable<RoomDto['memberPermissions']>[string] {
+  if (permission.inherit) return { inherit: true }
+  if (!('settings' in permission)) return { inherit: false }
+  return { inherit: false, settings: permissionSettingsToDto(permission.settings) }
 }
 
 /** The binding crosses unchanged: an external kind keeps its own kind (never reported as another kind). */
@@ -32,6 +48,9 @@ export function roomToDto(room: Room): RoomDto {
     id: room.id, name: room.name, memberIds: [...room.memberIds], replyMode: room.replyMode,
     ...(room.designatedBotId === undefined ? {} : { designatedBotId: room.designatedBotId }),
     ...(room.defaultWorkingDir === undefined ? {} : { defaultWorkingDir: room.defaultWorkingDir }),
+    ...(room.memberPermissions === undefined ? {} : {
+      memberPermissions: Object.fromEntries(Object.entries(room.memberPermissions).map(([botId, permission]) => [botId, memberPermissionToDto(permission)])),
+    }),
   }
 }
 

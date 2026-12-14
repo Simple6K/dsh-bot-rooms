@@ -2,6 +2,7 @@
 export * from './constants.ts'
 export * from './limits.ts'
 export * from './enums.ts'
+export * from './permission.ts'
 export * from './errors.ts'
 export * from './routes.ts'
 export * from './dto.ts'

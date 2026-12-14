@@ -2,7 +2,8 @@
  * Bot editor (design 2.2 client/editor, decisions 4 / 9 / 12 / 13): name, pause, working
  * directories (one per line, authoritative — the room default never lands here, I21), the backend
  * binding (the built-in dsh agent or an external CLI kind: Claude Code, CCB Dev, an ACP CLI — never
- * a model), SOUL.md
+ * a model), the bot-level permission setting (`client/panel/PermissionFields.tsx`: unset by default
+ * = nothing sent; mode / allow rules are sent to a Claude Code–family CLI only), SOUL.md
  * (≤ 8 000 code units, rejected above), MEMORY.md (read; an import replaces it as a whole) and a
  * skill import. Rendered in the right column of the main panel.
  */
@@ -13,6 +14,8 @@ import { useClientState, useClientStore } from '../store/react.tsx'
 import { AgentFields } from '../panel/AgentFields.tsx'
 import { agentDraftOf, agentRefOf, sameAgent, type AgentDraft } from '../panel/agentDraft.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
+import { PermissionFields } from '../panel/PermissionFields.tsx'
+import { permissionDraftOf, type PermissionDraft } from '../panel/permissionDraft.ts'
 import { useToast } from '../panel/toast.tsx'
 
 export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsTranslate }): ReactNode {
@@ -23,6 +26,7 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
   const [name, setName] = useState('')
   const [dirs, setDirs] = useState('')
   const [agent, setAgent] = useState<AgentDraft>(agentDraftOf({ kind: 'dsh-agent' }))
+  const [permission, setPermission] = useState<PermissionDraft>(permissionDraftOf(undefined))
   const [soul, setSoul] = useState('')
   const [memory, setMemory] = useState('')
   const [skillName, setSkillName] = useState('')
@@ -30,16 +34,18 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
   const botName = bot?.name
   const botDirs = bot?.workingDirs.join('\n')
   const botAgentKey = bot === undefined ? undefined : JSON.stringify(bot.agent)
+  const botPermissionKey = bot === undefined ? undefined : JSON.stringify(bot.permission)
 
   useEffect(() => {
     if (bot === undefined) return
     setName(bot.name)
     setDirs(bot.workingDirs.join('\n'))
     setAgent(agentDraftOf(bot.agent))
+    setPermission(permissionDraftOf(bot.permission))
     void store.readBotFiles(botId).then((files) => { setSoul(files.soul); setMemory(files.memory) }, () => undefined)
-    // Reload on identity / rename / directory / backend change only; the SSE-driven bots list re-renders far more often.
+    // Reload on identity / rename / directory / backend / permission change only; the SSE-driven bots list re-renders far more often.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId, botName, botDirs, botAgentKey])
+  }, [botId, botName, botDirs, botAgentKey, botPermissionKey])
 
   if (bot === undefined) return <p className="br-empty">{props.t('shell.noBots')}</p>
   const dirtyName = name.trim() !== '' && name.trim() !== bot.name
@@ -62,6 +68,16 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
         <div className="br-dim">{props.t('editor.homeDir', { path: bot.homeDir })}</div>
         {bot.backendUnavailable === true ? <div className="br-hint br-hint--warn">{props.t('editor.backendUnavailable')}</div> : null}
         <AgentFields draft={agent} onChange={setAgent} t={props.t} />
+        {/* The bot-level permission setting has its own save / clear: it is a separate command from the profile patch. */}
+        <PermissionFields
+          kind={bot.agent.kind}
+          stored={bot.permission}
+          draft={permission}
+          onChange={setPermission}
+          onSave={(settings) => { void runCommand(store, notify, { type: 'bot.update', botId, patch: { permission: settings } }, props.t, props.t('toast.permissionSaved')) }}
+          onClear={() => { void runCommand(store, notify, { type: 'bot.update', botId, patch: { permission: null } }, props.t, props.t('toast.permissionCleared')) }}
+          t={props.t}
+        />
         <button
           type="button"
           className="br-btn br-btn--primary br-btn--sm"

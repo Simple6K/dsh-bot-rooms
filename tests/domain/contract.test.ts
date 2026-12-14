@@ -11,7 +11,7 @@ const FUNCTIONS = [
   'parseMentions', 'audience', 'draftAudience', 'formatAudience', 'replyMentions', 'handoffTargets', 'mailId', 'operationIdFor',
   'catchUpLines', 'fitCatchUp', 'withNamingReply', 'cutTailAtCodeUnits', 'buildTurnBody',
   'itemTransition', 'isOpenItem', 'closeGuard', 'validateWorkerDone', 'validateAsk', 'askText', 'quickReplyText', 'owedMail', 'nextMailAttempt',
-  'cardTransition', 'exhaustive',
+  'cardTransition', 'exhaustive', 'normalizePermissionSettings', 'effectivePermission',
 ] as const
 
 test('every domain function is exported as a function', () => {
@@ -29,7 +29,7 @@ test('exhaustive throws at runtime for a case a switch did not list', () => {
 })
 
 test('the domain layer imports no dsh package and does no IO', () => {
-  const files = ['mentions', 'catchUp', 'turnBody', 'items', 'handoff', 'ids', 'cards', 'protocol-mapping', 'types', 'index']
+  const files = ['mentions', 'catchUp', 'turnBody', 'items', 'handoff', 'ids', 'cards', 'permissions', 'protocol-mapping', 'types', 'index']
   for (const name of files) {
     const source = readFileSync(new URL(`../../shared/domain/${name}.ts`, import.meta.url), 'utf8')
     const imports = [...source.matchAll(/^import .*?from '([^']+)'/gmu)].map((match) => match[1] ?? '')

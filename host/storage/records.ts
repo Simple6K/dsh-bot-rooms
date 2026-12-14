@@ -7,10 +7,11 @@
  */
 import { z } from 'zod'
 import {
-  APPROVAL_CARD_STATES, APPROVAL_DECISIONS, ASK_STATES, BACKEND_KINDS, DISPATCH_STATES, EXTERNAL_AGENT_KINDS, ITEM_EVENT_KINDS,
-  ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS, QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES,
+  AGENT_PERMISSION_MODES, APPROVAL_CARD_STATES, APPROVAL_DECISIONS, ASK_STATES, BACKEND_KINDS, DISPATCH_STATES, EXTERNAL_AGENT_KINDS,
+  ITEM_EVENT_KINDS, ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS, QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES,
   WORKER_CARD_STATES,
 } from '../../shared/protocol/enums.ts'
+import { LIMITS } from '../../shared/protocol/limits.ts'
 import type {
   Bot, BotItem, Card, Dispatch, ItemEvent, Post, Room, Turn,
 } from '../../shared/domain/types.ts'
@@ -18,6 +19,27 @@ import { SAFE_KEY_RE } from './kv-adapter.ts'
 
 const id = z.string().min(1)
 const ms = z.number().int().nonnegative()
+
+/* ---------------------------------------------------------------------------------------------
+ * permission settings (bot level, and a room's setting for one member)
+ * ------------------------------------------------------------------------------------------- */
+// Shape only, no default: a record written before the setting existed still parses (ADR-3). The rule syntax is the
+// wire's check (`shared/protocol/permission.ts`); a rule tightened there later must not make a stored table unreadable.
+export const PermissionSettingsRecordSchema = z.object({
+  mode: z.enum(AGENT_PERMISSION_MODES).optional(),
+  allow: z.array(z.string().min(1).max(LIMITS.permissionRuleMaxChars)).max(LIMITS.permissionAllowMax).optional(),
+})
+export type PermissionSettingsRecord = z.infer<typeof PermissionSettingsRecordSchema>
+
+// The variant with `settings` comes first on purpose, and the bare one refuses a `settings` key: the objects strip
+// unknown keys, so the bare `{ inherit: false }` would otherwise match a record whose `settings` did not parse and
+// silently turn "send these" into "send nothing". A plain union (two variants share the discriminator value `false`).
+export const MemberPermissionRecordSchema = z.union([
+  z.object({ inherit: z.literal(true) }),
+  z.object({ inherit: z.literal(false), settings: PermissionSettingsRecordSchema }),
+  z.object({ inherit: z.literal(false), settings: z.never().optional() }),
+])
+export type MemberPermissionRecord = z.infer<typeof MemberPermissionRecordSchema>
 
 /* ---------------------------------------------------------------------------------------------
  * bots
@@ -39,6 +61,8 @@ export const BotRecordSchema = z.object({
   workingDirs: z.array(z.string()),
   agent: AgentRefRecordSchema,
   paused: z.boolean(),
+  /** The bot-level permission setting; absent = not set (the default). */
+  permission: PermissionSettingsRecordSchema.optional(),
 })
 export type BotRecord = z.infer<typeof BotRecordSchema>
 
@@ -54,6 +78,8 @@ export const RoomRecordSchema = z.object({
   designatedBotId: id.optional(),
   /** Room default path only; never merged into a member's `workingDirs` (I21). */
   defaultWorkingDir: z.string().optional(),
+  /** Per member bot id, only the members with an explicit (non-inherit) permission setting; absent when none. */
+  memberPermissions: z.record(id, MemberPermissionRecordSchema).optional(),
 })
 export type RoomRecord = z.infer<typeof RoomRecordSchema>
 

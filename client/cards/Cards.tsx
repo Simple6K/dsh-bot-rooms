@@ -18,12 +18,18 @@ import { useClientStore } from '../store/react.tsx'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
 
-export function ApprovalCard(props: { readonly post: PostDto; readonly t: BotRoomsTranslate }): ReactNode {
+export function ApprovalCard(props: {
+  readonly post: PostDto
+  readonly t: BotRoomsTranslate
+  /** `worker`: a worker's permission request, rendered inside that dispatch's progress card (same look, its own title). */
+  readonly variant?: 'turn' | 'worker'
+}): ReactNode {
   const card = props.post.card
   const store = useClientStore()
   const { notify } = useToast()
   const [always, setAlways] = useState(false)
   if (card === undefined || card.type !== 'approval') return null
+  const worker = props.variant === 'worker'
   const decide = async (decision: 'allow' | 'reject'): Promise<void> => {
     if (card.callId === undefined) return
     await runCommand(store, notify, { type: 'approval.decide', callId: card.callId, decision, alwaysAllow: decision === 'allow' ? always : undefined }, props.t, props.t('toast.decisionSent'))
@@ -33,8 +39,13 @@ export function ApprovalCard(props: { readonly post: PostDto; readonly t: BotRoo
     cancelled: props.t('card.cancelled'), unavailable: props.t('card.unavailable'),
   }
   return (
-    <section className="br-card br-card--approval" data-bot-rooms-card="approval" data-state={card.state}>
-      <header className="br-card__head"><b>{props.t('card.approvalTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{stateLabel[card.state] ?? card.state}</span></header>
+    <section
+      className={worker ? 'br-card br-card--approval br-card--approval-worker' : 'br-card br-card--approval'}
+      data-bot-rooms-card="approval"
+      data-state={card.state}
+      data-bot-rooms-worker-approval={worker ? props.post.dispatchId ?? '' : undefined}
+    >
+      <header className="br-card__head"><b>{props.t(worker ? 'card.workerApprovalTitle' : 'card.approvalTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{stateLabel[card.state] ?? card.state}</span></header>
       <div className="br-card__tool">{card.toolName}</div>
       {card.reason !== undefined ? <div className="br-dim">{card.reason}</div> : null}
       {card.state === 'pending' && card.callId !== undefined ? (
@@ -118,7 +129,12 @@ export function QuestionCard(props: { readonly post: PostDto; readonly t: BotRoo
   )
 }
 
-export function WorkerCard(props: { readonly post: PostDto; readonly t: BotRoomsTranslate }): ReactNode {
+export function WorkerCard(props: {
+  readonly post: PostDto
+  /** The worker's permission requests, hung on this card (`groupWorkerApprovals`); resolved ones stay as a record. */
+  readonly approvals: readonly PostDto[] | undefined
+  readonly t: BotRoomsTranslate
+}): ReactNode {
   const card = props.post.card
   const store = useClientStore()
   const { notify } = useToast()
@@ -129,11 +145,18 @@ export function WorkerCard(props: { readonly post: PostDto; readonly t: BotRooms
     if (dispatchId === undefined) return
     await runCommand(store, notify, { type: 'dispatch.cancel', dispatchId, reason: 'cancelled from the worker card' }, props.t, props.t('toast.dispatchCancelled'))
   }
+  // The badge is translated: a bot reading the room took the raw English "Done" for something else (real-machine round).
+  const stateLabel = props.t(`card.worker.${card.state}`)
   return (
     <section className="br-card br-card--worker" data-bot-rooms-card="worker" data-state={card.state}>
-      <header className="br-card__head"><b>{props.t('card.workerTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{card.state}</span></header>
+      <header className="br-card__head"><b>{props.t('card.workerTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{stateLabel}</span></header>
       <div className="br-card__task">{card.task}</div>
       {card.branch !== undefined ? <div className="br-dim">{card.branch}</div> : null}
+      {props.approvals !== undefined && props.approvals.length > 0 ? (
+        <div className="br-card__approvals" data-bot-rooms-worker-approvals={dispatchId ?? ''}>
+          {props.approvals.map((approval) => <ApprovalCard key={approval.id} post={approval} variant="worker" t={props.t} />)}
+        </div>
+      ) : null}
       {card.state === 'running' && dispatchId !== undefined ? (
         <div className="br-card__actions">
           <button type="button" className="br-btn br-btn--sm" onClick={() => { void cancel() }}>{props.t('card.cancelWorker')}</button>

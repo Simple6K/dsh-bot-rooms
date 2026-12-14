@@ -45,7 +45,10 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
     const { rooms, turns, items, approval, bots } = facade
     switch (command.type) {
       case 'bot.create': {
-        const bot = await bots.create({ name: command.name, avatarColor: command.avatarColor, workingDirs: command.workingDirs, agent: command.agent })
+        const bot = await bots.create({
+          name: command.name, avatarColor: command.avatarColor, workingDirs: command.workingDirs, agent: command.agent,
+          ...(command.permission === undefined ? {} : { permission: command.permission }),
+        })
         return { type: 'bot', id: bot.id }
       }
       case 'bot.update': {
@@ -70,7 +73,10 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
         rooms.markRead(command.roomId)
         return { type: 'void' }
       case 'room.addMember':
-        await rooms.addMember(command.roomId, command.botId)
+        await rooms.addMember(command.roomId, command.botId, command.permission)
+        return { type: 'room', id: command.roomId }
+      case 'room.setMemberPermission':
+        await rooms.setMemberPermission(command.roomId, command.botId, command.permission)
         return { type: 'room', id: command.roomId }
       case 'room.removeMember': {
         const { degraded } = await rooms.removeMember(command.roomId, command.botId)

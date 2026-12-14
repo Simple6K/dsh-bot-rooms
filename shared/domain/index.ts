@@ -15,4 +15,5 @@ export {
   isOpenItem, itemTransition, closeGuard, validateWorkerDone, validateAsk, askText, quickReplyText, answerEntries, owedMail, nextMailAttempt
 } from './items.ts'
 export { cardTransition } from './cards.ts'
+export { normalizePermissionSettings, effectivePermission, type EffectivePermission, type MemberPermissionInput } from './permissions.ts'
 export * from './protocol-mapping.ts'

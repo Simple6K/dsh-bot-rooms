@@ -16,8 +16,8 @@ type Handler = (req: ApiRequest, res: ApiResponse) => unknown
 export interface PromptHost {
   /** `http://127.0.0.1:<port>` — what the backend's `env` must hand the child as `DSH_BOT_ROOMS_CLI_URL`. */
   readonly origin: string
-  /** Mints a per-child token bound to the bot (what the real `host/index.ts` wires into `issueToken`). */
-  readonly issueToken: (botId: string) => string
+  /** Mints a per-child token bound to the bot, or — with `dispatchId` — to a worker's dispatch (what the real `host/index.ts` wires into `issueToken`). */
+  readonly issueToken: (botId: string, dispatchId?: string | undefined) => string
   readonly revokeToken: (token: string) => void
   /** The dispatcher the routes call, for direct (tokenless) calls in tests. */
   readonly dispatch: (verb: 'prompt', body: unknown, identity?: { readonly botId: string; readonly dispatchId: string | undefined }) => Promise<unknown>
@@ -51,7 +51,7 @@ export async function startPromptHost(prompt: (botId: string, request: { readonl
   const origin = typeof address === 'object' && address !== null ? `http://127.0.0.1:${String(address.port)}` : ''
   return {
     origin,
-    issueToken: (botId) => identities.issue({ botId, dispatchId: undefined }),
+    issueToken: (botId, dispatchId) => identities.issue({ botId, dispatchId }),
     revokeToken: (minted) => identities.revoke(minted),
     dispatch: dispatch as PromptHost['dispatch'],
     seen,

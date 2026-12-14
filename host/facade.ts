@@ -9,7 +9,7 @@ import type { ApprovalDecision, ApprovalOutcome, ReplyMode } from '../shared/pro
 import type { RoomCommand } from '../shared/protocol/commands.ts'
 import type { ProgressStep } from './ports.ts'
 import type {
-  AgentRef, Bot, BotItem, Card, Dispatch, ItemActor, ItemEvent, ItemLink, ItemQuestion, Post, Room, Turn, TurnState, TurnTrigger,
+  AgentPermissionSettings, AgentRef, Bot, BotItem, Card, Dispatch, ItemActor, ItemEvent, ItemLink, ItemQuestion, MemberPermission, Post, Room, Turn, TurnState, TurnTrigger,
   WorkerDoneInput,
 } from '../shared/domain/types.ts'
 
@@ -23,6 +23,8 @@ export interface BotPatch {
   readonly workingDirs?: readonly string[] | undefined
   readonly paused?: boolean | undefined
   readonly agent?: AgentRef | undefined
+  /** `null` clears the bot-level permission setting; absent leaves it. Throws invalidRequest for an invalid one. */
+  readonly permission?: AgentPermissionSettings | null | undefined
 }
 
 export interface BotImportPack {
@@ -34,9 +36,16 @@ export interface BotImportPack {
 export interface BotsFacade {
   get(botId: string): Bot | undefined
   list(): readonly Bot[]
-  /** Throws NameTaken (case-insensitive, I9) / TooManyBots. Creates `$DSH_HOME/data/dsh-bot-rooms/bots/<id>/`. */
-  create(input: { readonly name: string; readonly avatarColor?: string | undefined; readonly workingDirs?: readonly string[] | undefined; readonly agent?: AgentRef | undefined }): Promise<Bot>
-  /** Throws BotNotFound / NameTaken. */
+  /** Throws NameTaken (case-insensitive, I9) / TooManyBots / invalidRequest (an invalid `permission`). Creates `$DSH_HOME/data/dsh-bot-rooms/bots/<id>/`. */
+  create(input: {
+    readonly name: string
+    readonly avatarColor?: string | undefined
+    readonly workingDirs?: readonly string[] | undefined
+    readonly agent?: AgentRef | undefined
+    /** The bot-level permission setting; an empty one stores nothing (the default). */
+    readonly permission?: AgentPermissionSettings | null | undefined
+  }): Promise<Bot>
+  /** Throws BotNotFound / NameTaken / invalidRequest. */
   update(botId: string, patch: BotPatch): Promise<Bot>
   /** Throws BotNotFound / BotInRoom (a member of any room cannot be removed). */
   remove(botId: string): Promise<void>
@@ -98,12 +107,19 @@ export interface RoomsFacade extends RoomScheduler {
   post(cmd: { readonly roomId: string; readonly authorId: string; readonly text: string; readonly commandId: string }): Promise<PostResult>
   /** Throws RoomNotFound. Clears the unread counter of the current room only. */
   markRead(roomId: string): void
-  /** Throws RoomNotFound / BotNotFound / invalidRequest (already a member — `NotMember` keeps meaning "is not a member") / RoomFull. */
-  addMember(roomId: string, botId: string): Promise<void>
+  /** Throws RoomNotFound / BotNotFound / invalidRequest (already a member — `NotMember` keeps meaning "is not a member"; an invalid `permission`) / RoomFull. */
+  addMember(roomId: string, botId: string, permission?: MemberPermission | undefined): Promise<void>
+  /**
+   * The room's permission setting for one member bot (the room level of the three-level rule in
+   * `shared/domain/permissions.ts`): inherit, send nothing, or send these. `{ inherit: true }` clears it — an
+   * inheriting member is stored like one that never had a setting. Throws RoomNotFound / NotMember / invalidRequest.
+   */
+  setMemberPermission(roomId: string, botId: string, permission: MemberPermission): Promise<void>
   /**
    * Throws RoomNotFound / NotMember. When `replyMode='bot'` and `designatedBotId=botId`, the same
    * command sets `replyMode='mentions'`, clears `designatedBotId`, writes one system post and
-   * returns `degraded:true` (decision 11, I10). Never re-selects another member.
+   * returns `degraded:true` (decision 11, I10). Never re-selects another member. The member's
+   * permission setting leaves with it.
    */
   removeMember(roomId: string, botId: string): Promise<{ readonly degraded: boolean }>
   /** Throws RoomNotFound / NotMember (`mode='bot'` requires a member); no implicit fallback. */
@@ -301,9 +317,12 @@ export interface DispatchFacade {
 
 export interface ApprovalMeta {
   readonly callId: string
+  /** Empty for a worker card (`dispatchId` names it instead). */
   readonly turnOpId: string
   readonly postId: string
   readonly botId: string
+  /** Set for a worker's permission request: the dispatch the card attaches to; its resolver lives in `host/dispatch`. */
+  readonly dispatchId?: string | undefined
 }
 
 export interface ApprovalFacade {

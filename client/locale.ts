@@ -3,7 +3,7 @@
  * Shared by the main panel and both tab bodies; the typed registration rejects a missing key.
  */
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { AgentKind } from '../shared/protocol/enums.ts'
+import type { AgentKind, AgentPermissionMode, WorkerCardState } from '../shared/protocol/enums.ts'
 
 /** Keys of namespace `botRooms`; zh / en list exactly these. */
 export type BotRoomsLocaleKey =
@@ -23,6 +23,10 @@ export type BotRoomsLocaleKey =
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle' | 'card.cancelWorker'
+  | `card.worker.${WorkerCardState}` | 'card.workerApprovalTitle'
+  | 'editor.permission' | 'editor.permissionKindOnly' | 'editor.permissionUnset' | 'editor.permissionMode' | 'editor.permissionMode.unset' | `editor.permissionMode.${AgentPermissionMode}`
+  | 'editor.permissionBypassWarn' | 'editor.permissionAllow' | 'editor.permissionRuleInvalid' | 'editor.permissionTooMany' | 'editor.permissionInvalid'
+  | 'editor.permissionSave' | 'editor.permissionClear' | 'editor.permissionCurrent' | 'editor.permissionSummaryMode' | 'editor.permissionSummaryAllow'
   | 'editor.paused' | 'editor.workingDirs' | 'editor.homeDir' | 'editor.saveProfile' | 'editor.soul' | 'editor.soulCount' | 'editor.saveSoul'
   | 'editor.backend' | `editor.backend.${AgentKind}` | `editor.backendHint.${AgentKind}` | 'editor.backendUnavailable' | 'editor.command' | 'editor.args' | 'editor.argsRefused' | 'editor.needCommand'
   | `agent.${AgentKind}`
@@ -31,6 +35,9 @@ export type BotRoomsLocaleKey =
   | 'items.status.planned' | 'items.status.working' | 'items.status.waiting' | 'items.status.needs_you' | 'items.status.done' | 'items.status.canceled'
   | 'items.link.dispatch' | 'items.link.pr' | 'items.link.url' | 'items.link.file'
   | 'members.setDefault' | 'members.clearDefault' | 'members.defaultHint' | 'members.paused' | 'members.removeHint' | 'members.remove' | 'members.add' | 'members.full'
+  | 'members.roomPermission' | 'members.perm.inherit' | 'members.perm.none' | 'members.perm.settings' | 'members.permUnsaved' | 'members.permEdit'
+  | 'members.permEffective.room' | 'members.permEffective.bot' | 'members.permEffective.none'
+  | 'toast.permissionSaved' | 'toast.permissionCleared' | 'toast.memberPermissionSaved' | 'toast.memberPermissionInherited' | 'toast.memberPermissionNone'
   | 'error.MentionInvalid' | 'error.MentionAmbiguous' | 'error.GlobalTurnQueueFull' | 'error.RoomQueueFull' | 'error.NotMember' | 'error.RoomFull'
   | 'error.NameTaken' | 'error.RoomNameTaken' | 'error.TooManyBots' | 'error.TooManyRooms' | 'error.ItemNotFound' | 'error.AskClosed'
   | 'error.UnknownApproval' | 'error.AlreadyResolved' | 'error.AlreadyDecided' | 'error.TurnNotFound' | 'error.storageUnavailable'
@@ -104,6 +111,11 @@ export const DICTIONARY = {
     'toast.roomDefaultCleared': '房间默认路径已清空',
     'toast.memberRemoved': '成员已移出',
     'toast.memberAdded': '成员已加入',
+    'toast.permissionSaved': '权限设置已保存',
+    'toast.permissionCleared': '权限设置已清除：不下发任何权限',
+    'toast.memberPermissionSaved': '房间权限已保存',
+    'toast.memberPermissionInherited': '已改为继承 bot 设置',
+    'toast.memberPermissionNone': '已设为不下发',
     'form.botName': 'Bot 名字',
     'form.create': '创建',
     'form.cancel': '取消',
@@ -139,6 +151,33 @@ export const DICTIONARY = {
     'card.dismiss': '拒绝回答',
     'card.workerTitle': 'Worker 进度',
     'card.cancelWorker': '取消派工',
+    'card.worker.running': '进行中',
+    'card.worker.done': '完成',
+    'card.worker.failed': '失败',
+    'card.worker.terminated': '已终止',
+    'card.worker.unknown': '未知',
+    'card.workerApprovalTitle': 'Worker 审批请求',
+    'editor.permission': '权限',
+    'editor.permissionKindOnly': '当前仅 Claude Code / CCB Dev 生效',
+    'editor.permissionUnset': '未设置：不下发任何权限，使用该 CLI 本地的权限配置',
+    'editor.permissionMode': '权限模式',
+    'editor.permissionMode.unset': '未设置',
+    'editor.permissionMode.default': 'default（逐项确认）',
+    'editor.permissionMode.acceptEdits': 'acceptEdits（自动接受编辑）',
+    'editor.permissionMode.plan': 'plan（只读规划）',
+    'editor.permissionMode.dontAsk': 'dontAsk（不问，一律拒绝）',
+    'editor.permissionMode.auto': 'auto（分类器代判）',
+    'editor.permissionMode.bypassPermissions': 'bypassPermissions（跳过全部确认）',
+    'editor.permissionBypassWarn': '跳过全部权限确认，仅限沙箱',
+    'editor.permissionAllow': '允许规则（每行一条，如 Edit 或 Bash(git:*)）',
+    'editor.permissionRuleInvalid': '第 {line} 行不是合法规则：工具名，可带一对括号，如 Bash(git:*)',
+    'editor.permissionTooMany': '最多 {max} 条允许规则',
+    'editor.permissionInvalid': '这组权限设置无效，请检查模式与规则',
+    'editor.permissionSave': '保存权限',
+    'editor.permissionClear': '清除（回到未设置）',
+    'editor.permissionCurrent': '当前已设置：{summary}',
+    'editor.permissionSummaryMode': '模式 {mode}',
+    'editor.permissionSummaryAllow': '{count} 条允许规则',
     'editor.paused': '暂停（不进受众、不交接）',
     'editor.backend': '后端（只绑 agent，不选模型）',
     'editor.backend.dsh-agent': 'DSH 自带 agent',
@@ -194,6 +233,15 @@ export const DICTIONARY = {
     'members.remove': '移出',
     'members.add': '添加成员…',
     'members.full': '房间已满（10 人）',
+    'members.roomPermission': '房间权限',
+    'members.perm.inherit': '继承 bot 设置',
+    'members.perm.none': '不下发（用 CLI 本地配置）',
+    'members.perm.settings': '房间专属设置',
+    'members.permUnsaved': '尚未保存',
+    'members.permEdit': '编辑',
+    'members.permEffective.room': '生效：房间设置',
+    'members.permEffective.bot': '生效：bot 设置',
+    'members.permEffective.none': '生效：未下发，使用 CLI 本地配置',
     'error.MentionInvalid': '开头的 @ 没有匹配成员，请修正',
     'error.MentionAmbiguous': '这个 @ 对应多个同名成员，请改用完整名字',
     'error.GlobalTurnQueueFull': '待处理的回合已满，稍后再试',
@@ -268,6 +316,11 @@ export const DICTIONARY = {
     'toast.roomDefaultCleared': 'Room default path cleared',
     'toast.memberRemoved': 'Member removed',
     'toast.memberAdded': 'Member added',
+    'toast.permissionSaved': 'Permission settings saved',
+    'toast.permissionCleared': 'Permission settings cleared: nothing is sent',
+    'toast.memberPermissionSaved': 'Room permission saved',
+    'toast.memberPermissionInherited': 'Now inherits the bot\'s setting',
+    'toast.memberPermissionNone': 'Now sends nothing',
     'form.botName': 'Bot name',
     'form.create': 'Create',
     'form.cancel': 'Cancel',
@@ -303,6 +356,33 @@ export const DICTIONARY = {
     'card.dismiss': 'Decline to answer',
     'card.workerTitle': 'Worker progress',
     'card.cancelWorker': 'Cancel worker',
+    'card.worker.running': 'Running',
+    'card.worker.done': 'Done',
+    'card.worker.failed': 'Failed',
+    'card.worker.terminated': 'Terminated',
+    'card.worker.unknown': 'Unknown',
+    'card.workerApprovalTitle': 'Worker approval request',
+    'editor.permission': 'Permissions',
+    'editor.permissionKindOnly': 'Currently applies to Claude Code / CCB Dev only',
+    'editor.permissionUnset': 'Not set: nothing is sent; the CLI runs on its own local permission configuration',
+    'editor.permissionMode': 'Permission mode',
+    'editor.permissionMode.unset': 'Not set',
+    'editor.permissionMode.default': 'default (asks per action)',
+    'editor.permissionMode.acceptEdits': 'acceptEdits (accepts edits)',
+    'editor.permissionMode.plan': 'plan (read-only planning)',
+    'editor.permissionMode.dontAsk': 'dontAsk (never asks; denies)',
+    'editor.permissionMode.auto': 'auto (a classifier decides)',
+    'editor.permissionMode.bypassPermissions': 'bypassPermissions (skips every check)',
+    'editor.permissionBypassWarn': 'Skips every permission check; sandboxed use only',
+    'editor.permissionAllow': 'Allow rules (one per line, e.g. Edit or Bash(git:*))',
+    'editor.permissionRuleInvalid': 'Line {line} is not a valid rule: a tool name, optionally with one (specifier), e.g. Bash(git:*)',
+    'editor.permissionTooMany': 'At most {max} allow rules',
+    'editor.permissionInvalid': 'These permission settings are not valid; check the mode and the rules',
+    'editor.permissionSave': 'Save permissions',
+    'editor.permissionClear': 'Clear (back to not set)',
+    'editor.permissionCurrent': 'Currently set: {summary}',
+    'editor.permissionSummaryMode': 'mode {mode}',
+    'editor.permissionSummaryAllow': '{count} allow rules',
     'editor.paused': 'Paused (never in an audience, never handed off to)',
     'editor.backend': 'Backend (an agent binding, never a model)',
     'editor.backend.dsh-agent': 'DSH built-in agent',
@@ -358,6 +438,15 @@ export const DICTIONARY = {
     'members.remove': 'Remove',
     'members.add': 'Add member…',
     'members.full': 'Room is full (10)',
+    'members.roomPermission': 'Room permission',
+    'members.perm.inherit': 'Inherit the bot setting',
+    'members.perm.none': 'Send nothing (CLI local config)',
+    'members.perm.settings': 'Room-specific setting',
+    'members.permUnsaved': 'Not saved yet',
+    'members.permEdit': 'Edit',
+    'members.permEffective.room': 'Effective: room setting',
+    'members.permEffective.bot': 'Effective: bot setting',
+    'members.permEffective.none': 'Effective: nothing sent; the CLI\'s local configuration',
     'error.MentionInvalid': 'The leading @ matches no member; fix it',
     'error.MentionAmbiguous': 'That @ matches several members with the same name; use the full name',
     'error.GlobalTurnQueueFull': 'Too many turns are pending; try again shortly',

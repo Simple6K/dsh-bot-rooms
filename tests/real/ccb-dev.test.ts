@@ -198,10 +198,10 @@ function git(cwd: string, args: readonly string[]): Promise<string> {
 
 /**
  * A fresh repository whose own settings allow the agent's writes and commands. ccb-dev's default
- * permission mode (the plugin passes no permission flag, for a worker not even a prompt channel:
- * a worker's asks never reach the room) asks before a `Write` and before most shell commands, and
- * in print mode an unanswered ask is a refusal — the probe run without this file ended with every
- * write refused (`permission_denials`, no file, no commit). The repository's `.claude/settings.json`
+ * permission mode (the plugin passes no permission flag when nothing is set; this rig wires no CLI url,
+ * so the worker has no prompt channel either and an ask would be a refusal) asks before a `Write` and
+ * before most shell commands, and in print mode an unanswered ask is a refusal — the probe run without
+ * this file ended with every write refused (`permission_denials`, no file, no commit). The repository's `.claude/settings.json`
  * is the CLI's own project config, i.e. the user's grant for a repo they trust; it is committed
  * before the worktree is created so the worker's cwd carries it. The repo-local identity is for the
  * worker's own `git commit` (the machine may have no global one).
@@ -257,11 +257,11 @@ describe('real CLI · ccb-dev worker through claude-stream-json', { skip: skipRe
       assert.equal(spec.cwd, prepared.path, 'the worker runs in the worktree')
       const argv = spec.argv
       assert.ok(argv.includes('--print') && argv.includes('--output-format') && argv.includes('stream-json') && argv.includes('--input-format'), 'the print-mode transport flags')
-      assert.ok(argv.every((arg) => !/--mcp-config|--permission-prompt-tool|--permission-mode|--dangerously-skip-permissions|--allowedTools|--resume|--tools/u.test(arg)), 'no prompt channel, no permission / tool flag, no resume for a worker')
+      assert.ok(argv.every((arg) => !/--mcp-config|--permission-prompt-tool|--permission-mode|--dangerously-skip-permissions|--allowedTools|--resume|--tools/u.test(arg)), 'no CLI url wired → no prompt channel; no permission setting → no permission / tool flag; no resume for a worker')
       const personaAt = argv.indexOf('--append-system-prompt')
       const persona = argv[personaAt + 1] ?? ''
       assert.match(persona, /^You are "Marlo"/u, 'the persona part of the worker prompt is the bot name')
-      assert.match(persona, /cannot ask the human anything/u)
+      assert.match(persona, /cannot ask the human any question/u)
       assert.equal(persona.includes(task), false, 'the task is the stdin message, not part of the system prompt')
       assert.equal(spec.env?.[CLI_ENV.dispatchId], dispatchId)
       assert.equal(typeof spec.env?.[CLI_ENV.token], 'string', "the worker's own token rides in the env")

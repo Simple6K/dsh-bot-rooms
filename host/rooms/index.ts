@@ -8,14 +8,16 @@
 import { BotRoomsError, type ErrorCode } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ReplyMode } from '../../shared/protocol/enums.ts'
+import { MemberPermissionSchema } from '../../shared/protocol/permission.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
 import { askText, audience, operationIdFor, type MemberInfo, type Post, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
 import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
+import type { DispatchModule } from '../dispatch/index.ts'
 import { answerNote, type ItemsModule } from '../items/index.ts'
 import type { PostsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
-import { toRoom, type RoomRecord, type Storage } from '../storage/index.ts'
+import { toRoom, type MemberPermissionRecord, type RoomRecord, type Storage } from '../storage/index.ts'
 import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
 import type { TurnsModule } from '../turns/index.ts'
 
@@ -26,6 +28,8 @@ export interface RoomServices {
   readonly approval: ApprovalModule
   /** `handoff-result`: the target bot of a peer mail. */
   readonly mailTarget: (mailId: string) => string | undefined
+  /** A worker's approval card (`approval-requested` with `dispatchId`): its resolver lives in `host/dispatch`. */
+  readonly dispatch: Pick<DispatchModule, 'resolveApproval'>
 }
 
 export interface RoomsDeps {
@@ -67,6 +71,29 @@ const AUDIENCE_CODE: Record<'unavailable' | 'ambiguous' | 'notMember', ErrorCode
   unavailable: 'MentionInvalid',
   ambiguous: 'MentionAmbiguous',
   notMember: 'NotMember',
+}
+
+/**
+ * The room level of the permission rule, as stored: only members with an explicit (non-inherit) setting are kept,
+ * so an inheriting member and one that never had a setting read the same. Validated with the wire's schema because
+ * the Facade is also called without `host/api` in front of it; anything invalid is `invalidRequest`.
+ */
+export function memberPermissionOf(permission: unknown): MemberPermissionRecord {
+  const parsed = MemberPermissionSchema.safeParse(permission)
+  if (!parsed.success) throw new BotRoomsError('invalidRequest', `member permission: ${parsed.error.message}`)
+  return parsed.data
+}
+
+/**
+ * The record after `permission` is stored for `botId`. The key is rebuilt every time (never merged over the
+ * previous one) so that the last explicit setting to leave takes the key with it.
+ */
+function withMemberPermissions(record: RoomRecord, botId: string, permission: MemberPermissionRecord): RoomRecord {
+  const { memberPermissions: previous, ...rest } = record
+  const next: Record<string, NonNullable<RoomRecord['memberPermissions']>[string]> = { ...(previous ?? {}) }
+  if (permission.inherit) delete next[botId]
+  else next[botId] = permission
+  return Object.keys(next).length === 0 ? rest : { ...rest, memberPermissions: next }
 }
 
 export function createRooms(deps: RoomsDeps): RoomsModule {
@@ -236,13 +263,16 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         // card nor a `DuplicateApproval` thrown after a card landed, which would leave it unanswerable).
         const standing = svc.approval.pending().find((meta) => meta.callId === cmd.callId)
         if (standing !== undefined) return standing.postId
+        // A worker's card is attached to its dispatch (the post's `dispatchId`), a turn's to its turn — never both.
+        const dispatchId = cmd.dispatchId
         const post = await deps.posts.append(cmd.roomId, {
           id: newId('p'), roomId: cmd.roomId, author: { kind: 'bot', botId: cmd.botId, name: deps.bots.get(cmd.botId)?.name ?? cmd.botId },
           kind: 'card', text: cmd.request.reason ?? cmd.request.toolName, createdAt: now(), commandId: undefined,
-          card: approvalCard(cmd.callId, cmd.request.toolName, cmd.request.reason) as Post['card'], itemId: undefined, dispatchId: undefined, turnOpId: cmd.turnOpId,
+          card: approvalCard(cmd.callId, cmd.request.toolName, cmd.request.reason) as Post['card'], itemId: undefined,
+          dispatchId, turnOpId: dispatchId === undefined ? cmd.turnOpId : undefined,
         })
         try {
-          svc.approval.record(cmd.callId, { callId: cmd.callId, turnOpId: cmd.turnOpId, postId: post.id, botId: cmd.botId })
+          svc.approval.record(cmd.callId, { callId: cmd.callId, turnOpId: dispatchId === undefined ? cmd.turnOpId : '', postId: post.id, botId: cmd.botId, ...(dispatchId === undefined ? {} : { dispatchId }) })
         } catch (error) {
           // The card exists but cannot be answered: cancel it rather than leave a `pending` orphan.
           await deps.posts.mutateCard(post.id, { state: 'cancelled' }).catch((nested: unknown) => { console.error(`bot-rooms.rooms: cancelling an unrecordable approval card failed: ${String(nested)}`) })
@@ -253,7 +283,9 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       }
       case 'approval-resolved': {
         const meta = services_().approval.take(cmd.callId)
-        await services_().turns.resolveApproval(cmd.callId, cmd.outcome)
+        // The resolver goes first (the card then follows the decision): a turn's in `host/turns`, a worker's in `host/dispatch`.
+        if (cmd.dispatchId === undefined) await services_().turns.resolveApproval(cmd.callId, cmd.outcome)
+        else await services_().dispatch.resolveApproval(cmd.callId, cmd.outcome)
         const patch = cmd.outcome === 'allowed-once'
           ? { state: 'allowed' as const, decision: 'allow' as const }
           : cmd.outcome === 'rejected' ? { state: 'rejected' as const, decision: 'reject' as const } : { state: cmd.outcome }
@@ -553,13 +585,29 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       publish(roomId)
     },
 
-    async addMember(roomId, botId) {
+    async addMember(roomId, botId, permission) {
       const record = requireRoom(roomId)
       if (deps.bots.get(botId) === undefined) throw new BotRoomsError('BotNotFound', botId)
       // `NotMember` means "is not a member"; an idempotent repeat is a bad request, not that.
       if (record.memberIds.includes(botId)) throw new BotRoomsError('invalidRequest', `${botId} is already a member of ${roomId}`)
       if (record.memberIds.length >= LIMITS.membersPerRoomMax) throw new BotRoomsError('RoomFull', roomId)
-      await withStorageRetry(() => table.update(roomId, (current) => ({ ...current, memberIds: [...current.memberIds, botId] })), retry)
+      // Refused before the write: a member never joins with half a setting.
+      const stored = permission === undefined ? undefined : memberPermissionOf(permission)
+      await withStorageRetry(() => table.update(roomId, (current) => withMemberPermissions({
+        ...current,
+        memberIds: [...current.memberIds, botId],
+      }, botId, stored ?? { inherit: true })), retry)
+      publish(roomId)
+    },
+
+    async setMemberPermission(roomId, botId, permission) {
+      const record = requireRoom(roomId)
+      if (!record.memberIds.includes(botId)) throw new BotRoomsError('NotMember', `${botId} is not a member of ${roomId}`)
+      const stored = memberPermissionOf(permission)
+      await withStorageRetry(() => table.update(roomId, (current) => withMemberPermissions(current, botId, stored)), retry)
+      // Rule lists are not logged (a rule can name a private path); the mode is enough to tell the three states apart.
+      const settings = stored.inherit ? undefined : stored.settings
+      log('room.memberPermission.set', { roomId, botId, inherit: stored.inherit, mode: settings === undefined ? null : (settings.mode ?? null) })
       publish(roomId)
     },
 
@@ -568,11 +616,11 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       if (!record.memberIds.includes(botId)) throw new BotRoomsError('NotMember', `${botId} is not a member of ${roomId}`)
       // Decision 11 / I10: removing the designated member degrades the mode in the same command.
       const degraded = record.replyMode === 'bot' && record.designatedBotId === botId
-      await withStorageRetry(() => table.update(roomId, (current) => ({
+      await withStorageRetry(() => table.update(roomId, (current) => withMemberPermissions({
         ...current,
         memberIds: current.memberIds.filter((id) => id !== botId),
         ...(degraded ? { replyMode: 'mentions' as ReplyMode, designatedBotId: undefined } : {}),
-      })), retry)
+      }, botId, { inherit: true })), retry)
       if (degraded) {
         const name = deps.bots.get(botId)?.name ?? botId
         await appendSystem(roomId, `${name} 已不在房间，回复模式改为仅回应 @`)

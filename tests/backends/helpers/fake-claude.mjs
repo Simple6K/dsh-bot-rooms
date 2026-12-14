@@ -18,7 +18,10 @@
  * tool_use → a success result with one `permission_denials` entry) · w-crash (stderr, exit 3) · w-fail (an error
  * result, exit 1) · w-exit-nonzero (a success result, exit 2) · w-hang (init + a tool_use, then never ends) ·
  * w-slow-term (like w-hang, but a SIGTERM handler exits 400 ms later the way a real CLI cleans up first) · w-leak (the
- * worker echoes its env token into its narration, a tool command and a failed tool_result, then ends with a result).
+ * worker echoes its env token into its narration, a tool command and a failed tool_result, then ends with a result) ·
+ * w-prompt[:hang] (B: like `prompt[:hang]`, as a worker — one tool_use, then the configured prompt MCP server forwards
+ * each request of `--prompt-requests '<json array>'`; the narration carries the reply list, and `--replies-record <path>`
+ * writes the parsed replies to a file (a worker's narration is cut to a card step); `w-prompt:hang` never ends).
  */
 import { spawn } from 'node:child_process'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -97,6 +100,22 @@ rl.on('close', () => {
     later(90, () => assistant([{ type: 'text', text: 'INNER sub-agent narration\u202E (reversed)' }], { parent_tool_use_id: 'toolu_3', session_id: 'sess-child' }))
     later(700, () => toolUse('toolu_4', 'Bash', { command: 'git status' }))
     later(730, () => result({ result: 'done', permission_denials: [{ type: 'permission_denial', tool_name: 'Write', tool_use_id: 'toolu_1', tool_input: {} }] }))
+    return
+  }
+  if (mode === 'w-prompt' || mode === 'w-prompt:hang') {
+    init()
+    toolUse('toolu_w1', 'Write', { file_path: '/wt/notes/worker.txt', content: 'ok' })
+    void runPrompts().then((text) => {
+      assistant([{ type: 'text', text }])
+      if (mode === 'w-prompt:hang') {
+        setInterval(() => undefined, 1_000)
+        return
+      }
+      result({ result: 'done' })
+    }).catch((error) => {
+      assistant([{ type: 'text', text: `PROMPT-FAILED ${String(error)}` }])
+      result({ result: 'done' })
+    })
     return
   }
   if (mode === 'leak-token') {
@@ -191,6 +210,7 @@ async function runPrompts() {
   if (configPath === undefined) return 'PROMPT-NONE (no --mcp-config)'
   const config = JSON.parse(readFileSync(configPath, 'utf8'))
   const server = config.mcpServers[Object.keys(config.mcpServers)[0]]
+  const repliesRecord = arg('--replies-record')
   const child = spawn(server.command, server.args, { env: { ...process.env, ...server.env }, stdio: ['pipe', 'pipe', 'pipe'] })
   const pending = new Map()
   let nextId = 1
@@ -219,6 +239,8 @@ async function runPrompts() {
   }
   child.stdin.end()
   child.kill()
+  // B: a worker's narration is cut to a card step, so the raw reply list is also written to a file when asked.
+  if (repliesRecord !== undefined) writeFileSync(repliesRecord, `${JSON.stringify(replies.map((reply) => (reply.text === undefined ? reply : JSON.parse(reply.text))))}\n`)
   return [
     `PROMPT-SERVER ${hello.result?.serverInfo?.name} ${hello.result?.protocolVersion}`,
     `PROMPT-TOOLS ${JSON.stringify(list.result?.tools?.map((tool) => tool.name))} SCHEMA ${JSON.stringify(list.result?.tools?.[0]?.inputSchema?.required)}`,

@@ -7,8 +7,9 @@
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
+import { AgentPermissionSettingsSchema } from '../../shared/protocol/permission.ts'
 import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
-import type { AgentRef, Bot } from '../../shared/domain/types.ts'
+import type { AgentPermissionSettings, AgentRef, Bot } from '../../shared/domain/types.ts'
 import type { BotImportPack, BotsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
 import { fitMemoryDelta, toBot, type BotRecord, type Storage } from '../storage/index.ts'
@@ -63,6 +64,20 @@ export function agentRecordOf(agent: AgentRef): BotRecord['agent'] {
     }
   }
   return { kind: agent.kind, command, args: [...agent.args] }
+}
+
+/**
+ * The stored form of a permission setting (a copy: the caller's rule list is never shared with the record), or
+ * `undefined` for "not set" (absent / `null`) — so a cleared setting is stored like one that never existed.
+ * Validated with the wire's schema because the Facade is also called without `host/api` in front of it: an
+ * invalid or empty setting (`{}`, `allow: []`) is `invalidRequest`. Every kind may store one (the backend
+ * decides whether the kind is sent it).
+ */
+export function permissionRecordOf(settings: AgentPermissionSettings | null | undefined): BotRecord['permission'] {
+  if (settings === undefined || settings === null) return undefined
+  const parsed = AgentPermissionSettingsSchema.safeParse(settings)
+  if (!parsed.success) throw new BotRoomsError('invalidRequest', `permission setting: ${parsed.error.message}`)
+  return { ...(parsed.data.mode === undefined ? {} : { mode: parsed.data.mode }), ...(parsed.data.allow === undefined ? {} : { allow: [...parsed.data.allow] }) }
 }
 
 export function createBots(deps: BotsDeps): BotsFacade {
@@ -143,6 +158,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
       if (table.size >= LIMITS.botsMax) throw new BotRoomsError('TooManyBots', `${table.size} >= ${LIMITS.botsMax}`)
       const id = newId('bot')
       const agent: BotRecord['agent'] = input.agent === undefined ? { kind: 'dsh-agent' } : agentRecordOf(input.agent)
+      const permission = permissionRecordOf(input.permission)
       const record: BotRecord = {
         id,
         name,
@@ -151,6 +167,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
         workingDirs: [...(input.workingDirs ?? [])],
         agent,
         paused: false,
+        ...(permission === undefined ? {} : { permission }),
       }
       await home.ensure(id)
       await withStorageRetry(() => table.create(id, record), retryOptions)
@@ -162,14 +179,23 @@ export function createBots(deps: BotsDeps): BotsFacade {
       if (current === undefined) throw new BotRoomsError('BotNotFound', botId)
       const name = patch.name?.trim()
       if (name !== undefined && nameTaken(name, botId)) throw new BotRoomsError('NameTaken', name)
-      await withStorageRetry(() => table.update(botId, (record) => ({
-        ...record,
-        ...(name === undefined ? {} : { name }),
-        ...(patch.avatarColor === undefined ? {} : { avatarColor: patch.avatarColor }),
-        ...(patch.workingDirs === undefined ? {} : { workingDirs: [...patch.workingDirs] }),
-        ...(patch.paused === undefined ? {} : { paused: patch.paused }),
-        ...(patch.agent === undefined ? {} : { agent: agentRecordOf(patch.agent) }),
-      })), retryOptions)
+      // Validated before the write so a refused setting leaves the record untouched (like a refused binding).
+      const permission = patch.permission === undefined ? undefined : permissionRecordOf(patch.permission)
+      await withStorageRetry(() => table.update(botId, (record) => {
+        const next: BotRecord = {
+          ...record,
+          ...(name === undefined ? {} : { name }),
+          ...(patch.avatarColor === undefined ? {} : { avatarColor: patch.avatarColor }),
+          ...(patch.workingDirs === undefined ? {} : { workingDirs: [...patch.workingDirs] }),
+          ...(patch.paused === undefined ? {} : { paused: patch.paused }),
+          ...(patch.agent === undefined ? {} : { agent: agentRecordOf(patch.agent) }),
+        }
+        // The patch leaves `permission` alone → the stored key stays; otherwise the validated value replaces it,
+        // and "not set" drops the key so a cleared setting is stored like one that never existed.
+        if (patch.permission === undefined) return next
+        if (permission === undefined) { const { permission: _dropped, ...without } = next; return without }
+        return { ...next, permission }
+      }), retryOptions)
       deps.onEvent?.('bot.saved', botId)
       return requireBot(botId)
     },

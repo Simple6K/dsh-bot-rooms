@@ -11,6 +11,7 @@ import {
 } from './enums.ts'
 import { EXTERNAL_AGENT_KINDS, type ExternalAgentKind } from './enums.ts'
 import { LIMITS } from './limits.ts'
+import { AgentPermissionSettingsSchema, MemberPermissionMapSchema } from './permission.ts'
 
 const id = z.string().min(1)
 const ms = z.number().int().nonnegative()
@@ -42,6 +43,11 @@ export const BotDtoSchema = z.object({
   paused: z.boolean(),
   /** Host-only: the bot's agent kind has no backend in this installation (external CLI kinds disabled / no subprocess). */
   backendUnavailable: z.boolean().optional(),
+  /**
+   * The bot-level permission setting (absent = not set). Sent on the start command only for `PERMISSION_SETTINGS_KINDS`;
+   * the editor says so for the other kinds.
+   */
+  permission: AgentPermissionSettingsSchema.optional(),
 })
 export type BotDto = z.infer<typeof BotDtoSchema>
 
@@ -52,6 +58,8 @@ export const RoomDtoSchema = z.object({
   replyMode: z.enum(REPLY_MODES),
   designatedBotId: id.optional(),
   defaultWorkingDir: z.string().optional(),
+  /** Per member bot id, only the members with an explicit (non-inherit) setting; a member not listed inherits. */
+  memberPermissions: MemberPermissionMapSchema.optional(),
 })
 export type RoomDto = z.infer<typeof RoomDtoSchema>
 

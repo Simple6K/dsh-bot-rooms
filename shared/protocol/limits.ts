@@ -25,6 +25,9 @@ export const LIMITS = {
   itemTextMax: 8_000,
   askQuestionsMax: 5,
   askOptionsMax: 8,
+  /** One `permission.allow` rule (e.g. `Bash(git:*)`) and the most rules one setting holds; the host guard and the wire schema read the same numbers. */
+  permissionRuleMaxChars: 200,
+  permissionAllowMax: 50,
   askOpenTimeoutMs: 30_000,
   /** ask card write retries, driven by the items pump (design 1.3, C10). */
   askWriteRetryDelaysMs: [5_000, 15_000, 45_000] as const,

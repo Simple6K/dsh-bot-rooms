@@ -22,6 +22,25 @@ export type ApprovalCardState = (typeof APPROVAL_CARD_STATES)[number]
 export type QuestionCardState = (typeof QUESTION_CARD_STATES)[number]
 export type WorkerCardState = (typeof WORKER_CARD_STATES)[number]
 
+/** The protocol's `AGENT_PERMISSION_MODES`, written here again on purpose (I15: one literal union per layer). */
+export const AGENT_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'] as const
+export type AgentPermissionMode = (typeof AGENT_PERMISSION_MODES)[number]
+
+/**
+ * One permission setting: the mode and / or the allow rules a Claude Code–family CLI is started with. Absent
+ * fields are not sent; an empty setting is "not set" (`normalizePermissionSettings`).
+ */
+export interface AgentPermissionSettings {
+  readonly mode?: AgentPermissionMode | undefined
+  readonly allow?: readonly string[] | undefined
+}
+
+/** A room's setting for one member bot: inherit, send nothing, or send these (`shared/protocol/permission.ts`). */
+export type MemberPermission =
+  | { readonly inherit: true }
+  | { readonly inherit: false }
+  | { readonly inherit: false; readonly settings: AgentPermissionSettings }
+
 export interface Bot {
   readonly id: string
   readonly name: string
@@ -31,6 +50,8 @@ export interface Bot {
   readonly workingDirs: readonly string[]
   readonly agent: AgentRef
   readonly paused: boolean
+  /** The bot-level permission setting (absent = not set). */
+  readonly permission?: AgentPermissionSettings | undefined
 }
 
 export type ExternalAgentRef = { readonly kind: 'cli-acp' | 'claude-code' | 'ccb-dev'; readonly command: string; readonly args: readonly string[] }
@@ -43,6 +64,8 @@ export interface Room {
   readonly replyMode: ReplyMode
   readonly designatedBotId: string | undefined
   readonly defaultWorkingDir: string | undefined
+  /** Per member bot id, only the members with an explicit (non-inherit) setting; absent when none. */
+  readonly memberPermissions?: Readonly<Record<string, MemberPermission>> | undefined
 }
 
 /** Roster slice the mention functions need; `members` are the room's member bots. */

@@ -66,7 +66,8 @@ export function createApproval(deps: ApprovalDeps): ApprovalModule {
           else await table.update(meta.botId, (record) => ({ ...record, tools: [...new Set([...record.tools, detail.toolName])] }))
         }, retry)
       }
-      await deps.enqueueSystem(detail.roomId, { type: 'approval-resolved', roomId: detail.roomId, callId, outcome: outcomeOf(decision) })
+      // A worker's card names its dispatch in the command too, so the executor resolves it in `host/dispatch`, not in turns.
+      await deps.enqueueSystem(detail.roomId, { type: 'approval-resolved', roomId: detail.roomId, callId, outcome: outcomeOf(decision), ...(meta.dispatchId === undefined ? {} : { dispatchId: meta.dispatchId }) })
     },
     isAllowed: (botId, toolName) => table.get(botId)?.tools.includes(toolName) ?? false,
   }

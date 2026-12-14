@@ -72,10 +72,24 @@ export type ClaudeStreamJsonKind = (typeof CLAUDE_STREAM_JSON_KINDS)[number]
  * S6: start flags a Claude Code–family kind refuses (both `--flag value` and `--flag=value`): each one would make the CLI skip
  * the permission prompt tool, so the room would never see an approval or question card for that bot again. The transport never
  * adds them (I2-8); a person who writes one in 「启动参数」 is refused at save time, in the open.
+ * Permission settings go through the structured `permission` field only (`shared/protocol/permission.ts`): the
+ * editor shows what will be sent, the three-level rule in `shared/domain/permissions.ts` decides it, and the
+ * flag spelled by hand in the args stays refused either way.
  */
 export const CLAUDE_STREAM_JSON_REFUSED_FLAGS: readonly string[] = Object.freeze([
   '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--permission-mode', '--allowedTools', '--allowed-tools', '--settings',
 ])
+
+/**
+ * Permission modes a Claude Code–family CLI takes on `--permission-mode` (ccb-dev 2.7.1 `--help`,
+ * `docs/ref/evidence/ccb-dev-prompt-channel.md` 「权限设置 flag（实测）」). The stream-json backend sends the
+ * effective mode as this literal; every other kind may store one but is not sent it (this round).
+ */
+export const AGENT_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'] as const
+export type AgentPermissionMode = (typeof AGENT_PERMISSION_MODES)[number]
+
+/** Agent kinds whose permission settings (`mode` / `allow`) the backend sends on the start command. */
+export const PERMISSION_SETTINGS_KINDS = CLAUDE_STREAM_JSON_KINDS
 
 export const AGENT_KINDS = ['dsh-agent', ...EXTERNAL_AGENT_KINDS] as const
 export type AgentKind = (typeof AGENT_KINDS)[number]

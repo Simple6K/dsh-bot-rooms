@@ -13,24 +13,28 @@
  * on a real ccb-dev 2.7.1 (`DECISIONS.md` I2): init → assistant (text / thinking blocks, one per
  * line) → result, exit 0; `--resume` + `--append-system-prompt` both take effect.
  *
- * No tool or permission flag is ever added: the agent keeps its own tools, MCP servers and
- * permission policy — except the prompt channel (S2, `docs/ref/evidence/ccb-dev-prompt-channel.md`):
- * `--mcp-config <private json> --permission-prompt-tool mcp__bot_rooms_prompt__bot_rooms_prompt`.
- * In print mode `AskUserQuestion` has nowhere to go unless the CLI is given an MCP tool to ask
- * through; every child gets one instance of the bundled `prompt-server.mjs`, which forwards each
- * request to the host's `prompt` CLI verb with the child's own token. `AskUserQuestion` becomes a
- * question card on the turn (`sink.onQuestion`), anything else an approval card (`sink.onApproval`);
- * nothing is ever allowed without the human. A `control_request` on stdout stays unanswered (stdin
+ * No tool flag is ever added: the agent keeps its own tools and MCP servers. Permission flags come only from the
+ * structured setting (B, `DECISIONS.md`): the host hands in the three-level result (`effectivePermission`, room →
+ * bot → nothing) and `settings` becomes `--permission-mode <mode>` / `--allowedTools <rules, comma-joined>` (evidence
+ * §7); `none` sends nothing and the agent runs on its own local configuration — the default. The same flags written
+ * by hand in the user args are dropped like every transport-owned flag. The prompt channel (S2,
+ * `docs/ref/evidence/ccb-dev-prompt-channel.md`) is `--mcp-config <private json> --permission-prompt-tool
+ * mcp__bot_rooms_prompt__bot_rooms_prompt`: in print mode `AskUserQuestion` has nowhere to go unless the CLI is given
+ * an MCP tool to ask through; every child gets one instance of the bundled `prompt-server.mjs`, which forwards each
+ * request to the host's `prompt` CLI verb with the child's own token. On a turn, `AskUserQuestion` becomes a question
+ * card (`sink.onQuestion`), anything else an approval card (`sink.onApproval`); nothing is ever allowed without the
+ * human (or the bot's allowlist, a recorded human decision). A `control_request` on stdout stays unanswered (stdin
  * is at EOF); without the channel the agent's own policy decides (`result.permission_denials`).
  *
- * Workers (I · workers): one worker = one such print-mode child that runs a single long turn in the
- * worktree — `openWorker` starts `<command> [user args] <transport flags> --append-system-prompt
- * <worker prompt>` (no prompt channel: a worker's questions and permission asks never reach the
- * room, the CLI's own default policy decides), the task is the one stdin message, `tool_use` /
- * sub-agent frames become progress, the `result` frame ends the run and the process is never
- * resumed. The child's CLI token is minted for `{botId, dispatchId}`, so `bot-rooms worker-done`
- * accepts only this worker. `host/dispatch` owns the F12 budget and the settlement; this adapter
- * only starts the run, reports progress and tells the sink how the run ended (`ports.ts`
+ * Workers (I · workers): one worker = one such print-mode child that runs a single long turn in the worktree —
+ * `openWorker` starts `<command> [user args] <transport flags> <prompt channel> <permission flags>
+ * --append-system-prompt <worker prompt>`, the task is the one stdin message, `tool_use` / sub-agent frames become
+ * progress, the `result` frame ends the run and the process is never resumed. The child's CLI token is minted for
+ * `{botId, dispatchId}`, so `bot-rooms worker-done` accepts only this worker — and a prompt request arriving with that
+ * token is a worker's (B): a question is denied outright (a worker cannot ask), any other tool is an approval card on
+ * the dispatch (`sink.onApproval` with `dispatchId`, `host/dispatch` resolves it) unless the allowlist already allows
+ * it; run end, cancel, timeout and unload deny every pending one. `host/dispatch` owns the F12 budget and the
+ * settlement; this adapter only starts the run, reports progress and tells the sink how the run ended (`ports.ts`
  * `WorkerInput.sink`) — an abort (budget, cancel, dispose) ends the child and reports nothing.
  */
 import { randomUUID } from 'node:crypto'
@@ -41,8 +45,9 @@ import { fileURLToPath } from 'node:url'
 import { CLI_ENV, PROMPT_ENV, type CliPromptReply } from '../../../shared/protocol/cli.ts'
 import { CLI_PREFIX } from '../../../shared/protocol/constants.ts'
 import { LIMITS } from '../../../shared/protocol/limits.ts'
-import { CLAUDE_STREAM_JSON_KINDS, type ApprovalOutcome, type ClaudeStreamJsonKind } from '../../../shared/protocol/enums.ts'
+import { CLAUDE_STREAM_JSON_KINDS, PERMISSION_SETTINGS_KINDS, type ApprovalOutcome, type ClaudeStreamJsonKind } from '../../../shared/protocol/enums.ts'
 import { askText } from '../../../shared/domain/items.ts'
+import type { EffectivePermission } from '../../../shared/domain/permissions.ts'
 import type { Bot, ExternalAgentRef, Question } from '../../../shared/domain/types.ts'
 import { newId } from '../../ids.ts'
 import {
@@ -63,15 +68,35 @@ const OWNED_VALUE_FLAGS: ReadonlySet<string> = new Set(['--output-format', '--in
 /** S2: the two flags the prompt channel owns while it is on (a user-supplied `--mcp-config` would be replaced, so it is dropped and logged). */
 const PROMPT_OWNED_FLAGS: ReadonlySet<string> = new Set(['--mcp-config', '--permission-prompt-tool'])
 /**
+ * B: the permission flags the backend owns on every child, turn or worker. They are spelled only from the structured
+ * setting (`permissionFlagsOf`), never from the user args — a hand-written `--permission-mode bypassPermissions` would
+ * be a second, invisible door next to the one the editor shows — so a user arg naming one is dropped and logged
+ * whatever the setting is (the save-time refusal in `host/bots` is the first fence; this is the second).
+ */
+export const PERMISSION_OWNED_FLAGS: ReadonlySet<string> = new Set(['--permission-mode', '--allowedTools', '--allowed-tools'])
+/**
  * The CLI's single-value user flags (`src/main.tsx` option chain: `--model <model>`, `--effort <level>` …). Their value is
  * whatever token follows, so `--model --print` means "model named --print" to the CLI: such a value is kept, not dropped
  * as a transport flag (dropping it would leave a dangling `--model` and an unclear error).
  */
 const USER_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-d', '--debug', '--debug-file', '--json-schema', '--thinking', '--max-thinking-tokens', '--max-turns', '--max-budget-usd', '--task-budget',
-  '--system-prompt', '--system-prompt-file', '--append-system-prompt-file', '--permission-mode', '--model', '--effort', '--agent',
+  '--system-prompt', '--system-prompt-file', '--append-system-prompt-file', '--model', '--effort', '--agent',
   '--fallback-model', '--workload', '--settings', '-n', '--name', '--agents', '--setting-sources', '--plugin-dir',
 ])
+
+/**
+ * The effective permission setting → argv (evidence §7: `--permission-mode <mode>`; `--allowedTools` takes one argv
+ * element, the rules comma-joined; `bypassPermissions` needs no `--allow-dangerously-skip-permissions`, and that flag
+ * and `--dangerously-skip-permissions` are never sent). `none` sends nothing at all — the default state is byte-identical
+ * to a child started before the setting existed.
+ */
+export function permissionFlagsOf(permission: EffectivePermission | undefined): string[] {
+  if (permission === undefined || permission.kind !== 'settings') return []
+  const mode = permission.mode === undefined ? [] : ['--permission-mode', permission.mode]
+  const allow = permission.allow === undefined || permission.allow.length === 0 ? [] : ['--allowedTools', permission.allow.join(',')]
+  return [...mode, ...allow]
+}
 
 /** S2: the MCP server name and tool name of the bundled prompt server, and the flag value — the tool's *full* name (a short one is "not found", evidence §2 C). */
 export const PROMPT_SERVER_NAME = 'bot_rooms_prompt'
@@ -188,6 +213,13 @@ export interface ClaudeStreamJsonBackendOptions {
    * decision, never a default. Absent → every request is a card.
    */
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
+  /**
+   * B: the three-level permission setting of a child (`shared/domain/permissions.ts` `effectivePermission` over the bot
+   * and the room's setting for it), read at every spawn — a turn passes its trigger's room, a worker the dispatch's
+   * room. Only `PERMISSION_SETTINGS_KINDS` are sent it (this adapter serves exactly those). Absent → `none`: no
+   * permission flag, the agent runs on its own local configuration (the default).
+   */
+  readonly effectivePermission?: ((botId: string, roomId: string | undefined) => EffectivePermission | undefined) | undefined
   /** Absolute path of the `bot-rooms` script told to the agent; omitted from the prompt when absent. */
   readonly cliPath?: string | undefined
   /** Receives the child's stderr (an inherited stderr would reach the console); default `process.stderr.write`. */
@@ -206,11 +238,15 @@ export interface ClaudeStreamJsonBackendOptions {
   readonly promptServerPath?: string | undefined
 }
 
-/** S2: one forwarded permission-prompt request (`host/cli` `prompt` verb). `toolUseId` dedups inside the turn. */
+/**
+ * S2: one forwarded permission-prompt request (`host/cli` `prompt` verb). `toolUseId` dedups inside the turn.
+ * B: `dispatchId` set → the token was a worker's (bound to that dispatch) and the request is routed to the worker's child.
+ */
 export interface PromptRequestInfo {
   readonly toolName: string
   readonly input: Readonly<Record<string, unknown>>
   readonly toolUseId: string | undefined
+  readonly dispatchId?: string | undefined
 }
 
 export interface ClaudeStreamJsonBackend extends BotBackend, DisposableBackend {
@@ -219,6 +255,8 @@ export interface ClaudeStreamJsonBackend extends BotBackend, DisposableBackend {
   /**
    * S2: the `prompt` verb of `botId`'s child. No running turn → denied at once. A repeated `toolUseId` within the turn
    * returns the first reply (one card per call). Every reply is settled by the turn's end, cancel, exit or unload.
+   * B: a request carrying `dispatchId` is the worker's: a question is denied, a permission request becomes an approval card
+   * on the dispatch (or is allowed by the allowlist); run end, cancel, timeout and unload deny every pending one.
    */
   prompt(botId: string, request: PromptRequestInfo): Promise<CliPromptReply>
 }
@@ -266,9 +304,9 @@ interface PromptQueue {
 }
 
 /**
- * The user's args minus the transport-owned flags (they would break the only channel we read)
- * and anything from `--` on (a positional prompt would race the stdin message). A token that is the
- * value of a single-value user flag is kept even when it spells an owned flag (`onKeep`).
+ * The user's args minus the transport-owned flags (they would break the only channel we read), the permission flags
+ * (B: spelled only from the structured setting) and anything from `--` on (a positional prompt would race the stdin
+ * message). A token that is the value of a single-value user flag is kept even when it spells an owned flag (`onKeep`).
  */
 export function userArgsOf(
   args: readonly string[],
@@ -276,6 +314,7 @@ export function userArgsOf(
   extraOwned: ReadonlySet<string> = new Set(),
   onKeep?: ((flag: string, of: string) => void) | undefined,
 ): string[] {
+  const ownedValue = (flag: string): boolean => OWNED_VALUE_FLAGS.has(flag) || PERMISSION_OWNED_FLAGS.has(flag) || extraOwned.has(flag)
   const kept: string[] = []
   let valueOf: string | undefined = undefined
   for (let index = 0; index < args.length; index += 1) {
@@ -286,7 +325,7 @@ export function userArgsOf(
       const owner = valueOf
       valueOf = undefined
       const spelled = arg.includes('=') ? (arg.slice(0, arg.indexOf('=')) as string) : arg
-      if (OWNED_BOOLEAN_FLAGS.has(spelled) || OWNED_VALUE_FLAGS.has(spelled) || extraOwned.has(spelled)) onKeep?.(spelled, owner)
+      if (OWNED_BOOLEAN_FLAGS.has(spelled) || ownedValue(spelled)) onKeep?.(spelled, owner)
       kept.push(arg)
       continue
     }
@@ -295,7 +334,7 @@ export function userArgsOf(
       onDrop?.(name)
       continue
     }
-    if (OWNED_VALUE_FLAGS.has(name) || extraOwned.has(name)) {
+    if (ownedValue(name)) {
       onDrop?.(name)
       if (!arg.includes('=')) index += 1
       continue
@@ -314,10 +353,12 @@ export function buildStreamJsonArgs(parts: {
   /** S2: the private `--mcp-config` file; defined → the prompt channel flags are added and a user's own pair is dropped. */
   readonly promptConfig?: string | undefined
   /**
-   * A worker run: no prompt channel is added, but a user's own `--mcp-config` / `--permission-prompt-tool` is dropped
-   * all the same — they would hand the worker its own MCP tools and a way to ask, which a worker must not have.
+   * A worker run: a user's own `--mcp-config` / `--permission-prompt-tool` is dropped all the same (the channel of a
+   * worker is the host's, never the user's — they would hand the worker its own MCP tools).
    */
   readonly worker?: boolean | undefined
+  /** B: the effective permission setting of this child (turn: the turn's room; worker: the dispatch's room); absent / `none` → no flag. */
+  readonly permission?: EffectivePermission | undefined
   readonly onDrop?: ((flag: string) => void) | undefined
   readonly onKeep?: ((flag: string, of: string) => void) | undefined
 }): string[] {
@@ -327,6 +368,7 @@ export function buildStreamJsonArgs(parts: {
     ...userArgsOf(parts.userArgs, parts.onDrop, parts.promptConfig === undefined && parts.worker !== true ? new Set() : PROMPT_OWNED_FLAGS, parts.onKeep),
     ...STREAM_JSON_TRANSPORT_FLAGS,
     ...prompt,
+    ...permissionFlagsOf(parts.permission),
     '--append-system-prompt', parts.persona,
     ...(parts.sessionId === undefined ? [] : ['--resume', parts.sessionId]),
   ]
@@ -544,14 +586,14 @@ export function workerVerdict(frame: Record<string, unknown>, exit: SubprocessOu
 
 /**
  * The appended system prompt of a worker. The bot's name is the whole persona (no SOUL, no memory:
- * a worker is not the bot), the worker rules come next — a question or permission ask of a worker
- * never reaches the room — then the CLI verbs with the dispatch id the child's token is bound to.
- * The task is the stdin message, so it is not repeated here.
+ * a worker is not the bot), the worker rules come next — a worker cannot ask a question (denied), a
+ * permission request reaches the human as an approval card on its dispatch — then the CLI verbs with
+ * the dispatch id the child's token is bound to. The task is the stdin message, so it is not repeated here.
  */
 export function workerPrompt(parts: { readonly botName: string; readonly worktreePath: string; readonly cliPath: string | undefined; readonly dispatchId: string }): string {
   return [
     `You are "${parts.botName}", a member of a bot room in dsh-bot-rooms, dispatched here as a worker. Work only inside the current working directory (a git worktree prepared for this task: ${parts.worktreePath}).`,
-    'You are a worker: you cannot ask the human anything. A question or a permission request of yours never reaches the room and is not answered — do not use AskUserQuestion and do not wait for an approval; when a step needs one, say so in your report and continue another way. Do not dispatch other workers.',
+    'You are a worker: you cannot ask the human any question — do not use AskUserQuestion (it is denied); when a step needs a decision, say so in your report and continue another way. A permission request for a tool reaches the human as an approval card on your dispatch and waits for it: allowed means go on, rejected means continue another way and report it. Do not dispatch other workers.',
     parts.cliPath === undefined
       ? 'When finished (or failed) report exactly once in your final reply, as the last thing you do: the outcome (succeeded or failed) and in three sentences what you did, what you found, what remains.'
       : workerCliSection(parts.cliPath, parts.dispatchId),
@@ -614,7 +656,10 @@ export function workerProgressLines(frame: Record<string, unknown>, maxChars: nu
   return lines
 }
 
-/** One line naming every tool the CLI's own policy refused during the run (`result.permission_denials`), with its count. */
+/**
+ * One line naming every tool the CLI's own policy refused during the run (`result.permission_denials`), with its
+ * count: these never reached the room (the mode or a deny rule settled them before the prompt tool was asked).
+ */
 export function denialLine(frame: Record<string, unknown>): string | undefined {
   const denials = Array.isArray(frame.permission_denials) ? frame.permission_denials.filter(isRecord) : []
   if (denials.length === 0) return undefined
@@ -623,7 +668,7 @@ export function denialLine(frame: Record<string, unknown>): string | undefined {
     const name = typeof denial.tool_name === 'string' && denial.tool_name.length > 0 ? denial.tool_name : 'other'
     counts.set(name, (counts.get(name) ?? 0) + 1)
   }
-  return `permission refused by the CLI (a worker's asks never reach the room): ${[...counts].map(([name, count]) => `${name} ×${String(count)}`).join(', ')}`
+  return `permission refused by the CLI before the room was asked: ${[...counts].map(([name, count]) => `${name} ×${String(count)}`).join(', ')}`
 }
 
 export interface ProgressCoalescer {
@@ -768,6 +813,20 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
   const reportProgress = (target: Binding, text: string): void => {
     void target.sink.onProgress({ at: now(), text }).catch((error: unknown) => { log('backend.progressSinkFailed', { botId: target.botId, reason: causeOf(error) }) })
   }
+  /**
+   * B: the permission flags of one child. Only the kinds the CLI family takes them for are sent a setting (any other
+   * kind this adapter is configured for would get `none`); the resolver's failure is a logged `none`, never a
+   * turn failure — the default state is exactly what a missing setting produces.
+   */
+  const permissionFor = (botId: string, kind: string, roomId: string | undefined): EffectivePermission => {
+    if (!(PERMISSION_SETTINGS_KINDS as readonly string[]).includes(kind) || options.effectivePermission === undefined) return { kind: 'none' }
+    try {
+      return options.effectivePermission(botId, roomId) ?? { kind: 'none' }
+    } catch (error) {
+      log('backend.permissionUnreadable', { botId, kind, reason: causeOf(error) })
+      return { kind: 'none' }
+    }
+  }
 
   /* ------------------------------------------------------------------ teardown ladder */
 
@@ -872,9 +931,10 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
   }
   let swept = false
 
-  async function preparePromptChannel(target: Binding, spawned: ReturnType<typeof spawnEnvOf>): Promise<PromptChannel | undefined> {
-    const botId = target.botId
-    const skip = (reason: string): undefined => { log('backend.promptChannelOff', { botId, kind: target.kind, reason }); return undefined }
+  async function preparePromptChannel(child: { readonly botId: string; readonly kind: ClaudeStreamJsonKind; readonly dispatchId?: string | undefined }, spawned: ReturnType<typeof spawnEnvOf>): Promise<PromptChannel | undefined> {
+    const botId = child.botId
+    const scope = { botId, kind: child.kind, ...(child.dispatchId === undefined ? {} : { dispatchId: child.dispatchId }) }
+    const skip = (reason: string): undefined => { log('backend.promptChannelOff', { ...scope, reason }); return undefined }
     if (options.promptChannel === false) return skip('disabled')
     if (spawned.token === undefined) return skip('no token')
     const url = spawned.env[CLI_ENV.url]
@@ -897,7 +957,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     } catch (error) {
       // The directory (and a half-written file in it) holds the child's token: it goes with the failure.
       if (dir !== undefined) await removePromptChannel(botId, { dir, configPath: join(dir, 'mcp.json') })
-      log('backend.promptConfigFailed', { botId, kind: target.kind, reason: redactor(spawned.token)(causeOf(error)) })
+      log('backend.promptConfigFailed', { ...scope, reason: redactor(spawned.token)(causeOf(error)) })
       return undefined
     }
   }
@@ -911,12 +971,32 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     }
   }
 
-  const PROMPT_ENDED = Symbol('turn ended')
+  const PROMPT_ENDED = Symbol('child ended')
   const PROMPT_TIMED_OUT = Symbol('prompt wait timed out')
 
-  /** Raises one forwarded request on the turn's sink and settles it no later than the turn (`ended`) or `promptWaitMs`. */
-  async function raisePrompt(target: Binding, queue: PromptQueue, key: string, request: PromptRequestInfo): Promise<CliPromptReply> {
+  /** Whose child asks: a turn (the running turn's operation id) or a worker (its dispatch id). */
+  interface PromptTarget {
+    readonly botId: string
+    readonly kind: ClaudeStreamJsonKind
+    readonly sink: BackendSink
+    readonly redact: (text: string) => string
+    readonly operationId: string | undefined
+    readonly dispatchId: string | undefined
+  }
+
+  /**
+   * Raises one forwarded request on the child's sink and settles it no later than the child (`ended`) or `promptWaitMs`.
+   * B: a worker's `AskUserQuestion` is denied without a card (a worker cannot ask); its other tools take the same
+   * allowlist shortcut and the same approval card as a turn's, attached to the dispatch instead of the turn.
+   */
+  async function raisePrompt(target: PromptTarget, queue: PromptQueue, key: string, request: PromptRequestInfo): Promise<CliPromptReply> {
+    const scope = { botId: target.botId, kind: target.kind, ...(target.dispatchId === undefined ? {} : { dispatchId: target.dispatchId }) }
     const isQuestion = request.toolName === ASK_USER_QUESTION_TOOL
+    const isWorker = target.dispatchId !== undefined
+    if (isQuestion && isWorker) {
+      log('backend.promptDenied', { ...scope, toolName: request.toolName, reason: 'a worker cannot ask' })
+      return denyReply('a worker cannot ask the human; report the open decision in your final reply and continue another way')
+    }
     const asked = isQuestion ? askQuestionsOf(request.input, limits.askCardMaxBytes) : undefined
     const onQuestion = target.sink.onQuestion
     let raised: Promise<ApprovalOutcome | QuestionOutcome>
@@ -936,24 +1016,26 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       if (onQuestion === undefined) return denyReply('this room cannot take questions from the agent')
       raised = onQuestion({ callId: key, toolName: request.toolName, title: shown.title, questions: shown.questions, turnOpId: target.operationId ?? '' })
     } else if (options.isAllowed?.(target.botId, request.toolName) === true) {
-      // S6: the human ticked 「总是允许此工具」 for this tool on this bot — a recorded decision, not a default.
-      log('backend.promptAllowedByAllowlist', { botId: target.botId, kind: target.kind, toolName: request.toolName })
+      // S6: the human ticked 「总是允许此工具」 for this tool on this bot — a recorded decision, not a default. The allowlist
+      // is the bot's, so a worker's request for the same tool is allowed the same way (B).
+      log('backend.promptAllowedByAllowlist', { ...scope, toolName: request.toolName })
       return allowReply(request.input)
     } else {
       raised = target.sink.onApproval({
         callId: key, toolName: request.toolName, reason: queue.redact(approvalSummaryOf(request.toolName, request.input, limits.promptSummaryMaxChars)), turnOpId: target.operationId ?? '',
+        ...(target.dispatchId === undefined ? {} : { dispatchId: target.dispatchId }),
       })
     }
-    log('backend.prompt', { botId: target.botId, kind: target.kind, toolName: request.toolName, question: isQuestion })
+    log('backend.prompt', { ...scope, toolName: request.toolName, question: isQuestion })
     // The wait timer is unref'd: a card nobody answers yet must never be what keeps a process alive.
     const outcome = await Promise.race([
       raised,
       queue.ended.then((): typeof PROMPT_ENDED => PROMPT_ENDED),
       new Promise<typeof PROMPT_TIMED_OUT>((resolve) => { setTimeout(() => { resolve(PROMPT_TIMED_OUT) }, limits.promptWaitMs).unref() }),
     ])
-    if (outcome === PROMPT_TIMED_OUT) log('backend.promptTimedOut', { botId: target.botId, kind: target.kind, toolName: request.toolName })
+    if (outcome === PROMPT_TIMED_OUT) log('backend.promptTimedOut', { ...scope, toolName: request.toolName })
     return outcome === PROMPT_ENDED
-      ? denyReply('the turn ended before the room decided')
+      ? denyReply(isWorker ? 'the worker run ended before the room decided' : 'the turn ended before the room decided')
       : outcome === PROMPT_TIMED_OUT ? denyReply('the room did not decide in time') : promptOutcomeReply(request, outcome, asked)
   }
 
@@ -997,7 +1079,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
   /* ------------------------------------------------------------------ one turn = one child */
 
   /** Spawns the child, writes the turn, reads stdout to its end and settles on the `result` frame (or the exit). */
-  async function runTurn(target: Binding, operationId: string, prompt: string, resumeId: string | undefined, controller: AbortController): Promise<string> {
+  async function runTurn(target: Binding, operationId: string, roomId: string | undefined, prompt: string, resumeId: string | undefined, controller: AbortController): Promise<string> {
     const botId = target.botId
     const kind = target.kind
     if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
@@ -1007,6 +1089,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     const channel = await preparePromptChannel(target, spawned)
     const argv = buildStreamJsonArgs({
       command: target.agent.command, userArgs: target.agent.args, persona: target.persona, sessionId: resumeId, promptConfig: channel?.configPath,
+      // B: read per turn — one session serves every room the bot is in, and the room level is the room of this turn's trigger.
+      permission: permissionFor(botId, kind, roomId),
       onDrop: (flag) => { log('backend.ownedFlagDropped', { botId, kind, flag }) },
       onKeep: (flag, of) => { log('backend.ownedFlagKeptAsValue', { botId, kind, flag, of }) },
     })
@@ -1156,6 +1240,33 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     readonly controller: AbortController
     /** Settles when the run ended and its status was reported (or was withheld after a cancel). */
     readonly settled: Promise<void>
+    /** B: the run's permission requests: one reply Promise per tool call, settled no later than the run. */
+    readonly prompts: PromptQueue
+    readonly kind: ClaudeStreamJsonKind
+    /** The worker's sink (`host/dispatch`): its `onApproval` is the approval card on the dispatch. */
+    readonly sink: BackendSink
+  }
+
+  /**
+   * One forwarded request → one card per tool call: a repeated `tool_use_id` waits on (or gets) the first reply, the
+   * per-run bound (`maxPromptsPerTurn`, turn or worker) denies the rest, and a sink that throws still answers the
+   * child with a deny — never an unhandled rejection, never a hang.
+   */
+  function raiseOnce(target: PromptTarget, queue: PromptQueue, request: PromptRequestInfo): Promise<CliPromptReply> {
+    const scope = { botId: target.botId, kind: target.kind, ...(target.dispatchId === undefined ? {} : { dispatchId: target.dispatchId }) }
+    const key = request.toolUseId !== undefined && request.toolUseId.trim().length > 0 ? request.toolUseId : newId('prompt')
+    const standing = queue.pending.get(key)
+    if (standing !== undefined) return standing
+    if (queue.pending.size >= limits.maxPromptsPerTurn) {
+      log('backend.promptRefused', { ...scope, toolName: request.toolName, reason: `more than ${String(limits.maxPromptsPerTurn)} permission requests in one ${target.dispatchId === undefined ? 'turn' : 'worker run'}` })
+      return Promise.resolve(denyReply(`more than ${String(limits.maxPromptsPerTurn)} permission requests in one ${target.dispatchId === undefined ? 'turn' : 'worker run'}`))
+    }
+    const reply = raisePrompt(target, queue, key, request).catch((error: unknown): CliPromptReply => {
+      log('backend.promptFailed', { ...scope, toolName: request.toolName, reason: queue.redact(causeOf(error)) })
+      return denyReply('the room could not show the request')
+    })
+    queue.pending.set(key, reply)
+    return reply
   }
 
   /** Reads the worker child's stdout to its end and returns how the run ended; undefined after the budget, a cancel or a dispose (never reported). */
@@ -1301,14 +1412,14 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           target.sessionId = resumeId
           let text: string
           try {
-            text = await runTurn(target, turn.operationId, turn.body, resumeId, controller)
+            text = await runTurn(target, turn.operationId, turn.trigger.roomId, turn.body, resumeId, controller)
           } catch (error) {
             // Like cli-acp's load/resume → session/new fallback (S7-2): the stored transcript is gone, so the turn runs once more on a fresh session.
             const missedResume = error instanceof TurnFailed && resumeId !== undefined && !target.lastSawInit && error.reason.includes(RESUME_NOT_FOUND)
             if (!missedResume || signal.aborted) throw error
             log('backend.resumeFallback', { botId: target.botId, kind: target.kind })
             target.sessionId = undefined
-            text = await runTurn(target, turn.operationId, turn.body, undefined, controller)
+            text = await runTurn(target, turn.operationId, turn.trigger.roomId, turn.body, undefined, controller)
           }
           // Bounded: the newest `globalPendingTurnsMax` replies are what F18 can still be asked about.
           if (outputs.size >= LIMITS.globalPendingTurnsMax) outputs.delete(outputs.keys().next().value as string)
@@ -1394,9 +1505,19 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       // One token for this child only: bound to the bot and the dispatch, revoked when the child exits.
       const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId }, options.issueToken)
       const redact = redactor(spawned.token)
+      // B: the worker gets the prompt channel too (its token names the dispatch, so a request is known to be a worker's).
+      const channel = await preparePromptChannel({ botId, kind: agent.kind as ClaudeStreamJsonKind, dispatchId }, spawned)
+      // The channel's awaits are the window an unload can cross: nothing may spawn after it (nothing would end that child).
+      if (unloaded) {
+        revoke(spawned.token)
+        await removePromptChannel(botId, channel)
+        throw new BackendOpenError('config', false, `the ${agent.kind} backend is disposed`)
+      }
       const argv = buildStreamJsonArgs({
-        command: agent.command, userArgs: agent.args, sessionId: undefined, worker: true,
+        command: agent.command, userArgs: agent.args, sessionId: undefined, worker: true, promptConfig: channel?.configPath,
         persona: workerPrompt({ botName: bot.name, worktreePath: worker.worktreePath, cliPath: options.cliPath, dispatchId }),
+        // B: the room level is the room the dispatch was started in (`WorkerInput.roomId`).
+        permission: permissionFor(botId, agent.kind, worker.roomId),
         onDrop: (flag) => { log('backend.ownedFlagDropped', { botId, kind: agent.kind, flag }) },
         onKeep: (flag, of) => { log('backend.ownedFlagKeptAsValue', { botId, kind: agent.kind, flag, of }) },
       })
@@ -1405,11 +1526,14 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         child = options.spawn({ argv, cwd: worker.worktreePath, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }, graceMs: limits.terminateGraceMs, env: spawned.env })
       } catch (error) {
         revoke(spawned.token)
+        await removePromptChannel(botId, channel)
         throw new BackendOpenError('spawn', true, redact(causeOf(error)))
       }
       void child.done.then(() => revoke(spawned.token), () => revoke(spawned.token))
       const controller = new AbortController()
       const settled = Promise.withResolvers<void>()
+      const endedQueue = Promise.withResolvers<void>()
+      const prompts: PromptQueue = { pending: new Map(), ended: endedQueue.promise, redact, end: () => { endedQueue.resolve() } }
       const coalescer = createProgressCoalescer({
         emit: (step) => worker.sink.onProgress(step),
         minIntervalMs: limits.workerProgressMinIntervalMs,
@@ -1419,12 +1543,15 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         now,
         onDropped: (reason) => { log('worker.progressDropped', { botId, dispatchId, reason: redact(reason) }) },
       })
-      const live: WorkerLive = { controller, settled: settled.promise }
+      const live: WorkerLive = { controller, settled: settled.promise, prompts, kind: agent.kind as ClaudeStreamJsonKind, sink: worker.sink }
       let ended = false
       const finish = async (status: BackendStatus | undefined): Promise<void> => {
         if (ended) return
         ended = true
         clearTimeout(timer)
+        // B: the run is over — every pending permission request settles with a deny, and the config file (with the token) goes.
+        prompts.end()
+        await removePromptChannel(botId, channel)
         // The last lines reach the card before the status settles it (host/dispatch flushes its own buffer the same way).
         await coalescer.flush()
         workers.delete(dispatchId)
@@ -1469,22 +1596,18 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     },
 
     async prompt(botId, request) {
+      // B: the token names a dispatch → the worker's child is asking; the turn's tables are never consulted for it.
+      if (request.dispatchId !== undefined) {
+        const live = workers.get(request.dispatchId)
+        // No live run (not yet opened, ended, cancelled, disposed): nothing can show a card — denied, never a default allow.
+        if (live === undefined) return denyReply('no worker of this bot is running for this dispatch')
+        return raiseOnce({ botId, kind: live.kind, sink: live.sink, redact: live.prompts.redact, operationId: undefined, dispatchId: request.dispatchId }, live.prompts, request)
+      }
       const target = bindings.get(botId)
       const queue = target?.prompts
       // No running turn (or one that already ended): nothing can show a card for it — denied, never a default allow.
       if (target === undefined || queue === undefined) return denyReply(`no ${target?.kind ?? 'claude-code / ccb-dev'} turn of this bot is running`)
-      const key = request.toolUseId !== undefined && request.toolUseId.trim().length > 0 ? request.toolUseId : newId('prompt')
-      // One card per tool call: a repeated tool_use_id waits on (or gets) the first reply.
-      const standing = queue.pending.get(key)
-      if (standing !== undefined) return standing
-      if (queue.pending.size >= limits.maxPromptsPerTurn) return denyReply(`more than ${String(limits.maxPromptsPerTurn)} permission requests in one turn`)
-      // A sink that throws still answers the child with a deny (never an unhandled rejection, never a hang).
-      const reply = raisePrompt(target, queue, key, request).catch((error: unknown): CliPromptReply => {
-        log('backend.promptFailed', { botId, kind: target.kind, toolName: request.toolName, reason: queue.redact(causeOf(error)) })
-        return denyReply('the room could not show the request')
-      })
-      queue.pending.set(key, reply)
-      return reply
+      return raiseOnce({ botId, kind: target.kind, sink: target.sink, redact: queue.redact, operationId: target.operationId, dispatchId: undefined }, queue, request)
     },
 
     async dispose(): Promise<void> {

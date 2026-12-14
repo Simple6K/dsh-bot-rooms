@@ -5,12 +5,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  AGENT_PERMISSION_MODES as DOMAIN_PERMISSION_MODES,
   APPROVAL_CARD_STATES as DOMAIN_APPROVAL, ITEM_OPEN_STATUSES as DOMAIN_ITEM_OPEN, ITEM_STATUSES as DOMAIN_ITEMS,
   QUESTION_CARD_STATES as DOMAIN_QUESTION, REPLY_MODES as DOMAIN_REPLY_MODES, TURN_STATES as DOMAIN_TURNS,
   WORKER_CARD_STATES as DOMAIN_WORKER,
 } from '../../shared/domain/types.ts'
 import {
-  APPROVAL_CARD_STATES, ITEM_OPEN_STATUSES, ITEM_STATUSES, QUESTION_CARD_STATES, REPLY_MODES, RESOURCE_KINDS,
+  AGENT_PERMISSION_MODES, APPROVAL_CARD_STATES, ITEM_OPEN_STATUSES, ITEM_STATUSES, QUESTION_CARD_STATES, REPLY_MODES, RESOURCE_KINDS,
   TURN_STATES, WORKER_CARD_STATES,
 } from '../../shared/protocol/enums.ts'
 
@@ -32,6 +33,7 @@ test('turn, card and reply-mode statuses are equal across layers', () => {
   sameSet(DOMAIN_QUESTION, QUESTION_CARD_STATES, 'question card states')
   sameSet(DOMAIN_WORKER, WORKER_CARD_STATES, 'worker card states')
   sameSet(DOMAIN_REPLY_MODES, REPLY_MODES, 'reply modes')
+  sameSet(DOMAIN_PERMISSION_MODES, AGENT_PERMISSION_MODES, 'agent permission modes')
 })
 
 test('card states are unique within a card type and resource kinds are unique', () => {

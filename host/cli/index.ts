@@ -117,9 +117,11 @@ export interface CliDispatcherDeps {
   /**
    * S2: the `prompt` verb's route into the stream-json backend of `botId` (the token's identity):
    * the pending turn raises the request on its sink and the Promise settles with the room's decision.
+   * A worker token (bound to a dispatch) names its dispatch in `request.dispatchId`: the backend then routes to
+   * the worker's running child (a question is denied, a permission request becomes a card on the dispatch).
    * Absent → the verb answers `BackendUnavailable` (no external CLI backend is running).
    */
-  readonly prompt?: ((botId: string, request: { readonly toolName: string; readonly input: Readonly<Record<string, unknown>>; readonly toolUseId: string | undefined }) => Promise<CliPromptReply>) | undefined
+  readonly prompt?: ((botId: string, request: { readonly toolName: string; readonly input: Readonly<Record<string, unknown>>; readonly toolUseId: string | undefined; readonly dispatchId: string | undefined }) => Promise<CliPromptReply>) | undefined
   readonly now?: (() => number) | undefined
 }
 
@@ -185,10 +187,10 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         await facade.handoff.reply(asBot(request.botId), request.handoffId, request.accept, request.reason)
         return { handoffId: request.handoffId }
       case 'prompt': {
-        // S2: only a subprocess token (bound to a bot) may ask — the global token is the local user and has no turn to answer for.
+        // S2: only a subprocess token (bound to a bot, or to a worker's dispatch) may ask — the global token is the local user and has nothing to answer for.
         if (identity === undefined) throw new BotRoomsError('unauthorized', 'the prompt verb needs a subprocess token')
         if (deps.prompt === undefined) throw new BotRoomsError('BackendUnavailable', 'no claude-code / ccb-dev backend is running')
-        return await deps.prompt(identity.botId, { toolName: request.tool_name, input: request.input, toolUseId: request.tool_use_id })
+        return await deps.prompt(identity.botId, { toolName: request.tool_name, input: request.input, toolUseId: request.tool_use_id, dispatchId: identity.dispatchId })
       }
       case 'dispatch': {
         // A worker does not dispatch workers: its token is bound to a dispatch and is refused here, before any Facade call.

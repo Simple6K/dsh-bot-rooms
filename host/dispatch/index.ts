@@ -10,14 +10,22 @@
  * without a report (sink `onStatus` idle / error, `ports.ts` `WorkerInput.sink`) becomes `unknown`
  * (F14) and a human decides. `worker_done` for a dispatch linked to an item appends a `commented`
  * event that owes the item owner a wake (ADR-8 mail pump), so the bot continues after its worker.
+ *
+ * Worker permission requests (product rule, `DECISIONS.md` B): a worker cannot ask a question, but a
+ * permission request reaches the room as an approval card attached to the dispatch (the `approval-requested`
+ * command with `dispatchId`); the Promise returned to the adapter is resolved by `resolveApproval` when the
+ * human decides (`approval.decide` → `approval-resolved`), and `cancelled` the moment the dispatch settles,
+ * is cancelled, times out or the plugin unloads — never left hanging. The allowlist (`approval.isAllowed`)
+ * is read by the adapter before raising, shared with turn cards.
  */
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
+import type { ApprovalOutcome } from '../../shared/protocol/enums.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
 import { validateWorkerDone, type OpenWork, type WorkerDoneInput } from '../../shared/domain/index.ts'
 import type { BotsFacade, DispatchFacade, ItemEventInput } from '../facade.ts'
 import { newId } from '../ids.ts'
-import type { BotBackendInput, GitWorktree, ProgressStep, WorkerInput, WorkerSession } from '../ports.ts'
+import type { ApprovalRequest, BotBackendInput, GitWorktree, ProgressStep, WorkerInput, WorkerSession } from '../ports.ts'
 import { toDispatch, type DispatchRecord, type Storage } from '../storage/index.ts'
 import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
 
@@ -48,8 +56,24 @@ export interface DispatchModule extends DispatchFacade {
   cancel(dispatchId: string, reason?: string | undefined): Promise<void>
   /** 5.3: `running` records with no live worker after a restart become `unknown` (F14). */
   recover(): Promise<void>
+  /**
+   * The human's decision on a worker's approval card (`approval-resolved` with `dispatchId`): resolves the
+   * Promise the adapter awaits, exactly once. A callId the settlement already answered is a no-op — the
+   * command then only lands the card patch (`UnknownApproval` was thrown by `approval.take` before, if any).
+   */
+  resolveApproval(callId: string, outcome: ApprovalOutcome): Promise<void>
   dispose(): Promise<void>
 }
+
+/** One pending worker permission request: the Promise the adapter awaits, by card id. */
+interface WorkerApproval {
+  readonly resolve: (outcome: ApprovalOutcome) => void
+  readonly dispatchId: string
+  readonly promise: Promise<ApprovalOutcome>
+}
+
+/** At most this many pending approval cards per dispatch: every one is a post, and the adapter's own per-run bound is the same figure. */
+const APPROVALS_PER_WORKER_MAX = 64
 
 export function createDispatch(deps: DispatchDeps): DispatchModule {
   const table = deps.storage.dispatches
@@ -58,6 +82,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   const log = deps.log ?? (() => undefined)
   const workerRunMaxMs = deps.workerRunMaxMs ?? LIMITS.workerRunMaxMs
   const workers = new Map<string, WorkerSession>()
+  /** Pending worker permission requests by card id (process memory like the turns resolvers). */
+  const approvals = new Map<string, WorkerApproval>()
   /** F12 budget per live worker; cancels the worker and fails the dispatch with a `terminated` card. */
   const budgets = new Map<string, ReturnType<typeof setTimeout>>()
   /** Progress coalescing (design 4.3): steps buffered per card, flushed at most once per second. */
@@ -127,6 +153,60 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   }
 
   /**
+   * A worker's permission request (sink `onApproval`) → an approval card attached to the dispatch. Fail closed:
+   * no live `running` dispatch (settled, cancelled, unknown after a restart) → `unavailable`, never a card. The card
+   * id is scoped by the dispatch id, so two workers never share a card; the adapter's tool call id only names the
+   * call inside it. A repeated request for the same call waits on the first decision (one card per call).
+   */
+  function raiseApproval(dispatchId: string, request: ApprovalRequest): Promise<ApprovalOutcome> {
+    const record = table.get(dispatchId)
+    if (record === undefined || record.state !== 'running') return Promise.resolve('unavailable' as const)
+    const callId = request.callId.length > 0 ? `${dispatchId}#${request.callId}` : newId('call')
+    const standing = approvals.get(callId)
+    if (standing !== undefined) return standing.promise
+    if ([...approvals.values()].filter((entry) => entry.dispatchId === dispatchId).length >= APPROVALS_PER_WORKER_MAX) {
+      log('dispatch.approvalRefused', { dispatchId, toolName: request.toolName, reason: `more than ${String(APPROVALS_PER_WORKER_MAX)} pending approval cards for one worker` })
+      return Promise.resolve('unavailable' as const)
+    }
+    let decide: (outcome: ApprovalOutcome) => void = () => undefined
+    const promise = new Promise<ApprovalOutcome>((resolve) => { decide = resolve })
+    approvals.set(callId, { resolve: decide, dispatchId, promise })
+    void deps.enqueueSystem(record.roomId, {
+      type: 'approval-requested', roomId: record.roomId, callId, turnOpId: '', botId: record.botId, dispatchId,
+      request: { toolName: request.toolName, ...(request.reason === undefined ? {} : { reason: request.reason }) },
+    }).catch((error: unknown) => {
+      // No card came out: the adapter is answered now (never a hang), and the failure is the log's to show.
+      log('dispatch.approvalCardFailed', { dispatchId, callId, reason: String(error) })
+      const entry = approvals.get(callId)
+      if (entry !== undefined) {
+        approvals.delete(callId)
+        entry.resolve('unavailable')
+      }
+    })
+    return promise
+  }
+
+  /**
+   * Every pending permission request of the dispatch is answered `cancelled` (F9 for workers): the adapter denied the
+   * child when its run ended, this releases the card side. The resolvers are answered synchronously (the settlement's
+   * own awaits must not delay the child's answer); the returned Promise is the card patches — enqueued per call with
+   * `notify`, nothing on unload (there is no executor left then).
+   */
+  const cancelApprovalsOf = (dispatchId: string, notify: { readonly roomId: string } | undefined): Promise<void> => {
+    const patches: Promise<unknown>[] = []
+    for (const [callId, entry] of [...approvals]) {
+      if (entry.dispatchId !== dispatchId) continue
+      approvals.delete(callId)
+      entry.resolve('cancelled')
+      if (notify !== undefined) {
+        patches.push(deps.enqueueSystem(notify.roomId, { type: 'approval-resolved', roomId: notify.roomId, callId, outcome: 'cancelled', dispatchId })
+          .catch((error: unknown) => { log('dispatch.approvalCancelFailed', { dispatchId, callId, reason: String(error) }) }))
+      }
+    }
+    return Promise.all(patches).then(() => undefined)
+  }
+
+  /**
    * Ends a `running` dispatch outside `report`; a dispatch that already settled is left alone (I8). The state is checked
    * again *inside* the write (the domain write chain serialises it): two settlements that both saw `running` before their
    * flush await — the F12 timer and a status landing at the same moment — must not overwrite each other's record and
@@ -134,7 +214,13 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
    */
   const settleWithoutReport = async (dispatchId: string, state: 'failed' | 'unknown', reason: string, card: 'terminated' | 'unknown'): Promise<void> => {
     const current = table.get(dispatchId)
-    if (current === undefined || current.state !== 'running') return
+    if (current === undefined) return
+    // The resolvers are answered here, before any await; their cards follow the settlement.
+    const approvalPatches = cancelApprovalsOf(dispatchId, { roomId: current.roomId })
+    if (current.state !== 'running') {
+      await approvalPatches
+      return
+    }
     releaseWorker(dispatchId)
     await flush(dispatchId).catch((error: unknown) => { log('dispatch.progressFlushFailed', { dispatchId, reason: String(error) }) })
     let settled: DispatchRecord
@@ -146,9 +232,11 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     } catch (error) {
       if (!(error instanceof BotRoomsError) || error.code !== 'AlreadyReported') throw error
       log('dispatch.settleSkipped', { dispatchId, state, reason, current: table.get(dispatchId)?.state })
+      await approvalPatches
       return
     }
     await settleCard(settled, card)
+    await approvalPatches
     log('dispatch.settled', { dispatchId, state, reason })
   }
 
@@ -205,7 +293,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
           let session: WorkerSession
           try {
             session = await deps.openWorker({ bot, cwd: prepared.path }, {
-              worktreePath: prepared.path, task: input.task, dispatchId: id,
+              worktreePath: prepared.path, task: input.task, dispatchId: id, roomId: input.roomId,
               sink: {
                 // The run ended without a report: idle = the worker stopped, error = it crashed (F14).
                 onStatus: (state) => {
@@ -213,8 +301,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
                   const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
                   void settleWithoutReport(id, 'unknown', reason, 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
                 },
-                // Workers never ask a human in v1: a permission request fails closed.
-                onApproval: () => Promise.resolve('unavailable' as const),
+                // A worker cannot ask a question (the adapter denies it); a permission request becomes an approval card on this dispatch.
+                onApproval: (request) => raiseApproval(id, request),
                 onProgress: (step) => module.progress(id, step),
               },
             })
@@ -258,6 +346,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         return { ...current, state, settledAt: now(), reason: workerDone.body || undefined }
       }), retry)
       await settleCard(record, validation.outcome === 'succeeded' ? 'done' : 'failed')
+      await cancelApprovalsOf(dispatchId, { roomId: record.roomId })
       releaseWorker(dispatchId)
       log('dispatch.done', { dispatchId, state })
       if (record.itemId !== undefined && deps.noteItem !== undefined) {
@@ -311,9 +400,19 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       }
     },
 
+    async resolveApproval(callId, outcome) {
+      const entry = approvals.get(callId)
+      // Already answered by the settlement (cancel, F12, a report): the command only lands the card patch now.
+      if (entry === undefined) return
+      approvals.delete(callId)
+      entry.resolve(outcome)
+    },
+
     async dispose() {
       for (const [dispatchId, session] of [...workers]) {
         releaseWorker(dispatchId)
+        // No executor is left to run a card patch on unload; the adapter is answered all the same.
+        await cancelApprovalsOf(dispatchId, undefined)
         await session.cancel('plugin disposed').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
       }
       for (const [dispatchId, timer] of timers) {

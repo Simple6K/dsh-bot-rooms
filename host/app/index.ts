@@ -202,6 +202,8 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     items,
     approval,
     mailTarget: (mailId) => handoff.infoOf(mailId)?.toBotId,
+    // A worker's approval card is resolved by dispatch (the resolver its sink handed to the adapter).
+    dispatch,
   })
 
   const facade: Facade = { bots, rooms, posts, turns, handoff, items, approval, dispatch }
