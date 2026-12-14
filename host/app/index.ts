@@ -45,6 +45,12 @@ export interface BackendRegistry {
   attach?(hooks: BackendHooks): void
   /** Plugin unload: tear down every child process the adapters own. */
   dispose?(): Promise<void>
+  /**
+   * Design 002 B4 / R4' (`bot.remove`): every built adapter disposes the bot's session, child processes and
+   * tokens, then its `backends` row goes. Never throws. Absent in a registry that serves no adapter
+   * that can own anything of a bot's (`host/backends` `BackendsRegistry` is the full type).
+   */
+  forgetBot?(botId: string): Promise<void>
 }
 
 export interface AppOptions {
@@ -75,7 +81,7 @@ export interface BotRoomsApp {
   readonly backends: BackendRegistry
   /** `ToolRegistrar` port implementation (3.4 / 3.5): the backends call `register` per agent scope. */
   readonly tools: ToolRegistrarModule
-  /** 5.3, in order: rooms index + I10 → turns replay / probe → handoff-eval + owed mails → dispatch → items pump. */
+  /** 5.3, in order: orphan sweep (design 002 step 0, storage usable only) → rooms index + I10 → turns replay / probe → handoff-eval + owed mails → dispatch → items pump. */
   recover(): Promise<void>
   dispose(): Promise<void>
 }
@@ -107,7 +113,16 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     retry,
     now,
     onEvent: (event, botId) => { log(event, { botId }); options.onBotEvent?.(event, botId) },
-    inAnyRoom: (botId) => storage.rooms.list().some((room) => room.memberIds.includes(botId)),
+    // B1: the names, for the BotInRoom message the client shows.
+    inAnyRoom: (botId) => storage.rooms.list().filter((room) => room.memberIds.includes(botId)).map((room) => room.name),
+    // B3 → B4 → R4' (design 002), after the bots row is gone. Late-bound: these modules are built below.
+    afterRemove: async (botId) => {
+      await turns.cancelBot(botId)
+      await dispatch.cancelBot(botId)
+      await backends.forgetBot?.(botId)
+      await approval.forgetBot(botId)
+      await turns.forgetBot(botId)
+    },
   })
 
   const rooms = createRooms({ storage, bots, posts, now, retry, log })
@@ -212,6 +227,61 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
   // dsh-agent backend reaches it through `BackendRegistry`/options and calls it per agent scope.
   const tools = createToolRegistrar({ facade, log, ...(options.now === undefined ? {} : { now: options.now }), ...(options.shell === undefined ? {} : { shell: options.shell }) })
 
+  /**
+   * Design 002 startup step 0: the `rooms` and `bots` tables are the truth. A record that names a room or a
+   * bot outside them is an orphan of a removal that stopped half way (or of a late `onSession`), and goes
+   * before anything replays or wakes anyone. Each class is one step that never fails the startup: the
+   * recover chain stops at its first throw (`host/index.ts` only logs it), so a failure is logged here
+   * and the next class still runs. Skipped while the storage is unusable: a quarantined domain reads
+   * nothing, and a damaged `rooms` table would otherwise sweep everything that names a room.
+   *
+   * Every record is judged against the tables at the moment it is judged, never against a set taken
+   * before the first delete: the routes are registered before `recover()` runs (`host/index.ts`), so a
+   * command can create a room — and records in it — while an earlier orphan is still being deleted.
+   */
+  async function sweepOrphans(): Promise<void> {
+    if (!storage.usable) {
+      log('app.orphanSweepSkipped', { reason: storage.unavailableReason })
+      return
+    }
+    const roomIds: Pick<ReadonlySet<string>, 'has'> = { has: (roomId) => storage.rooms.get(roomId) !== undefined }
+    const botIds: Pick<ReadonlySet<string>, 'has'> = { has: (botId) => storage.bots.get(botId) !== undefined }
+    const step = async (table: string, run: () => Promise<number>): Promise<void> => {
+      try {
+        const purged = await run()
+        if (purged > 0) log('app.orphansPurged', { table, purged })
+      } catch (error) {
+        log('app.orphanPurgeFailed', { table, reason: String(error) })
+      }
+    }
+    // Turns first: a reserved orphan still holds the reservation `turns.recover` is about to count (I17).
+    await step('turns', () => turns.purgeOrphans(roomIds))
+    await step('orphan-bot turns', () => turns.settleOrphanBots(botIds))
+    await step('mails', () => handoff.purgeOrphans(roomIds))
+    await step('items', () => items.purgeOrphans(roomIds))
+    await step('dispatches', () => dispatch.purgeOrphans(roomIds))
+    await step('posts', async () => {
+      let purged = 0
+      for (const roomId of storage.posts.roomIds()) {
+        if (!roomIds.has(roomId)) purged += await posts.removeRoom(roomId)
+      }
+      return purged
+    })
+    // Each module deletes its own table (I16); the backends row is the registry's (`forgetSession`).
+    for (const botId of [...new Set([...storage.allowlist.keys(), ...storage.backends.keys()])]) {
+      if (botIds.has(botId)) continue
+      await step('backends', async () => {
+        if (backends.forgetBot === undefined) return 0
+        await backends.forgetBot(botId)
+        return 1
+      })
+      await step('allowlist', async () => {
+        await approval.forgetBot(botId)
+        return 1
+      })
+    }
+  }
+
   return {
     facade,
     storage,
@@ -226,6 +296,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     backends,
     tools,
     async recover() {
+      await sweepOrphans()
       // Index + I10 + stale approval cards first; the pending count is rebuilt by turns before any
       // handoff-eval reserves a turn (I17); the F34 handoff scan runs after the replay is queued.
       await rooms.recover()

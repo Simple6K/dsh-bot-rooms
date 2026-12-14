@@ -26,6 +26,9 @@ const SENTENCE = {
   AlreadyResolved: 'error.AlreadyResolved',
   AlreadyDecided: 'error.AlreadyDecided',
   TurnNotFound: 'error.TurnNotFound',
+  // Design 002: a command aimed at a room / bot another client deleted meanwhile.
+  RoomNotFound: 'error.RoomNotFound',
+  BotNotFound: 'error.BotNotFound',
   storageUnavailable: 'error.storageUnavailable',
   BackendUnavailable: 'error.BackendUnavailable',
 } as const satisfies Partial<Record<ErrorCode, BotRoomsLocaleKey>>
@@ -38,10 +41,21 @@ export function hostDetail(error: TransportError): string {
   return prefix !== '' && error.message.startsWith(prefix) ? error.message.slice(prefix.length) : error.message
 }
 
+/**
+ * Design 002 B1: the host's `BotInRoom` detail is `<botId>: <房间名、房间名>` (host/bots remove).
+ * The toast names the rooms only; a detail of another shape is shown as it is.
+ */
+export function inRoomNames(error: TransportError): string {
+  const detail = hostDetail(error)
+  const at = detail.indexOf(': ')
+  return at > 0 ? detail.slice(at + 2) : detail
+}
+
 export function refusalText(error: unknown, t: BotRoomsTranslate): string {
   if (!(error instanceof TransportError) || error.code === undefined || !isErrorCode(error.code)) {
     return error instanceof Error ? error.message : String(error)
   }
+  if (error.code === 'BotInRoom') return t('error.BotInRoom', { rooms: inRoomNames(error) })
   const key = SENTENCE_KEYS[error.code]
   if (key !== undefined) return t(key)
   const detail = hostDetail(error)

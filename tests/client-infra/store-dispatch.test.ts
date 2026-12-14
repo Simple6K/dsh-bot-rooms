@@ -15,8 +15,10 @@ const E = 'epoch-1'
 const dispatch = (id: string, state: DispatchDto['state'], roomId = 'r1'): DispatchDto => ({
   id, roomId, botId: 'b1', repo: 'r', task: 't', branch: 'b', worktreePath: '/w', baseCommit: 'c', state, worker: {}, startedAt: 1,
 })
+// The selected room is in the room list, as a real `/state?roomId=` snapshot has it (design 002: a snapshot
+// that lacks the selected room means the room was deleted, and clears the selection).
 const snapshot = (overrides: Partial<StateDto> = {}): StateDto => ({
-  epoch: E, atSeq: 2, bots: [], rooms: [], posts: [], items: [], turns: [], ...overrides,
+  epoch: E, atSeq: 2, bots: [], rooms: [{ id: 'r1', name: 'R1', memberCount: 0, replyMode: 'mentions', unread: 0, postCount: 0, lastSeq: 0 }], posts: [], items: [], turns: [], ...overrides,
 })
 const dispatchChanged = (seq: number, id: string): SseEventDto => ({ type: 'change', epoch: E, seq, kind: 'dispatch', id })
 

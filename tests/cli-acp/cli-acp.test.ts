@@ -435,6 +435,64 @@ describe('cli-acp lifecycle', () => {
     assert.notEqual(spawn.calls[0]?.child.exitCode, null)
   })
 
+  it('S4 · disposeBot sends the bot\'s session process and its workers through the ladder and revokes their tokens; another bot\'s process stays; an unknown bot is a no-op', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const revoked: string[] = []
+    let issued = 0
+    const { backend, logs } = makeBackend(spawn, { issueToken: () => `tok-${String(++issued)}`, revokeToken: (token) => { revoked.push(token) } })
+    t.after(() => backend.dispose())
+    await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    await backend.open({ bot: botFor(['--mode', 'echo'], { id: 'bot-2' }), cwd: '/tmp' }, makeSink())
+    await backend.openWorker({ bot: botFor(['--mode', 'hold']), cwd: '/tmp/wt' }, { worktreePath: '/tmp/wt', task: 'fix the bug', dispatchId: 'disp-1', sink: makeSink() })
+    assert.deepEqual(spawn.calls.map((call) => call.child.exitCode), [null, null, null], 'the bot\'s session, the other bot\'s session and the worker are all alive')
+
+    await backend.disposeBot('bot-unknown')
+    assert.deepEqual(spawn.calls.map((call) => call.child.exitCode), [null, null, null], 'a bot the adapter holds nothing of: nothing is touched')
+    assert.deepEqual(revoked, [])
+
+    await backend.disposeBot('bot-1')
+    assert.notEqual(spawn.calls[0]?.child.exitCode, null, 'the bot\'s session process is gone')
+    assert.notEqual(spawn.calls[2]?.child.exitCode, null, 'the bot\'s worker is gone')
+    assert.equal(spawn.calls[1]?.child.exitCode, null, 'another bot\'s process stays')
+    assert.deepEqual([...revoked].sort(), ['tok-1', 'tok-3'], 'every process that went took its token with it — the other bot keeps its own')
+    assert.equal(logs.filter((entry) => entry.event === 'backend.closed' && entry.data.botId === 'bot-1').length, 2, 'session and worker each logged one close')
+    // The bot is off the table: a later open spawns a fresh process (whether it may is the turns module\'s gate, D3 — not the adapter\'s).
+    const again = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    assert.equal((await again.deliver(turn('op-2', 'q2'), new AbortController().signal)).text, 'turn 1: q2')
+    assert.equal(spawn.calls.length, 4)
+    await backend.disposeBot('bot-1')
+    assert.notEqual(spawn.calls[3]?.child.exitCode, null, 'the second disposeBot closes the respawned process too')
+  })
+
+  it('S4 · disposeBot clears the idle timer: no idle dispose fires afterwards, the teardown runs once, and the in-flight turn ends as cancelled', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn, { limits: { ...LIMITS, idleDisposeMs: 150, idleRecheckMs: 30 } })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'hold']), cwd: '/tmp' }, makeSink())
+    const holding = session.deliver(turn('op-1', 'q'), new AbortController().signal)
+    // The rejection is asserted below; a handler here keeps it from surfacing as unhandled in between.
+    void holding.catch(() => undefined)
+    // The held prompt only streams text chunks (no sink signal): the same settle window the cancel tests use.
+    await sleep(200)
+    await backend.disposeBot('bot-1')
+    await assert.rejects(holding, (error: unknown) => error instanceof TurnCancelled && error.cause === 'bot removed')
+    assert.notEqual(spawn.calls[0]?.child.exitCode, null, 'the held process is gone')
+    // Longer than idleDisposeMs: the timer of the disposed session must not fire a second teardown.
+    await sleep(300)
+    assert.equal(logs.some((entry) => entry.event === 'backend.idleDispose'), false)
+    assert.equal(logs.filter((entry) => entry.event === 'backend.closed' && entry.data.botId === 'bot-1').length, 1)
+  })
+
+  it('S4 · disposeBot never throws: a failing token registry is reported and the child still goes', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend, logs } = makeBackend(spawn, { issueToken: () => 'tok-x', revokeToken: () => { throw new Error('registry down') } })
+    t.after(() => backend.dispose())
+    await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
+    await backend.disposeBot('bot-1')
+    assert.notEqual(spawn.calls[0]?.child.exitCode, null, 'the revoke failure did not leave the child alive')
+    assert.ok(logs.some((entry) => entry.event === 'backend.teardownFailed' && entry.data.reason === 'Error: registry down'))
+  })
+
   it('a worker of the same bot closing does not orphan the bot session: the next open reuses it and dispose() closes it', async (t: TestContext) => {
     const spawn = createNodeSpawn()
     const { backend, logs } = makeBackend(spawn)

@@ -35,3 +35,12 @@ test('schema accepts change, resync and ping; rejects unknown kinds', () => {
   assert.equal(ChangeEventDtoSchema.safeParse({ type: 'change', epoch: 'e', seq: 1, kind: 'nope' }).success, false)
   assert.equal(ChangeEventDtoSchema.safeParse({ type: 'change', epoch: 'e', seq: 1, kind: 'turn', turn: { operationId: 't', roomId: 'r', botId: 'b', state: 'delivered', since: 1, updatedAt: 1 } }).success, true)
 })
+
+test('a change may carry removed: true (design 002, additive); an old event without it still parses and only the literal true is accepted', () => {
+  assert.deepEqual(ChangeEventDtoSchema.parse({ type: 'change', epoch: 'e', seq: 1, kind: 'room', id: 'r1', removed: true }), { type: 'change', epoch: 'e', seq: 1, kind: 'room', id: 'r1', removed: true })
+  assert.deepEqual(ChangeEventDtoSchema.parse({ type: 'change', epoch: 'e', seq: 1, kind: 'post', roomId: 'r1', removed: true }).removed, true)
+  assert.equal('removed' in ChangeEventDtoSchema.parse({ type: 'change', epoch: 'e', seq: 1, kind: 'bot', id: 'b1' }), false)
+  for (const bad of [false, 'true', 1, null]) {
+    assert.equal(ChangeEventDtoSchema.safeParse({ type: 'change', epoch: 'e', seq: 1, kind: 'bot', id: 'b1', removed: bad }).success, false, String(bad))
+  }
+})

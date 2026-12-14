@@ -5,6 +5,7 @@
  */
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ReplyRefDto, TurnDto } from '../../shared/protocol/dto.ts'
+import type { ErrorCode } from '../../shared/protocol/errors.ts'
 import type { CommandDto, CommandResponse } from '../../shared/protocol/commands.ts'
 import { SseEventDtoSchema } from '../../shared/protocol/events.ts'
 import type { ResourceQuery } from '../../shared/protocol/routes.ts'
@@ -12,7 +13,7 @@ import type { Transport } from '../transport/index.ts'
 import { TransportError } from '../transport/http.ts'
 import type { SseMessage } from '../transport/sse.ts'
 import {
-  applyEvent, applyResource, applySnapshot, beginSnapshot, clearQuote, initialClientState, selectRoom,
+  applyEvent, applyResource, applySnapshot, beginSnapshot, clearQuote, dropBot, dropRoom, initialClientState, selectRoom,
   setConnection, setQuote,
 } from './reducer.ts'
 import type { ClientState } from './state.ts'
@@ -164,6 +165,28 @@ export class ClientStore {
   }
 
   /**
+   * Design 002 `room.remove`. A `RoomNotFound` answer means it is already gone (deleted elsewhere, or
+   * an event this client missed): the cache is dropped the same way and nothing is reported.
+   */
+  async removeRoom(roomId: string): Promise<void> {
+    await this.remove({ type: 'room.remove', roomId }, 'RoomNotFound', (state) => dropRoom(state, roomId))
+  }
+
+  /** Design 002 `bot.remove`; `BotNotFound` is "already deleted", `BotInRoom` (the bot sits in a room) is refused and thrown. */
+  async removeBot(botId: string): Promise<void> {
+    await this.remove({ type: 'bot.remove', botId }, 'BotNotFound', (state) => dropBot(state, botId))
+  }
+
+  private async remove(input: CommandInput, goneCode: ErrorCode, drop: (state: ClientState) => ClientState): Promise<void> {
+    try {
+      await this.send(input)
+    } catch (error) {
+      if (!(error instanceof TransportError) || error.code !== goneCode) throw error
+      this.update(drop)
+    }
+  }
+
+  /**
    * Fetches `/state` for the current room (C6: `atSeq` sampled host-side before any table read);
    * wire events buffer until it lands. A snapshot older than the resync that asked for it is
    * followed by one more fetch. Retries are bounded (≤ 5 with backoff), then the loop reports `failed`.
@@ -277,6 +300,11 @@ export class ClientStore {
         }
         try {
           const page = await this.transport.http.resource(resourceQueryOf(ref))
+          // A `removed` event that landed while this page was in flight cleared the key (design 002): the page was sampled before the deletion and would put the deleted room or bot back into the list.
+          if (!this.state.dirty.has(key)) {
+            this.flushFailures.delete(key)
+            continue
+          }
           this.flushFailures.delete(key)
           this.update((state) => applyResource(state, page))
         } catch (error) {

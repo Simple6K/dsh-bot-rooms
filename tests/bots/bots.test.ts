@@ -124,7 +124,8 @@ describe('host/bots (S1)', () => {
       const { facade } = h.app()
       const bot = await facade.bots.create({ name: 'InRoom' })
       await facade.rooms.create({ name: 'r', memberIds: [bot.id], replyMode: 'mentions' })
-      await assert.rejects(facade.bots.remove(bot.id), (error: unknown) => error instanceof BotRoomsError && error.code === 'BotInRoom')
+      // Design 002 B1: the message names the room(s) so the client can list them.
+      await assert.rejects(facade.bots.remove(bot.id), (error: unknown) => error instanceof BotRoomsError && error.code === 'BotInRoom' && error.message.endsWith(`: ${bot.id}: r`))
       await facade.rooms.removeMember((facade.rooms.list()[0] as { id: string }).id, bot.id)
       await facade.bots.remove(bot.id)
       assert.equal(facade.bots.get(bot.id), undefined)

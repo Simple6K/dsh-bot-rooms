@@ -465,6 +465,47 @@ describe('claude-stream-json · sessions, tokens, lifecycle', () => {
     await until(() => revoked, (tokens) => tokens.length === 1, 'the token revocation')
     await assert.rejects(session.deliver(turn('op-2', 'y'), new AbortController().signal), (error: unknown) => error instanceof TurnFailed && /is disposed/u.test(error.reason))
   })
+
+  it('S4 · disposeBot ends the bot\'s in-flight turn as cancelled, terminates its child and revokes its token; another bot\'s turn keeps running; an unknown bot is a no-op', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const revoked: string[] = []
+    let issued = 0
+    const { backend, logs } = makeBackend(spawn, { limits: { ...LIMITS, idleDisposeMs: 100 }, issueToken: () => `tk-${String(++issued)}`, revokeToken: (token) => { revoked.push(token) } })
+    t.after(() => backend.dispose())
+    const mine = await backend.open({ bot: botFor(['--mode', 'hang']), cwd: '/tmp' }, makeSink())
+    const theirs = await backend.open({ bot: botFor(['--mode', 'hang'], { id: 'bot-2' }), cwd: '/tmp' }, makeSink())
+    const running = mine.deliver(turn('op-1', 'x'), new AbortController().signal)
+    const kept = theirs.deliver(turn('op-1', 'y'), new AbortController().signal)
+    // Both rejections are asserted or ended by the unload; handlers here keep them from surfacing as unhandled in between.
+    void running.catch(() => undefined)
+    void kept.catch(() => undefined)
+    await until(() => spawn.calls.length, (count) => count === 2, 'both spawns')
+    await sleep(200)
+
+    await backend.disposeBot('bot-unknown')
+    assert.ok(spawn.calls.every((call) => call.terminates === 0), 'a bot the adapter holds nothing of: nothing is touched')
+    assert.deepEqual(revoked, [])
+
+    await backend.disposeBot('bot-1')
+    await assert.rejects(running, (error: unknown) => error instanceof TurnCancelled && error.cause === 'bot removed')
+    assert.ok((spawn.calls[0]?.terminates ?? 0) >= 1, 'the bot\'s child was terminated')
+    await until(() => revoked, (tokens) => tokens.length === 1, 'the token of the gone child')
+    assert.equal(revoked[0], 'tk-1')
+    assert.equal(spawn.calls[1]?.child.exitCode, null, 'another bot\'s child keeps running')
+    assert.equal(spawn.calls[1]?.terminates, 0)
+    assert.equal(logs.filter((entry) => entry.event === 'backend.closed' && entry.data.botId === 'bot-1').length, 1)
+    // Nothing left of the bot: a second call is a no-op (the next turn, were it allowed, would open a fresh binding — D3 is the turns module's gate).
+    await backend.disposeBot('bot-1')
+    assert.equal(logs.filter((entry) => entry.event === 'backend.closed' && entry.data.botId === 'bot-1').length, 1)
+
+    // An idle binding (its child exited by itself after the turn) leaves the table with its timer: no idle dispose fires later.
+    const idle = await backend.open({ bot: botFor(['--mode', 'echo'], { id: 'bot-3' }), cwd: '/tmp' }, makeSink())
+    await idle.deliver(turn('op-3', 'z'), new AbortController().signal)
+    await backend.disposeBot('bot-3')
+    assert.ok(logs.some((entry) => entry.event === 'backend.closed' && entry.data.botId === 'bot-3' && entry.data.clean === true))
+    await sleep(250)
+    assert.equal(logs.some((entry) => entry.event === 'backend.idleDispose' && entry.data.botId === 'bot-3'), false)
+  })
 })
 
 /* -------------------------------------------------------------------- workers (I · workers): one long print-mode turn per dispatch */
@@ -818,5 +859,33 @@ describe('claude-stream-json · workers', () => {
     await assert.rejects(opening, (error: unknown) => error instanceof BackendOpenError && error.kind === 'config' && /is disposed/u.test(error.message))
     await disposing
     assert.equal(late.calls.length, 0, 'no child was spawned for an open that lost the race against dispose()')
+  })
+
+  it('S4 · disposeBot ends the bot\'s running worker without a report and revokes its token; another bot\'s worker keeps running; an unknown bot is a no-op', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const revoked: string[] = []
+    let issued = 0
+    const { backend } = makeBackend(spawn, { limits: WORKER_LIMITS, issueToken: () => `tk-${String(++issued)}`, revokeToken: (token) => { revoked.push(token) } })
+    t.after(() => backend.dispose())
+    const mine = workerSink()
+    const theirs = workerSink()
+    await backend.openWorker({ bot: botFor(['--mode', 'w-hang']), cwd: undefined }, { worktreePath: '/tmp', task: 't', dispatchId: 'disp_mine', sink: mine })
+    await backend.openWorker({ bot: botFor(['--mode', 'w-hang'], { id: 'bot-2' }), cwd: undefined }, { worktreePath: '/tmp', task: 't', dispatchId: 'disp_theirs', sink: theirs })
+    await until(() => spawn.calls.length, (count) => count === 2, 'both spawns')
+    await sleep(200)
+
+    await backend.disposeBot('bot-unknown')
+    assert.ok(spawn.calls.every((call) => call.terminates === 0), 'a bot the adapter holds nothing of: nothing is touched')
+    assert.deepEqual(revoked, [])
+
+    await backend.disposeBot('bot-1')
+    assert.ok((spawn.calls[0]?.terminates ?? 0) >= 1, 'the bot\'s worker child was terminated')
+    assert.ok(spawn.calls[0]?.child.exitCode !== null || spawn.calls[0]?.child.signalCode !== null, 'disposeBot resolved after the child was gone')
+    await until(() => revoked, (tokens) => tokens.length === 1, 'the token of the gone child')
+    assert.equal(revoked[0], 'tk-1')
+    assert.deepEqual(mine.statuses, [], 'no status after the bot is gone: its dispatch is settled by the caller')
+    assert.equal(spawn.calls[1]?.child.exitCode, null, 'another bot\'s worker keeps running')
+    assert.equal(spawn.calls[1]?.terminates, 0)
+    assert.deepEqual(theirs.statuses, [])
   })
 })

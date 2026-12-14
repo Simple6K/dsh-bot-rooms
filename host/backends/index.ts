@@ -6,7 +6,8 @@
  * whose switch is off gives no backend: turns fail with `BackendUnavailable` (the bot DTO carries
  * `backendUnavailable` for the UI). Workers run on the bot's own adapter: the external backends
  * spawn a process (design 3.5), dsh-agent starts an independent agent session with the worker tools
- * in its scope (S6).
+ * in its scope (S6). `forgetBot` (design 002 S4) is the one entry a deleted bot's runtime goes through:
+ * every built adapter's `disposeBot`, then the bot's `backends` row.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { CliPromptReply } from '../../shared/protocol/cli.ts'
@@ -20,6 +21,7 @@ import { createClaudeStreamJsonBackend, type ClaudeStreamJsonLimits, type Prompt
 import { createCliAcpBackend, type CliAcpLimits, type EnvSource, type Log as CliAcpLog, type SpawnLike } from './cli-acp/index.ts'
 import { createDshAgentBackend, type DshAgentBackendOptions } from './dsh-agent/index.ts'
 import { createGitWorktree } from './git/index.ts'
+import { causeOf } from './process.ts'
 import { createSkillsHome, type SkillsHome } from './skills-home/index.ts'
 import type { BackendRegistry, Log } from '../app/index.ts'
 
@@ -107,9 +109,27 @@ export interface BackendsOptions extends Omit<DshAgentBackendOptions, 'ctx' | 'l
   readonly skillsHome?: SkillsHomeCallbacks | undefined
   /** B: the permission setting resolver of every stream-json child (turn and worker); `createEffectivePermission` builds it over the Facade. */
   readonly effectivePermission?: ((botId: string, roomId: string | undefined) => EffectivePermission | undefined) | undefined
+  /**
+   * Design 002 S4: deletes the bot's `backends` row (the weak session cache `knownSession` reads), the
+   * same closure-over-the-app wiring as `knownSession` / `onSession` in `host/index.ts`
+   * (`storage.backends.delete`; a missing row is that call's `false`). Absent → `forgetBot` disposes and
+   * drops the row deletion. A failure is logged, not thrown: the row is weak, and an orphan row is what
+   * the startup sweep removes (design 002 §5 / §6 "迟到 onSession 重写 backends 行").
+   */
+  readonly forgetSession?: ((botId: string) => Promise<void>) | undefined
 }
 
-export function createBackends(options: BackendsOptions): BackendRegistry {
+/** What `createBackends` returns: the app's registry plus design 002 S4 `forgetBot`. */
+export interface BackendsRegistry extends BackendRegistry {
+  /**
+   * Design 002 S4 (`bot.remove`, step B4): every adapter that was built disposes the bot (sessions,
+   * child processes, agent, CLI tokens), then its `backends` row goes. An adapter's `disposeBot`
+   * throwing is logged and the next one still runs; never throws.
+   */
+  forgetBot(botId: string): Promise<void>
+}
+
+export function createBackends(options: BackendsOptions): BackendsRegistry {
   const log = options.log ?? (() => undefined)
   let dshAgent: BotBackend | undefined
   const cliEnabled = options.cliAcp?.enabled !== false
@@ -208,6 +228,24 @@ export function createBackends(options: BackendsOptions): BackendRegistry {
       await (streamJson as (BotBackend & Partial<DisposableBackend>) | undefined)?.dispose?.().catch((error: unknown) => { failures.push(error) })
       if (failures.length === 1) throw failures[0]
       if (failures.length > 1) throw new AggregateError(failures, 'backends teardown failed')
+    },
+    async forgetBot(botId) {
+      // Only a built adapter can own anything of the bot's; the kinds are routed per bot, so the one(s) that never served it hold nothing and are no-ops.
+      for (const adapter of [dshAgent, cliAcp, streamJson]) {
+        if (adapter?.disposeBot === undefined) continue
+        try {
+          await adapter.disposeBot(botId)
+        } catch (error) {
+          // The port says "never throws"; an adapter that does must not stop the others nor the row deletion.
+          log('backend.disposeBotFailed', { botId, reason: causeOf(error) })
+        }
+      }
+      if (options.forgetSession === undefined) return
+      try {
+        await options.forgetSession(botId)
+      } catch (error) {
+        log('backend.sessionForgetFailed', { botId, reason: causeOf(error) })
+      }
     },
   }
 }

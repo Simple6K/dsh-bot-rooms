@@ -60,6 +60,12 @@ export interface ItemsModule extends ItemsFacade {
   wakeInfo(eventId: string): { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string; readonly itemId: string } | undefined
   /** Immediate pump signal after an append (the timer alone adds up to 30 s). */
   kick(): void
+  /**
+   * Design 002 startup step 0: deletes every item whose `roomId` is not in the set (its events go with
+   * the record). Returns the number of records deleted. Only `has` is read, when a record is judged
+   * (the startup sweep passes a live view of the `rooms` table).
+   */
+  purgeOrphans(roomIds: Pick<ReadonlySet<string>, 'has'>): Promise<number>
 }
 
 export function createItems(deps: ItemsDeps): ItemsModule {
@@ -411,6 +417,17 @@ export function createItems(deps: ItemsDeps): ItemsModule {
         }
       }
       return undefined
+    },
+
+    async purgeOrphans(roomIds) {
+      let purged = 0
+      for (const record of table.list()) {
+        if (roomIds.has(record.roomId)) continue
+        await withStorageRetry(() => table.delete(record.id), retry)
+        purged += 1
+        log('item.purged', { itemId: record.id, roomId: record.roomId })
+      }
+      return purged
     },
   }
 

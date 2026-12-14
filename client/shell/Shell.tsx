@@ -1,18 +1,22 @@
 /**
  * Main panel: the prototype's three columns (dsh-bots-prototype.html L285-L320) over the client
  * store — left rail (rooms + bots, creation forms), centre (room header, stream, composer), right
- * column (the two tab bodies, ADR-2, plus the bot editor). Toasts and the connection banner sit on top.
+ * column (the two tab bodies, ADR-2, plus the bot editor). Toasts and the connection banner sit on top;
+ * the delete confirm layer (design 002) covers everything while it is open.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { useEffect, useState, type ReactNode } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
+import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { selectWorkerRunning } from '../store/reducer.ts'
 import { BotEditor } from '../editor/BotEditor.tsx'
 import { agentNameOf, isExternalAgentKind } from '../panel/agentDraft.ts'
 import { Composer } from '../panel/Composer.tsx'
+import { ConfirmDialog } from '../panel/ConfirmDialog.tsx'
 import { NewBotForm, NewRoomForm } from '../panel/CreateForms.tsx'
+import { runRemove, type RemoveTarget } from '../panel/remove.ts'
 import { RoomHeader } from '../panel/RoomHeader.tsx'
 import { ToastProvider, useToast } from '../panel/toast.tsx'
 import { Stream } from '../stream/Stream.tsx'
@@ -34,22 +38,51 @@ export function BotRoomsShell(props: { readonly ctx: Context; readonly t: BotRoo
 function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
   const [rightTab, setRightTab] = useState<RightTab>('items')
   const [editorBotId, setEditorBotId] = useState<string | undefined>(undefined)
+  const [removeTarget, setRemoveTarget] = useState<RemoveTarget | undefined>(undefined)
+  const [removeBusy, setRemoveBusy] = useState(false)
   const connection = useClientState((state) => state.connection)
   const attempt = useClientState((state) => state.reconnectAttempt)
   const error = useClientState((state) => state.error)
   const roomId = useClientState((state) => state.currentRoomId)
+  const rooms = useClientState((state) => state.rooms)
+  const bots = useClientState((state) => state.bots)
   const store = useClientStore()
   const { notify } = useToast()
   useEffect(() => {
     // A storage outage on the host reaches the browser as failing reads; say so once (F16).
     if (error !== undefined && error.includes('storageUnavailable')) notify(props.t('shell.storageUnavailable'), 'error')
   }, [error, notify, props.t])
+  const target = removeTarget
+  const targetGone = target === undefined ? false
+    : target.kind === 'room' ? !rooms.some((room) => room.id === target.id) : !bots.some((bot) => bot.id === target.id)
+  const editorBotGone = editorBotId !== undefined && !bots.some((bot) => bot.id === editorBotId)
+  useEffect(() => {
+    // Design 002: the `removed` event (or an "already deleted" answer) drops the record from the store;
+    // the pages that showed it — the bot editor tab, an open confirm layer — close with it.
+    if (editorBotGone) {
+      setEditorBotId(undefined)
+      setRightTab('items')
+    }
+    if (targetGone) {
+      setRemoveTarget(undefined)
+      setRemoveBusy(false)
+    }
+  }, [editorBotGone, targetGone])
   const pickTab = (tab: RightTab): void => { setRightTab(tab) }
+  const confirmRemove = (): void => {
+    if (target === undefined) return
+    const current = target
+    setRemoveBusy(true)
+    void runRemove(store, notify, current, props.t).finally(() => {
+      setRemoveTarget(undefined)
+      setRemoveBusy(false)
+    })
+  }
   return (
     <div className="br-root" data-bot-rooms-shell="">
       <ConnectionBanner connection={connection} attempt={attempt} error={error} t={props.t} onRetry={() => store.retryConnection()} />
       <div className="br-main">
-        <LeftRail t={props.t} onEditBot={(botId) => { setEditorBotId(botId); pickTab('bot') }} />
+        <LeftRail t={props.t} onEditBot={(botId) => { setEditorBotId(botId); pickTab('bot') }} onRemoveRoom={(room) => { setRemoveTarget({ kind: 'room', id: room.id, name: room.name }) }} />
         <CenterColumn t={props.t} roomId={roomId} />
         <aside className="br-right">
           <div className="br-tabs" role="tablist">
@@ -60,10 +93,27 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
           <div className="br-pane">
             {rightTab === 'items' ? <ItemsTab ctx={props.ctx} t={props.t} /> : null}
             {rightTab === 'members' ? <MembersTab ctx={props.ctx} t={props.t} /> : null}
-            {rightTab === 'bot' && editorBotId !== undefined ? <BotEditor botId={editorBotId} t={props.t} /> : null}
+            {rightTab === 'bot' && editorBotId !== undefined ? (
+              <BotEditor
+                botId={editorBotId}
+                t={props.t}
+                onRemove={(botId, botName) => { setRemoveTarget({ kind: 'bot', id: botId, name: botName }) }}
+              />
+            ) : null}
           </div>
         </aside>
       </div>
+      {target !== undefined ? (
+        <ConfirmDialog
+          title={target.kind === 'room' ? props.t('confirm.deleteRoomTitle', { name: target.name }) : props.t('confirm.deleteBotTitle', { name: target.name })}
+          body={target.kind === 'room' ? props.t('confirm.deleteRoomBody') : props.t('confirm.deleteBotBody')}
+          confirmLabel={props.t('confirm.delete')}
+          cancelLabel={props.t('form.cancel')}
+          busy={removeBusy}
+          onConfirm={confirmRemove}
+          onCancel={() => { setRemoveTarget(undefined) }}
+        />
+      ) : null}
     </div>
   )
 }
@@ -100,7 +150,16 @@ function TabButton(props: { readonly on: boolean; readonly onClick: () => void; 
   )
 }
 
-function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (botId: string) => void }): ReactNode {
+/** Trash glyph of the room row's delete button; drawn inline so the rail needs no icon set. */
+function TrashIcon(): ReactNode {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+      <path d="M2.5 4h11M6.5 4V2.5h3V4M4.2 4l.6 9.5h6.4L11.8 4M6.6 6.8v4.4M9.4 6.8v4.4" />
+    </svg>
+  )
+}
+
+function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (botId: string) => void; readonly onRemoveRoom: (room: RoomSummaryDto) => void }): ReactNode {
   const rooms = useClientState((state) => state.rooms)
   const bots = useClientState((state) => state.bots)
   const currentRoomId = useClientState((state) => state.currentRoomId)
@@ -114,16 +173,28 @@ function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (b
       </div>
       <div className="br-roomlist">
         {rooms.length === 0 ? <p className="br-empty">{props.t('shell.noRooms')}</p> : rooms.map((room) => (
-          <button
-            key={room.id}
-            type="button"
-            className={room.id === currentRoomId ? 'br-room br-room--on' : 'br-room'}
-            onClick={() => { void store.selectRoom(room.id).then(() => { void store.send({ type: 'room.markRead', roomId: room.id }).catch(() => undefined) }) }}
-          >
-            <b>{room.name}</b>
-            <small>{props.t('shell.memberCount', { count: String(room.memberCount) })}</small>
-            {room.unread > 0 ? <i className="br-dot" aria-label={String(room.unread)} /> : null}
-          </button>
+          // A button cannot hold a button: the row is a wrapper, the delete button its sibling (design 002 §0 "悬停出「删除」").
+          <div key={room.id} className={room.id === currentRoomId ? 'br-roomrow br-roomrow--on' : 'br-roomrow'}>
+            <button
+              type="button"
+              className="br-room"
+              onClick={() => { void store.selectRoom(room.id).then(() => { void store.send({ type: 'room.markRead', roomId: room.id }).catch(() => undefined) }) }}
+            >
+              <b>{room.name}</b>
+              <small>{props.t('shell.memberCount', { count: String(room.memberCount) })}</small>
+              {room.unread > 0 ? <i className="br-dot" aria-label={String(room.unread)} /> : null}
+            </button>
+            <button
+              type="button"
+              className="br-btn br-btn--ghost br-btn--sm br-room__del"
+              data-bot-rooms-remove-room={room.id}
+              title={props.t('shell.deleteRoom')}
+              aria-label={props.t('confirm.deleteRoomTitle', { name: room.name })}
+              onClick={() => { props.onRemoveRoom(room) }}
+            >
+              <TrashIcon />
+            </button>
+          </div>
         ))}
       </div>
       <div className="br-sec">

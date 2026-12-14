@@ -88,6 +88,34 @@ export interface TurnsModule extends TurnsFacade {
   /** A turn that never reached `delivered` gives its global reservation back here — the one settlement entry (I17). */
   settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<void>
   /**
+   * Design 002 R3: every live turn of the room ends `cancelled` here, delivered ones too (the room's
+   * `turn-finished` is dropped by the gate once the room row is gone, so this module settles itself).
+   * Terminal turns are left alone.
+   */
+  cancelRoom(roomId: string): Promise<void>
+  /** Design 002 B3: the same for every live turn of the bot; the rooms still exist, so their executors land the 「已取消」 notice. */
+  cancelBot(botId: string): Promise<void>
+  /**
+   * Design 002 startup step 0: deletes every turn whose `roomId` is not in the set and releases its
+   * in-memory state (reservation, slot, timer, cards). Records of the set's rooms are not touched.
+   * Returns the number of records deleted. Only `has` is read, and at the moment a record is judged:
+   * the sweep hands in a live view of the `rooms` table, so a room created while an earlier record
+   * was being deleted is never taken for an orphan.
+   */
+  purgeOrphans(roomIds: Pick<ReadonlySet<string>, 'has'>): Promise<number>
+  /**
+   * Design 002 startup step 0, after `purgeOrphans`: a non-terminal turn of a bot outside the set (the
+   * removal stopped between its commit point and `cancelBot`) ends `cancelled` here, without a pump and
+   * without a post — `recover` would otherwise replay it into a room for a bot that no longer exists.
+   * The record stays (D5). Returns the number of turns settled.
+   */
+  settleOrphanBots(botIds: Pick<ReadonlySet<string>, 'has'>): Promise<number>
+  /**
+   * Design 002 B3 / R4: the bot is gone — its cached session is cancelled and dropped, its queued
+   * turns are settled (a dropped reservation would leak the global count, I17). Run after `cancelBot`.
+   */
+  forgetBot(botId: string): Promise<void>
+  /**
    * S2: the human answered / dismissed a turn question card. Throws UnknownQuestion; calls the
    * resolver exactly once with the picks (or the denial) and resumes the turn timer.
    */
@@ -137,6 +165,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const questions = new Map<string, QuestionResolverEntry>()
   const listeners = new Set<(turnOpId: string, state: TurnState) => void>()
   const sessions = new Map<string, { readonly session: BackendSession }>()
+  /** The `open` in flight per bot (see `openSession`): a second turn of the bot waits for it instead of starting another process. */
+  const opening = new Map<string, Promise<BackendSession>>()
   const runtime = new Map<string, Runtime>()
   /** F17 startup replay: at most `replayConcurrencyMax` replayed turns are in flight at once. */
   let replayQueue: Turn[] = []
@@ -235,7 +265,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
   function startTimer(operationId: string, record: TurnRecord): void {
     const state = runtime.get(operationId)
-    if (state === undefined) return
+    // A delivery whose turn already ended (`cancelRoom` / `cancelBot` settle before it returns) gets no new timer.
+    if (state === undefined || TERMINAL.includes(record.state)) return
     const elapsed = now() - state.deliveredAt - state.pausedMs - (state.pausedSince === undefined ? 0 : now() - state.pausedSince)
     const remaining = Math.max(0, turnRunMaxMs - record.runningMs - elapsed)
     state.timer = setTimeout(() => {
@@ -266,17 +297,24 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
   /* ------------------------------------------------------------------ backends */
 
+  /** The turn a sink request belongs to: the slot's, else the request's own turn when it is one of this bot's. */
+  function ownerOf(botId: string, turnOpId: string): TurnRecord | undefined {
+    const owner = slots.get(botId)
+    const ownerRecord = owner === undefined ? undefined : recordOf(owner)
+    const named = turnOpId.length > 0 ? recordOf(turnOpId) : undefined
+    const target = ownerRecord ?? (named !== undefined && named.botId === botId ? named : undefined)
+    // A turn that already ended is not a live owner: `cancelRoom` / `cancelBot` keep the slot until the
+    // aborted delivery returns, and a request from that delivery must not open a card nobody answers.
+    return target === undefined || TERMINAL.includes(target.state) ? undefined : target
+  }
+
   function sinkFor(botId: string): BackendSink {
     return {
       onStatus: (state: BackendStatus) => {
         if (state.kind === 'error') log('backend.status', { botId, reason: state.reason })
       },
       onApproval: (request) => {
-        const owner = slots.get(botId)
-        const ownerRecord = owner === undefined ? undefined : recordOf(owner)
-        // The slot is the truth; the request's own turnOpId counts only when it is one of this bot's turns.
-        const named = request.turnOpId.length > 0 ? recordOf(request.turnOpId) : undefined
-        const target = ownerRecord ?? (named !== undefined && named.botId === botId ? named : undefined)
+        const target = ownerOf(botId, request.turnOpId)
         // F8: no live turn owns the request → fail closed (`unavailable`), never a default allow.
         if (target === undefined) return Promise.resolve('unavailable' as const)
         // The card id is minted here (turn-scoped, so two agents that both say "call-1" never share a card);
@@ -306,10 +344,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       },
       onQuestion: (request) => {
         // S2: the same ownership rule as an approval — the slot is the truth, the request's turnOpId only counts when it is this bot's.
-        const owner = slots.get(botId)
-        const ownerRecord = owner === undefined ? undefined : recordOf(owner)
-        const named = request.turnOpId.length > 0 ? recordOf(request.turnOpId) : undefined
-        const target = ownerRecord ?? (named !== undefined && named.botId === botId ? named : undefined)
+        const target = ownerOf(botId, request.turnOpId)
         // Fail closed: no live turn owns the question → the agent is denied, never answered by a default.
         if (target === undefined) return Promise.resolve({ kind: 'denied', message: 'no live turn of this bot can take the question' } as const)
         const callId = request.callId.length > 0 ? `${target.operationId}#${request.callId}` : newId('ask')
@@ -345,6 +380,20 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   async function openSession(bot: BotBackendInput['bot'], roomId: string): Promise<BackendSession> {
     const cached = sessions.get(bot.id)
     if (cached !== undefined) return cached.session
+    // One `open` per bot at a time (design 002 review): a turn cancelled while its session was still opening
+    // gives its slot back before the adapter returns, so the pump may hand the bot its next turn to an `open`
+    // that is pending — two processes would be started and the first one orphaned. The next turn waits for
+    // the open in flight and takes the session it produces.
+    const pending = opening.get(bot.id)
+    if (pending !== undefined) return pending
+    const run = openSessionOnce(bot, roomId)
+    opening.set(bot.id, run)
+    const done = (): void => { opening.delete(bot.id) }
+    void run.then(done, done)
+    return run
+  }
+
+  async function openSessionOnce(bot: BotBackendInput['bot'], roomId: string): Promise<BackendSession> {
     const backend = deps.backendFor(bot)
     if (backend === undefined) throw new BotRoomsError('BackendUnavailable', `no backend for agent kind '${bot.agent.kind}'`)
     const input: BotBackendInput = { bot, cwd: bot.workingDirs[0] ?? deps.roomDefaultWorkingDir(roomId) }
@@ -370,14 +419,27 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
   /* ------------------------------------------------------------------ scheduler */
 
-  async function markDelivered(turn: Turn): Promise<void> {
+  /**
+   * `delivered` + the attempt count. False when the turn was settled while its session was opening
+   * (`cancelRoom` / `cancelBot`): the cancel already gave the reservation and the slot back, so the
+   * turn must not run — and must not release a second time.
+   */
+  async function markDelivered(turn: Turn): Promise<boolean> {
     const at = now()
-    await withStorageRetry(() => table.update(turnKey(turn.operationId), (record) => ({
-      ...record, state: 'delivered', attempts: record.attempts + 1, lastAttemptAt: at, updatedAt: at,
-    })), retry)
+    let marked = false
+    await withStorageRetry(() => table.update(turnKey(turn.operationId), (record) => {
+      if (record.state !== 'reserved') return record
+      marked = true
+      return { ...record, state: 'delivered', attempts: record.attempts + 1, lastAttemptAt: at, updatedAt: at }
+    }), retry)
+    if (!marked) {
+      log('turn.deliverSkipped', { operationId: turn.operationId, botId: turn.botId, state: recordOf(turn.operationId)?.state })
+      return false
+    }
     releasePending(1)
     notify(turn.operationId, 'delivered')
     log('turn.delivered', { operationId: turn.operationId, botId: turn.botId })
+    return true
   }
 
   /**
@@ -413,7 +475,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       await endUndelivered(turn, { kind: 'failed', reason: `backend open failed: ${String(error)}` }, true)
       return
     }
-    await markDelivered(turn)
+    if (!(await markDelivered(turn))) return
     const controller = new AbortController()
     runtime.set(turn.operationId, { controller, deliveredAt: now(), pausedMs: 0, pausedSince: undefined, timer: undefined })
     const record = recordOf(turn.operationId)
@@ -436,8 +498,18 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const state = runtime.get(turn.operationId)
     runtime.delete(turn.operationId)
     if (state?.timer !== undefined) clearTimeout(state.timer)
-    // An aborted turn of a disposing plugin has no executor to report to any more.
-    if (disposed) return
+    const current = recordOf(turn.operationId)
+    // `cancelRoom` / `cancelBot` settled this turn, or `purgeOrphans` deleted it, while its aborted
+    // delivery was still inside the adapter, and kept the slot for it (`settle`): a real adapter refuses
+    // a second delivery of the same bot until the first has returned (stream-json's in-flight guard,
+    // cli-acp's prompt), so the slot passes on only now that this delivery has really left.
+    if (!disposed && (current === undefined || TERMINAL.includes(current.state))) {
+      if (slots.get(turn.botId) === turn.operationId) slots.delete(turn.botId)
+      pump(turn.botId)
+    }
+    // An aborted turn of a disposing plugin has no executor to report to any more; neither has a turn
+    // whose record `purgeOrphans` deleted meanwhile (it released the slot and the cards itself).
+    if (disposed || current === undefined) return
     log(`turn.${settlement.kind}`, { operationId: turn.operationId, botId: turn.botId, ...(settlement.kind === 'done' ? {} : { reason: settlement.reason }) })
     // The executor settles, appends the reply and continues the chain (4.1 "回合结束续链").
     await deps.enqueueSystem(turn.roomId, {
@@ -461,6 +533,11 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         if (disposed) return
         console.error(`bot-rooms.turns: delivery of ${turn.operationId} crashed: ${String(error)}`)
         // The turn may have crashed before or after `markDelivered`; `settle` releases only a still-reserved one.
+        // A crash skipped the delivery's own clean-up, so the runtime entry goes here — `settle` would
+        // otherwise take the turn for a delivery still inside the adapter and keep the slot for it.
+        const crashed = runtime.get(turn.operationId)
+        if (crashed?.timer !== undefined) clearTimeout(crashed.timer)
+        runtime.delete(turn.operationId)
         const reason = String(error)
         void settle(turn.operationId, { kind: 'failed', reason }, { countAttempt: true })
           .then(() => (disposed ? undefined : deps.enqueueSystem(turn.roomId, { type: 'turn-finished', roomId: turn.roomId, turnOpId: turn.operationId, error: reason, state: 'failed' })))
@@ -471,6 +548,39 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   }
 
   /* ------------------------------------------------------------------ Facade */
+
+  /**
+   * F9 / I19 (and S2 for questions): the pending cards of a turn that ended are answered, never left
+   * hanging — `cancelled` for approvals, a deny for questions.
+   */
+  const answerCardsOf = (operationId: string): void => {
+    for (const [callId, entry] of [...resolvers]) {
+      if (entry.turnOpId !== operationId) continue
+      resolvers.delete(callId)
+      entry.resolve('cancelled')
+    }
+    for (const [callId, entry] of [...questions]) {
+      if (entry.turnOpId !== operationId) continue
+      questions.delete(callId)
+      entry.resolve(QUESTION_TURN_ENDED)
+    }
+  }
+
+  /**
+   * The in-memory state of a live turn that ends outside `settle` (startup step 0): the aborted
+   * delivery, its timer, the slot, the cards and — I17 — the reservation of a still-reserved turn.
+   */
+  function releaseMemoryOf(record: TurnRecord, reason: string): void {
+    const state = runtime.get(record.operationId)
+    if (state !== undefined) {
+      state.controller.abort(reason)
+      if (state.timer !== undefined) clearTimeout(state.timer)
+      runtime.delete(record.operationId)
+    }
+    if (slots.get(record.botId) === record.operationId) slots.delete(record.botId)
+    answerCardsOf(record.operationId)
+    if (record.state === 'reserved') releasePending(1)
+  }
 
   async function settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<void> {
     const record = recordOf(operationId)
@@ -483,38 +593,49 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const at = now()
     const paused = state === undefined ? 0 : state.pausedMs + (state.pausedSince === undefined ? 0 : at - state.pausedSince)
     const runningMs = record.runningMs + (state === undefined ? 0 : Math.max(0, at - state.deliveredAt - paused))
+    // The timer stops here; the runtime entry of a delivery that is still inside the adapter stays until
+    // `deliver` returns (it is what tells the end of this function to leave the slot to that delivery).
     if (state?.timer !== undefined) clearTimeout(state.timer)
-    runtime.delete(operationId)
     const reason = settlement.kind === 'done' ? undefined : settlement.reason
     const countAttempt = opts?.countAttempt === true && reserved
-    await withStorageRetry(() => table.update(turnKey(operationId), (current) => ({
-      ...current,
-      state: settlement.kind,
-      // F3 / F4: an attempt that never reached `markDelivered` is counted here, so `retry` stays bounded by `turnAttemptsMax`.
-      attempts: countAttempt ? current.attempts + 1 : current.attempts,
-      runningMs,
-      updatedAt: at,
-      ...(reason === undefined ? {} : { error: reason }),
-      // Only a finished reply is judged for hand-off (I5); any other end closes the question.
-      handoffEvaluated: settlement.kind === 'done' ? current.handoffEvaluated : true,
-    })), retry)
+    let written = false
+    try {
+      await withStorageRetry(() => table.update(turnKey(operationId), (current) => {
+        // A settlement that landed while this one read the record (cancelRoom settles while the aborted
+        // delivery's `turn-finished` is already queued) is the one that counts: never release twice.
+        if (TERMINAL.includes(current.state)) return current
+        written = true
+        return {
+          ...current,
+          state: settlement.kind,
+          // F3 / F4: an attempt that never reached `markDelivered` is counted here, so `retry` stays bounded by `turnAttemptsMax`.
+          attempts: countAttempt ? current.attempts + 1 : current.attempts,
+          runningMs,
+          updatedAt: at,
+          ...(reason === undefined ? {} : { error: reason }),
+          // Only a finished reply is judged for hand-off (I5); any other end closes the question.
+          handoffEvaluated: settlement.kind === 'done' ? current.handoffEvaluated : true,
+        }
+      }), retry)
+    } catch (error) {
+      // `purgeOrphans` deleted the record between the read above and this write: it released the
+      // slot, the cards and the reservation itself, so there is nothing left to settle.
+      if (recordOf(operationId) === undefined) return
+      throw error
+    }
+    if (!written) return
     if (reserved) releasePending(1)
-    // F9 / I19: pending approvals of a finished turn are settled `cancelled`, never left hanging.
-    for (const [callId, entry] of [...resolvers]) {
-      if (entry.turnOpId !== operationId) continue
-      resolvers.delete(callId)
-      entry.resolve('cancelled')
-    }
-    // S2: the same for the turn's open questions — the agent gets a deny, never a wait.
-    for (const [callId, entry] of [...questions]) {
-      if (entry.turnOpId !== operationId) continue
-      questions.delete(callId)
-      entry.resolve(QUESTION_TURN_ENDED)
-    }
-    if (slots.get(record.botId) === operationId) slots.delete(record.botId)
+    answerCardsOf(operationId)
     notify(operationId, settlement.kind)
     // F17: a replayed turn that ended frees its replay slot for the next one.
     if (replaying.delete(operationId)) admitReplay()
+    // A delivery that is still inside the adapter keeps the slot until it has returned (`deliver`
+    // releases it there): `cancelRoom` / `cancelBot` abort and settle before the adapter lets go, and
+    // a pump from here would hand the bot's next turn to an adapter that refuses it as a second
+    // in-flight turn (or, with cli-acp, to the cancel of the first). Read after the write, so a
+    // delivery that left meanwhile is the one that released the slot itself.
+    if (runtime.has(operationId)) return
+    if (slots.get(record.botId) === operationId) slots.delete(record.botId)
     pump(record.botId)
   }
 
@@ -535,6 +656,35 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         admitReplay()
       })
     }
+  }
+
+  /* ------------------------------------------------------------------ removal (design 002 R3 / B3 / startup step 0) */
+
+  /** Takes the queued turns matching `drop` out of both queues before any settle pumps a bot. */
+  function dropQueued(drop: (turn: Pick<Turn, 'roomId' | 'botId'>) => boolean): void {
+    for (const [botId, queue] of [...fifo]) {
+      const kept = queue.filter((turn) => !drop(turn))
+      if (kept.length === 0) fifo.delete(botId)
+      else fifo.set(botId, kept)
+    }
+    for (const operationId of [...replaying]) {
+      const record = recordOf(operationId)
+      if (record !== undefined && drop(record)) replaying.delete(operationId)
+    }
+    replayQueue = replayQueue.filter((turn) => !drop(turn))
+    admitReplay()
+  }
+
+  /**
+   * `cancelRoom` / `cancelBot`: every live turn matching `pick` is aborted (a delivered one) and then
+   * settled here, not through the executor — a deleted room drops `turn-finished` (design 002 review A),
+   * and a settle that lands twice is a no-op on the terminal record.
+   */
+  async function cancelWhere(pick: (owner: Pick<TurnRecord, 'roomId' | 'botId'>) => boolean, reason: string): Promise<void> {
+    dropQueued(pick)
+    const live = table.list().filter((record) => pick(record) && !TERMINAL.includes(record.state))
+    for (const record of live) runtime.get(record.operationId)?.controller.abort(reason)
+    for (const record of live) await settle(record.operationId, { kind: 'cancelled', reason })
   }
 
   const module: TurnsModule = {
@@ -655,6 +805,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     async retry(operationId) {
       const record = recordOf(operationId)
       if (record === undefined) throw new BotRoomsError('TurnNotFound', operationId)
+      // D3: a deleted bot never opens a session again, so its failed turn has nothing to retry into.
+      if (deps.bots.get(record.botId) === undefined) throw new BotRoomsError('BotNotFound', record.botId)
       if (record.state === 'done' || !TERMINAL.includes(record.state)) throw new BotRoomsError('InternalError', `${operationId} is ${record.state}`)
       if (record.attempts >= LIMITS.turnAttemptsMax) throw new BotRoomsError('InternalError', `${operationId}: attempts ${record.attempts} >= ${LIMITS.turnAttemptsMax}`)
       if (!module.addPending(1)) throw new BotRoomsError('GlobalTurnQueueFull', 'retry')
@@ -686,6 +838,56 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         // `settle` releases the reservation of a still-reserved turn (I17, one settlement entry).
         await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' })
       }
+    },
+
+    async cancelRoom(roomId) {
+      await cancelWhere((owner) => owner.roomId === roomId, 'room removed')
+    },
+
+    async cancelBot(botId) {
+      await cancelWhere((owner) => owner.botId === botId, 'bot removed')
+    },
+
+    async purgeOrphans(roomIds) {
+      let purged = 0
+      // No `settle` here: it pumps the bot, and a pump at startup step 0 would deliver outside F17's budget.
+      dropQueued((turn) => !roomIds.has(turn.roomId))
+      for (const record of table.list()) {
+        if (roomIds.has(record.roomId)) continue
+        const operationId = record.operationId
+        releaseMemoryOf(record, 'room removed')
+        await withStorageRetry(() => table.delete(turnKey(operationId)), retry)
+        purged += 1
+        log('turn.purged', { operationId, roomId: record.roomId, state: record.state })
+      }
+      return purged
+    },
+
+    async settleOrphanBots(botIds) {
+      let settled = 0
+      for (const record of table.list()) {
+        if (botIds.has(record.botId) || TERMINAL.includes(record.state)) continue
+        releaseMemoryOf(record, 'bot removed')
+        const at = now()
+        await withStorageRetry(() => table.update(turnKey(record.operationId), (current) => (
+          TERMINAL.includes(current.state) ? current : { ...current, state: 'cancelled', error: 'bot removed', handoffEvaluated: true, updatedAt: at }
+        )), retry)
+        settled += 1
+        log('turn.orphanBotSettled', { operationId: record.operationId, botId: record.botId, roomId: record.roomId, state: record.state })
+      }
+      return settled
+    },
+
+    async forgetBot(botId) {
+      // The queue leaves the map first: a settle pumps the bot and would deliver the next queued turn.
+      const queued = fifo.get(botId) ?? []
+      dropQueued((turn) => turn.botId === botId)
+      for (const turn of queued) {
+        if (recordOf(turn.operationId)?.state === 'reserved') await settle(turn.operationId, { kind: 'cancelled', reason: 'bot removed' })
+      }
+      const cached = sessions.get(botId)
+      sessions.delete(botId)
+      if (cached !== undefined) await cached.session.cancel('bot removed').catch((error: unknown) => { log('backend.cancelFailed', { botId, reason: String(error) }) })
     },
 
     get: (operationId) => {

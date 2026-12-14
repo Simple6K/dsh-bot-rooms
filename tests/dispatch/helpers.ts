@@ -15,10 +15,13 @@ export class FakeWorktree implements GitWorktree {
   readonly removals: string[] = []
   failPrepare: Error | undefined
   baseCommit = '0123abcd'
+  /** While set, every `prepare` waits for it after recording the call (a `git worktree add` that takes seconds). */
+  hold: Promise<void> | undefined
 
   async prepare(repo: string, branch: string): Promise<{ readonly path: string; readonly baseCommit: string }> {
     if (this.failPrepare !== undefined) throw this.failPrepare
     this.prepares.push({ repo, branch })
+    if (this.hold !== undefined) await this.hold
     return { path: `${repo}/.agents/worktrees/${branch.replaceAll('/', '-')}`, baseCommit: this.baseCommit }
   }
 
@@ -38,6 +41,8 @@ export class FakeWorkers {
   openError: Error | undefined
   /** Set per test to return an already-known session type; default records and returns a cancel recorder. */
   failNextWith: BackendOpenError | undefined
+  /** While set, an `openWorker` records itself and then waits: a worker process that is still being started. */
+  holdOpen: Promise<void> | undefined
 
   readonly openWorker = async (input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession> => {
     if (this.failNextWith !== undefined) {
@@ -48,6 +53,7 @@ export class FakeWorkers {
     if (this.openError !== undefined) throw this.openError
     const record: FakeWorker = { input, worker, cancels: [] }
     this.opened.push(record)
+    if (this.holdOpen !== undefined) await this.holdOpen
     return {
       cancel: async (cause) => { record.cancels.push(cause) },
     }

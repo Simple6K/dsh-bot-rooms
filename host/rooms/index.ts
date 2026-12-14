@@ -15,6 +15,7 @@ import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, R
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
 import type { DispatchModule } from '../dispatch/index.ts'
 import { answerNote, type ItemsModule } from '../items/index.ts'
+import type { HandoffModule } from '../handoff/index.ts'
 import type { PostsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
 import { toRoom, type MemberPermissionRecord, type RoomRecord, type Storage } from '../storage/index.ts'
@@ -22,14 +23,14 @@ import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
 import type { TurnsModule } from '../turns/index.ts'
 
 export interface RoomServices {
-  readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion'>
-  readonly handoff: Pick<HandoffFacade, 'plan' | 'commit'>
-  readonly items: Pick<ItemsModule, 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo'>
+  readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion' | 'cancelRoom' | 'purgeOrphans'>
+  readonly handoff: Pick<HandoffFacade, 'plan' | 'commit'> & Pick<HandoffModule, 'purgeOrphans'>
+  readonly items: Pick<ItemsModule, 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo' | 'purgeOrphans'>
   readonly approval: ApprovalModule
   /** `handoff-result`: the target bot of a peer mail. */
   readonly mailTarget: (mailId: string) => string | undefined
   /** A worker's approval card (`approval-requested` with `dispatchId`): its resolver lives in `host/dispatch`. */
-  readonly dispatch: Pick<DispatchModule, 'resolveApproval'>
+  readonly dispatch: Pick<DispatchModule, 'resolveApproval' | 'cancelRoom' | 'purgeOrphans' | 'list'>
 }
 
 export interface RoomsDeps {
@@ -208,6 +209,13 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   }
 
   const enqueue = (cmd: RoomCommand, kind: 'user' | 'system'): Promise<unknown> => {
+    // Design 002 review B, at the door: a room whose row is gone gets no executor entry at all (R6 of
+    // `remove` dropped the last one; a late system command must not leave a new one behind). Same rule
+    // as the gate in `handle()`, which still covers a row that goes while the entry waits.
+    if (table.get(cmd.roomId) === undefined) {
+      if (cmd.type === 'post') return Promise.reject(new BotRoomsError('RoomNotFound', cmd.roomId))
+      if (cmd.type !== 'turn-finished') return Promise.resolve(undefined)
+    }
     const executor = executorOf(cmd.roomId)
     if (disposed) return Promise.reject(new BotRoomsError('InternalError', 'plugin disposed'))
     if (kind === 'user' && executor.user.length >= LIMITS.roomUserQueueMax) {
@@ -230,17 +238,29 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
 
   /* ------------------------------------------------------------------ command handlers */
 
-  /** `notice` marks the system posts that offer a retry button (F31); the kind, not the prose, selects it. */
-  async function appendSystem(roomId: string, text: string, notice?: SystemNotice): Promise<Post> {
+  /**
+   * `notice` marks the system posts that offer a retry button (F31); the kind, not the prose, selects it.
+   * Design 002 review B: a room whose row is gone never gets another post chunk (D2) — `undefined` then.
+   */
+  async function appendSystem(roomId: string, text: string, notice?: SystemNotice): Promise<Post | undefined> {
+    if (table.get(roomId) === undefined) return undefined
     return deps.posts.append(roomId, { id: newId('p'), roomId, author: { kind: 'system' }, kind: 'system', text, createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: undefined, ...(notice === undefined ? {} : { notice }) })
   }
 
   async function handle(cmd: RoomCommand): Promise<unknown> {
+    // Design 002 review B: the gate reads the room row (not a memory set), so it holds after a restart and
+    // from the moment the row is deleted. `post` keeps its contract (RoomNotFound); every other command of
+    // a gone room is dropped — except `turn-finished`, whose settle frees the bot's slot (D6).
+    const roomGone = table.get(cmd.roomId) === undefined
+    if (roomGone && cmd.type !== 'turn-finished') {
+      if (cmd.type === 'post') throw new BotRoomsError('RoomNotFound', cmd.roomId)
+      return undefined
+    }
     switch (cmd.type) {
       case 'post':
         return postCommand(cmd)
       case 'system-post':
-        return (await appendSystem(cmd.roomId, cmd.text, cmd.notice)).id
+        return (await appendSystem(cmd.roomId, cmd.text, cmd.notice))?.id
       case 'turn-finished':
         return turnFinished(cmd)
       case 'handoff-eval':
@@ -421,30 +441,50 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   /**
    * F9 / I19: `turns.settle` resolved the turn's approval resolvers `cancelled`; their cards and
    * the approval wait table follow here, inline (the executor never awaits its own queue, I18).
+   * `cardsGone` (design 002): the room's posts are deleted, so only the wait tables are cleaned.
    */
-  async function cancelApprovalCardsOf(turnOpId: string): Promise<void> {
+  async function cancelApprovalCardsOf(turnOpId: string, cardsGone = false): Promise<void> {
     const svc = services_()
     for (const meta of svc.approval.pending().filter((entry) => entry.turnOpId === turnOpId)) {
       svc.approval.take(meta.callId)
-      await deps.posts.mutateCard(meta.postId, { state: 'cancelled' })
+      if (!cardsGone) await deps.posts.mutateCard(meta.postId, { state: 'cancelled' })
     }
     // S2: the turn's open question cards follow (turns.settle already denied their resolvers).
     for (const [callId, meta] of [...questionCards]) {
       if (meta.turnOpId !== turnOpId) continue
       questionCards.delete(callId)
-      await deps.posts.mutateCard(meta.postId, { state: 'cancelled' })
+      if (!cardsGone) await deps.posts.mutateCard(meta.postId, { state: 'cancelled' })
     }
   }
 
-  /** 4.1 续链: settle → append the reply → handoff-eval inline (I18: no enqueue to self). */
+  /**
+   * 4.1 续链: settle → append the reply → handoff-eval inline (I18: no enqueue to self).
+   * Design 002 review B: for a room whose row is gone only the settle and the wait tables run (D6: the
+   * slot must free) — no reply, no notice, no handoff, no card patch: the posts went with the room.
+   */
   async function turnFinished(cmd: Extract<RoomCommand, { type: 'turn-finished' }>): Promise<void> {
     const svc = services_()
     const turn = svc.turns.get(cmd.turnOpId)
-    if (turn === undefined) throw new BotRoomsError('TurnNotFound', cmd.turnOpId)
+    if (turn === undefined) {
+      // R5 purged the record with its room: nothing is left to settle (an existing room keeps TurnNotFound).
+      if (table.get(cmd.roomId) === undefined) return
+      throw new BotRoomsError('TurnNotFound', cmd.turnOpId)
+    }
+    const roomGone = table.get(cmd.roomId) === undefined
+    // The record may be purged between the read above and the write: a gone room has nothing left to settle.
+    // A room that exists keeps the plain call (its TurnNotFound stays a real error).
+    const settle_ = (settlement: Parameters<TurnsFacade['settle']>[1]): Promise<void> =>
+      roomGone
+        ? svc.turns.settle(cmd.turnOpId, settlement).catch((error: unknown) => {
+          if (error instanceof BotRoomsError && error.code === 'TurnNotFound') return
+          throw error
+        })
+        : svc.turns.settle(cmd.turnOpId, settlement)
     const name = deps.bots.get(turn.botId)?.name ?? turn.botId
     if (cmd.output !== undefined) {
-      await svc.turns.settle(cmd.turnOpId, { kind: 'done', text: cmd.output })
-      await cancelApprovalCardsOf(cmd.turnOpId)
+      await settle_({ kind: 'done', text: cmd.output })
+      await cancelApprovalCardsOf(cmd.turnOpId, roomGone)
+      if (roomGone) return
       const reply = await deps.posts.append(cmd.roomId, {
         id: newId('p'), roomId: cmd.roomId, author: { kind: 'bot', botId: turn.botId, name }, kind: 'message', text: cmd.output,
         createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: cmd.turnOpId,
@@ -461,8 +501,9 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const cancelled = cmd.state === 'cancelled' || cmd.state === undefined && (reason === 'cancelled by user' || reason === 'plugin disposed')
     // F2: a timeout is settled `failed` (error light, retryable like F1); the notice says it was a timeout.
     const timeout = !cancelled && cmd.state === 'failed' && reason === 'timeout'
-    await svc.turns.settle(cmd.turnOpId, cancelled ? { kind: 'cancelled', reason } : { kind: 'failed', reason })
-    await cancelApprovalCardsOf(cmd.turnOpId)
+    await settle_(cancelled ? { kind: 'cancelled', reason } : { kind: 'failed', reason })
+    await cancelApprovalCardsOf(cmd.turnOpId, roomGone)
+    if (roomGone) return
     await appendSystem(
       cmd.roomId,
       cancelled ? `${name} 的回合已取消（${reason}）` : timeout ? `${name} 的回合已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟内未回复），可点「重试」` : `${name} 回合失败：${reason}`,
@@ -570,6 +611,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       if (table.size >= LIMITS.roomsMax) throw new BotRoomsError('TooManyRooms', `${table.size} >= ${LIMITS.roomsMax}`)
       const memberIds = [...new Set(input.memberIds)]
       if (memberIds.length > LIMITS.membersPerRoomMax) throw new BotRoomsError('RoomFull', `${memberIds.length} > ${LIMITS.membersPerRoomMax}`)
+      // A bot whose removal is under way reads as gone here (`host/bots`), and a removal that starts while
+      // this create is queued sees the room on the write chain and refuses (BotInRoom) — never a ghost member.
       for (const botId of memberIds) {
         if (deps.bots.get(botId) === undefined) throw new BotRoomsError('BotNotFound', botId)
       }
@@ -607,10 +650,13 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       if (record.memberIds.length >= LIMITS.membersPerRoomMax) throw new BotRoomsError('RoomFull', roomId)
       // Refused before the write: a member never joins with half a setting.
       const stored = permission === undefined ? undefined : memberPermissionOf(permission)
-      await withStorageRetry(() => table.update(roomId, (current) => withMemberPermissions({
-        ...current,
-        memberIds: [...current.memberIds, botId],
-      }, botId, stored ?? { inherit: true })), retry)
+      await withStorageRetry(() => table.update(roomId, (current) => {
+        // Design 002: judged inside the write chain — a bot whose removal is under way (or done) is not
+        // found here, so a deleted bot never stays in `memberIds`; the same for a repeat that queued behind this one.
+        if (deps.bots.get(botId) === undefined) throw new BotRoomsError('BotNotFound', botId)
+        if (current.memberIds.includes(botId)) throw new BotRoomsError('invalidRequest', `${botId} is already a member of ${roomId}`)
+        return withMemberPermissions({ ...current, memberIds: [...current.memberIds, botId] }, botId, stored ?? { inherit: true })
+      }), retry)
       publish(roomId)
     },
 
@@ -662,6 +708,53 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       await withStorageRetry(() => table.update(roomId, (current) => ({ ...current, defaultWorkingDir: path })), retry)
       log('room.defaultWorkingDir.set', { roomId, set: path !== undefined })
       publish(roomId)
+    },
+
+    /**
+     * Design 002 R1–R6, in this order (the startup sweep recovers a half-done removal by the same order):
+     * R1 `requireRoom` → R2 the rooms row goes (the commit point: `reserve` refuses from here on) →
+     * R3 every live turn is settled `cancelled` → R4 every running worker is cancelled → R5 the dependent
+     * records, each through the module that owns its table (I16) → R6 this module's memory.
+     */
+    async remove(roomId) {
+      const record = requireRoom(roomId)
+      const svc = services_()
+      // Read before R5 deletes the turns: `replyOf` is keyed by turn, not by room.
+      const turnOpIds = svc.turns.list(roomId).map((turn) => turn.operationId)
+      await withStorageRetry(() => table.delete(roomId), retry)
+      log('room.removed', { roomId, name: record.name })
+      let chunks = 0
+      try {
+        await svc.turns.cancelRoom(roomId)
+        await svc.dispatch.cancelRoom(roomId)
+        // The approval wait table is process memory: the `turn-finished` / `approval-resolved` that would
+        // take these rows now meets the gate or a purged record, so they are taken here (the resolvers were
+        // answered `cancelled` by the two steps above; the cards go with the posts).
+        const dispatchIds = new Set(svc.dispatch.list().filter((entry) => entry.roomId === roomId).map((entry) => entry.id))
+        for (const meta of svc.approval.pending()) {
+          if (turnOpIds.includes(meta.turnOpId) || (meta.dispatchId !== undefined && dispatchIds.has(meta.dispatchId))) svc.approval.take(meta.callId)
+        }
+        // Every room that is left is kept: the purge methods delete what is outside the set.
+        const kept = new Set(table.list().map((room) => room.id))
+        await svc.items.purgeOrphans(kept)
+        await svc.dispatch.purgeOrphans(kept)
+        await svc.turns.purgeOrphans(kept)
+        await svc.handoff.purgeOrphans(kept)
+        chunks = await withStorageRetry(() => deps.posts.removeRoom(roomId), retry)
+      } finally {
+        // R6 runs whether or not R3–R5 completed: the row is gone, so a summary of this room in the index
+        // would be a ghost room in `/state` until the next restart; the startup sweep finishes the rest.
+        index.delete(roomId)
+        lastRead.delete(roomId)
+        // A drain still running keeps its own executor object; whatever it runs next meets the gate.
+        executors.delete(roomId)
+        for (const operationId of turnOpIds) replyOf.delete(operationId)
+        for (const [callId, meta] of [...questionCards]) {
+          if (meta.roomId === roomId) questionCards.delete(callId)
+        }
+        if (viewing === roomId) viewing = undefined
+      }
+      log('room.purged', { roomId, chunks })
     },
 
     summaries: () => [...index.values()],

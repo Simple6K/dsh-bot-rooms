@@ -348,3 +348,37 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 截图 | `/tmp/dsh03-panel.png`、`/tmp/dsh03-room.png`（三栏布局正常；「开始使用」登录框是 dsh 自己的首启提示） |
 
 测试后一次性实例已停止。静态结论（包版本、源码差异、semver 实算）见 `DECISIONS.md` V。
+
+## 删除房间 / 删除 bot · 待用户在真实客户端验证（2026-12-14）
+
+设计 `docs/arch/002-delete-bots-and-rooms.md`，决定与审查处理见 `DECISIONS.md` D。**界面这一半（S8）还没有在真实客户端上看过**；主机侧由自动化覆盖。请在桌面客户端里按下表走一遍。
+
+### 自动化覆盖了什么
+
+| 组 | 文件 | 条数 | 覆盖 |
+|---|---|---|---|
+| 帖子块 | `tests/storage/posts-chunks.test.ts` | 1（design 002 S1） | `deleteRoom` 删掉房间全部块与索引，别的房间不动，无块返回 0 |
+| turns | `tests/turns/remove-room-bot.test.ts` | 10 | `cancelRoom` / `cancelBot` 结束投递中与排队中的回合、槽位与名额归还、settle 幂等、开会话途中被取消的回合不运行、审批卡与提问卡关闭、`purgeOrphans` 只删集合外房间、`forgetBot`、`approval.forgetBot`；审查修复：适配器在 abort 后仍未退出时下一条回合等它退出再投递、已删 bot 的回合不可重试 |
+| dispatch | `tests/dispatch/remove-room-bot.test.ts` | 5 | `cancelRoom` / `cancelBot` 走取消路径（卡 terminated、worker 取消）、`purgeOrphans` 释放 worker / 预算 / 审批、迟到回调 no-op；审查修复：`git worktree add` 期间房间或 bot 被删则不开 worker、不建记录、worktree 回收；worker 卡被闸门吞掉时 fail-open |
+| items / handoff | `tests/items/purge-orphans.test.ts`、`tests/handoff/purge-orphans.test.ts` | 1 + 1 | 只删集合外房间的工单 / 邮件，pump 不再为它们唤醒 |
+| backends | `tests/cli-acp/cli-acp.test.ts`、`tests/backends/claude-stream-json.test.ts`、`tests/backends/dsh-agent-dispose-bot.test.ts`、`tests/backends/forget-bot.test.ts` | 3 + 2 + 3 + 3 | 三个适配器的 `disposeBot`（进程 / agent / token / 在途回合），注册表 `forgetBot` 逐适配器调用并删 backends 行，抛错只记日志 |
+| 组合根 | `tests/app/remove-room-bot.test.ts` | 15 | `rooms.remove` 五张表与索引、运行中的回合与 worker、闸门、`bots.remove`（BotInRoom 带房间名、家目录与历史帖保留）、启动清孤儿与其失败隔离、`posts.removeRoom` 计数；审查修复：R3–R5 失败时索引仍忘掉房间、清孤儿按实时表判断、成员写入与删 bot 的竞态不出幽灵成员、孤儿 bot 的回合在启动时结算 |
+| 协议 / API | `tests/protocol/commands-dto.test.ts`、`tests/protocol/events.test.ts`、`tests/client-infra/subscribe.test.ts`、`tests/api/remove.test.ts`、`tests/bots/bots.test.ts` | 1 + 1 + 1 + 2 + 1 | 两条命令的 DTO、`removed` 可选字段与旧事件兼容、删除事件对所有 kind 带 `removed:true`、幂等重放与 404 / 409、BotInRoom 消息带房间名 |
+| 客户端 | `tests/client-infra/store-remove.test.ts`、`store-controller.test.ts`、`remove.test.ts`、`locale.test.ts`、`refusal.test.ts` | 8 + 2 + 2 + 2 + 1 | reducer 对 `removed` 的丢弃与不标脏、快照兜底、controller 把 NotFound 当已删且不重试、迟到的 `/resource` 页面不复活已删记录、`runRemove` 的 toast、zh / en 文案、BotInRoom 房间名解析 |
+
+合计约 75 条，都走真实组合根或存储替身；关键实现做过变异验证（改坏即有用例失败）。全量：`npm run typecheck` 0 错；非真实全量 626 / 626，约 9.3 s（含独立核对后补的两条：删房间撞上「正在启动 worker」、删房间撞上「正在打开会话」，见 `DECISIONS.md` D.5）。
+
+### 请在真实客户端验证（设计第 7 节的 8 步）
+
+| 步 | 操作 | 应看到 |
+|---|---|---|
+| 1 🖱️ | 鼠标悬停左栏一个房间行；再用 Tab 把焦点移到某个房间行 | 行右侧出现带垃圾桶图标的删除按钮（键盘 focus 时也出现，未读小点右移让位） |
+| 2 🔴 | 点垃圾桶 | 确认层出现：标题、一句后果说明（帖子 / 回合 / 工单全删，不可恢复）、红色「删除」与「取消」；焦点在「取消」上。按 Esc 关闭；点遮罩空白处后按 Esc 仍能关闭；Tab 只在两个按钮间循环；关闭后焦点回到刚才的房间行 |
+| 3 🧭 | 先选中一个房间，在输入框打几个字（不发送），然后按第 2 步删除**当前房间**，点「删除」 | 房间从左栏消失；中栏回到「选择左侧房间」；输入框草稿消失；出现成功 toast（带房间名）。刷新页面后房间不再出现 |
+| 4 🛑 | 两个房间 A、B 都有同一个 bot（真实 ccb-dev 或 cli-acp）。在 A 里 @ 它提一个会思考一会儿的问题，趁它「思考中」删除 A | A 消失；B 不受影响——在 B 里 @ 它，正常回复（不出现「回合失败：another turn … is already running」）；左栏 bot 状态灯不再显示思考中 |
+| 5 🤖 | 删一个**不在任何房间**的 bot。删之前在终端 `ps aux | grep -i ccb` 记下它的 CLI 进程 | 删除后几秒内该进程退出（`ps` 里消失）；bot 从列表消失；它的编辑 tab 若打开则关闭 |
+| 6 🚫 | 删一个**还在房间里**的 bot | 不出确认层之后的删除；出一条 toast「这个 Bot 还在房间里，先移出再删：房间A、房间B」；bot 仍在 |
+| 7 💬 | 先删 bot（第 5 步），再看它以前发言过的房间 | 旧发言仍在，作者名仍是它的名字（不是 bot id） |
+| 8 🖥️ | 进阶（可选）：删一个有大量帖子的房间，删除过程中强制结束 dsh 进程，再启动 | 启动后残骸清净：房间不在左栏，存储里没有它的帖子 / 回合 / 工单（启动日志有 `app.orphansPurged`）；界面无「回合失败」类新帖 |
+
+另请顺带看：删除确认层的布局（宽约 360px，遮罩半透明）、红色「删除」按钮是否足够醒目、进行中两按钮都禁用、确认层关闭后 toast 可见（确认层层级高于 toast，所以 toast 在关闭后才出现）。

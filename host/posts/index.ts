@@ -97,5 +97,14 @@ export function createPosts(deps: PostsDeps): PostsFacade {
       const found = locate(postId)
       return found === undefined ? undefined : toPost(found)
     },
+    // Design 002 R5: the chunk records and the room's `postId → record` entries go together — a stale
+    // entry would answer `get` with a post that no longer exists.
+    async removeRoom(roomId) {
+      const deleted = await withStorageRetry(() => chunks.deleteRoom(roomId), retry)
+      for (const [postId, record] of [...roomOf]) {
+        if (record.roomId === roomId) roomOf.delete(postId)
+      }
+      return deleted
+    },
   }
 }

@@ -143,6 +143,8 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       // Same rule as the external kinds: a bot rebound from an external kind must not hand its old CLI session id to the dsh agent loop.
       knownSession: knownSessionOf('dsh-agent'),
       onSession: (botId, sessionId) => recordSession('dsh-agent', botId, sessionId),
+      // Design 002 B4: `backends.forgetBot` ends the bot's runtime, then drops its weak session row here.
+      forgetSession: async (botId) => { await app?.storage.backends.delete(botId) },
       isAllowed: (botId, toolName) => app?.facade.approval.isAllowed(botId, toolName) ?? false,
       // B: room level → bot level → nothing; read from the records at every spawn (a setting edited between two turns applies to the next one).
       effectivePermission: createEffectivePermission({

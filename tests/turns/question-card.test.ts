@@ -131,7 +131,8 @@ describe('turn question cards (S2)', () => {
       const card = await questionCard(h, roomId, posted.post.seq)
       await facade.turns.cancel(posted.turns[0]!.operationId)
       await waitFor(() => facade.turns.get(posted.turns[0]!.operationId)?.state, (state) => state === 'cancelled', 'the cancel')
-      assert.equal(facade.posts.get(card.id)?.card?.state, 'cancelled')
+      // The card patch is the executor's next write after the settle (one storage hop behind the turn state).
+      await waitFor(() => facade.posts.get(card.id)?.card?.state, (state) => state === 'cancelled', 'the card cancelled')
       await waitFor(() => outcomes.length, (count) => count === 1, 'the backend to see the deny')
       assert.equal(outcomes[0], '{"kind":"denied","message":"the turn ended before the question was answered"}')
 

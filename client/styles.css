@@ -72,12 +72,21 @@
 /* ===== left rail: rooms + bots (prototype L61, L76-L92) ===== */
 .br-railhead { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 10px; }
 .br-roomlist, .br-botlist { display: flex; flex-direction: column; gap: 2px; }
-.br-room { position: relative; display: block; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: var(--br-rs); background: transparent; color: var(--br-text); }
+/* A room row wraps the select button and its sibling delete button (a button cannot hold a button). */
+.br-roomrow { position: relative; display: flex; }
+.br-room { position: relative; display: block; flex: 1 1 auto; min-width: 0; width: auto; text-align: left; padding: 8px 32px 8px 10px; border: 0; border-radius: var(--br-rs); background: transparent; color: var(--br-text); }
 .br-room:hover { background: var(--br-hover); }
-.br-room--on { background: var(--br-layer2); }
+.br-roomrow--on .br-room { background: var(--br-layer2); }
 .br-room b { display: block; font-weight: 500; }
 .br-room small { color: var(--br-text4); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.br-dot { position: absolute; right: 10px; top: 12px; width: 6px; height: 6px; border-radius: 50%; background: var(--br-accent); }
+/* The unread dot sits left of the delete button's slot so the two never overlap on hover. */
+.br-room .br-dot { position: absolute; right: 28px; top: 12px; width: 6px; height: 6px; border-radius: 50%; background: var(--br-accent); }
+/* Design 002: the delete button shows on row hover or keyboard focus, like .br-msg__quote. */
+.br-room__del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; padding: 3px 5px; line-height: 1; color: var(--br-text3); opacity: 0; transition: opacity 0.12s; }
+.br-roomrow:hover .br-room__del, .br-room__del:focus-visible { opacity: 1; }
+.br-room__del:hover:not(:disabled) { color: var(--br-red); }
+.br-btn--danger { background: var(--br-red); border-color: transparent; color: #fff; }
+.br-btn--danger:hover:not(:disabled) { background: #ff7373; }
 .br-sec { margin-top: 18px; }
 .br-sec h4 { margin: 0 10px 6px; font-size: 11px; font-weight: 500; color: var(--br-text4); display: flex; justify-content: space-between; align-items: center; }
 .br-bot { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--br-rs); background: transparent; color: var(--br-text2); text-align: left; }
@@ -253,4 +262,13 @@
 .br-quote__excerpt, .br-quotebar__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .br-quote__excerpt { flex: 0 1 auto; }
 .br-quotebar__text { flex: 1; }
+
+/* ---- delete (design 002): the danger entry at the editor's bottom and the confirm layer over the panel ---- */
+.br-editor__danger { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--br-line); display: flex; justify-content: flex-end; }
+/* `.br-root` is the positioning context; the layer covers the whole panel (above the toasts, which only matter once it is gone). */
+.br-confirm { position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); }
+.br-confirm__box { display: flex; flex-direction: column; gap: 6px; width: min(360px, 90%); padding: 14px 16px; background: var(--br-layer2); border: 1px solid var(--br-line2); border-radius: var(--br-r); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
+.br-confirm__title { font-weight: 600; overflow-wrap: anywhere; }
+.br-confirm__body { font-size: 12px; color: var(--br-text2); }
+.br-confirm__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 

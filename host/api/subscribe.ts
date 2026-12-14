@@ -32,16 +32,19 @@ const CHUNK_KEY = /^(.+)_(\d+)$/u
  * Translates one storage change into a ring event. A `posts` record is a chunk of one room
  * (`<roomId>_<n>`), so its write marks the room's post list; every other table is keyed by
  * resource id. Returns undefined for other domains and tables without a client resource.
+ * A deletion carries `removed: true` for every kind (design 002): the client drops the record
+ * instead of refetching a gone one.
  */
 export function resourceOf(change: DomainChanged, domain: string = STORAGE_DOMAIN_NAME): RingInput | undefined {
   if (change.domain !== domain) return undefined
   const kind = TABLE_KIND[change.table]
   if (kind === undefined) return undefined
+  const removed = change.operation === 'deleted' ? { removed: true as const } : {}
   if (kind === 'post') {
     const match = CHUNK_KEY.exec(change.key)
-    return { type: 'change', kind, roomId: match === null ? change.key : match[1] ?? change.key }
+    return { type: 'change', kind, roomId: match === null ? change.key : match[1] ?? change.key, ...removed }
   }
-  return { type: 'change', kind, id: change.key }
+  return { type: 'change', kind, id: change.key, ...removed }
 }
 
 export interface EventSource {

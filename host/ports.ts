@@ -132,6 +132,13 @@ export interface BotBackend {
   /** One independent session per worker (≤ 3 / bot, ≤ 8 global). */
   openWorker(input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession>
   probeReply(bot: Bot, operationId: string): Promise<ProbeReply>
+  /**
+   * Design 002 S4 (`bot.remove`): everything the adapter owns of one bot goes — its sessions, child
+   * processes, agent and CLI tokens. A bot the adapter holds nothing of is a no-op; it never throws
+   * (a failure is logged and the rest still goes). It does not refuse a later `open`: whether a bot
+   * may open a session is the turns module's gate (D3), not the adapter's.
+   */
+  disposeBot?(botId: string): Promise<void>
 }
 
 export interface GitWorktree {

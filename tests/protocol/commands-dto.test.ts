@@ -44,6 +44,16 @@ test('room.create applies the mention-mode default but never picks a designated 
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.setReplyMode', roomId: 'r1', mode: 'everyone' }).success, false)
 })
 
+test('room.remove / bot.remove (design 002) take exactly one non-empty id', () => {
+  assert.deepEqual(CommandDtoSchema.parse({ commandId, type: 'room.remove', roomId: 'r1' }), { commandId, type: 'room.remove', roomId: 'r1' })
+  assert.deepEqual(CommandDtoSchema.parse({ commandId, type: 'bot.remove', botId: 'b1' }), { commandId, type: 'bot.remove', botId: 'b1' })
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.remove', roomId: '' }).success, false)
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.remove', botId: 'b1' }).success, false, 'room.remove names a room')
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'bot.remove' }).success, false)
+  // `room.remove` and `room.removeMember` are two commands, never confused by the discriminator.
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.removeMember', roomId: 'r1', botId: 'b1' }).success, true)
+})
+
 test('approval.decide accepts only allow / reject', () => {
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'approval.decide', callId: 'c1', decision: 'allow', alwaysAllow: true }).success, true)
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'approval.decide', callId: 'c1', decision: 'maybe' }).success, false)

@@ -21,6 +21,11 @@ export const ChangeEventDtoSchema = z.object({
   summary: RoomSummaryDtoSchema.optional(),
   /** `kind='turn'` is not persisted: the board entry rides the event. */
   turn: TurnBoardEntryDtoSchema.optional(),
+  /**
+   * Design 002: the record is gone for good (a deleted room / bot and everything that went with it).
+   * The client drops it from its caches and never refetches it — a refetch would 400 per record.
+   */
+  removed: z.literal(true).optional(),
 })
 export type ChangeEventDto = z.infer<typeof ChangeEventDtoSchema>
 

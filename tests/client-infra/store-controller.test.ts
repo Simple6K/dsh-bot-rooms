@@ -48,9 +48,13 @@ interface Harness {
   /** `/state` rejects with this error. */
   stateError: Error | undefined
   resourceError: Error | undefined
+  /** `/cmd` rejects with this error (undefined = answers `void`). */
+  commandError: Error | undefined
   nextSnapshot: () => StateDto
   /** When set, `/state` waits on it before answering (drives the in-flight window). */
   gate: Promise<void> | undefined
+  /** When set, `/resource` waits on it before answering (a page that lands after a `removed` event). */
+  resourceGate: Promise<void> | undefined
   pages: Map<string, ResourcePage>
   open(): number
   push(message: SseMessage): void
@@ -69,8 +73,8 @@ function harness(snapshotProvider: () => StateDto = () => snapshot(0)): Harness 
   const harness: Harness = {
     store: undefined as unknown as ClientStore,
     stateFetches, resourceFetches, commands, sleeps, scheduled, streams,
-    streamError: undefined, stateError: undefined, resourceError: undefined,
-    nextSnapshot: snapshotProvider, pages, gate: undefined,
+    streamError: undefined, stateError: undefined, resourceError: undefined, commandError: undefined,
+    nextSnapshot: snapshotProvider, pages, gate: undefined, resourceGate: undefined,
     open: () => closers.length,
     push: (message) => streams.at(-1)?.onEvent(message),
     closeStream: () => { closers.pop()?.() },
@@ -88,6 +92,7 @@ function harness(snapshotProvider: () => StateDto = () => snapshot(0)): Harness 
       resource: async (query) => {
         resourceFetches.push(query)
         if (harness.resourceError !== undefined) throw harness.resourceError
+        if (harness.resourceGate !== undefined) await harness.resourceGate
         const key = query.kind === 'post' ? `post:${query.roomId}` : `${query.kind}:${query.id}`
         const page = pages.get(key)
         if (page === undefined) throw new TransportError(404, 'PostNotFound')
@@ -95,6 +100,7 @@ function harness(snapshotProvider: () => StateDto = () => snapshot(0)): Harness 
       },
       command: async (command) => {
         commands.push(command)
+        if (harness.commandError !== undefined) throw harness.commandError
         const result: CommandResponse = { ok: true, commandId: command.commandId, result: { type: 'void' } }
         return result
       },
@@ -333,4 +339,96 @@ test('malformed wire data is ignored with a warning; ping frames update liveness
   h.streams.at(-1)?.onEvent(ping(0))
   assert.equal(store.getSnapshot().lastPingAt, 1)
   store.stop()
+})
+
+test('removeRoom / removeBot (design 002): a NotFound answer means "already deleted" — dropped locally, nothing thrown; BotInRoom and other failures are thrown and nothing is dropped', async () => {
+  const h = harness(() => snapshot(3, [post(1)]))
+  h.store.start()
+  await settle()
+  h.push(resync(3))
+  await h.store.selectRoom('r1')
+  assert.equal(h.store.getSnapshot().currentRoomId, 'r1')
+  h.commandError = new TransportError(404, 'RoomNotFound', 'RoomNotFound: r1')
+  await h.store.removeRoom('r1')
+  const sent = h.commands.at(-1)
+  assert.equal(sent?.type, 'room.remove')
+  assert.equal(sent?.commandId.length >= 8, true, 'a minted commandId (F22 dedup)')
+  assert.equal('roomId' in (sent ?? {}) && (sent as { roomId?: string }).roomId, 'r1')
+  let state = h.store.getSnapshot()
+  assert.deepEqual(state.rooms.map((room) => room.id), ['r2'], 'the missed event is repaired locally')
+  assert.equal(state.currentRoomId, undefined)
+  assert.equal(state.posts.has('r1'), false)
+  h.commandError = new TransportError(409, 'BotInRoom', 'BotInRoom: b1: R1')
+  await assert.rejects(h.store.removeBot('b1'), (error: unknown) => error instanceof TransportError && error.code === 'BotInRoom')
+  assert.deepEqual(h.store.getSnapshot().bots.map((bot) => bot.id), ['b1'], 'a refusal leaves the bot alone')
+  h.commandError = new TransportError(503, 'storageUnavailable', 'storageUnavailable')
+  await assert.rejects(h.store.removeRoom('r2'))
+  assert.deepEqual(h.store.getSnapshot().rooms.map((room) => room.id), ['r2'], 'a failed deletion leaves the room')
+  assert.equal(h.commands.length, 3, 'a failed command is not retried (F22)')
+  h.commandError = undefined
+  await h.store.removeBot('b1')
+  assert.equal(h.commands.at(-1)?.type, 'bot.remove')
+  assert.deepEqual(h.store.getSnapshot().bots.map((bot) => bot.id), ['b1'], 'the record goes with the SSE event, not with the answer')
+  h.store.stop()
+})
+
+test('a /resource page that lands after the removed event of its record is dropped (design 002): the deleted room and bot are not put back into the lists', async () => {
+  const h = harness(() => snapshot(3))
+  h.pages.set('room:r1', { kind: 'room', room: { id: 'r1', name: 'R1', memberIds: ['b1'], replyMode: 'all' } })
+  h.pages.set('bot:b1', { kind: 'bot', bot: bot('b1') })
+  let release: () => void = () => undefined
+  h.resourceGate = new Promise<void>((resolve) => { release = resolve })
+  const removed = (seq: number, body: Record<string, unknown>): SseMessage => ({ event: 'change', id: `${E}:${String(seq)}`, data: JSON.stringify({ type: 'change', epoch: E, seq, removed: true, ...body }) })
+  h.store.start()
+  await settle()
+  h.push(resync(3))
+  await settle()
+  await h.store.selectRoom('r1')
+  h.push(change(4, 'room', 'r1'))
+  h.push(change(5, 'bot', 'b1'))
+  await h.runScheduled()
+  assert.equal(h.resourceFetches.length, 1, 'the room page is in flight (sampled before the deletion)')
+  // The removals arrive while the page is still on the wire.
+  h.push(removed(6, { kind: 'room', id: 'r1' }))
+  h.push(removed(7, { kind: 'bot', id: 'b1' }))
+  await settle()
+  release()
+  await settle(12)
+  await h.runScheduled()
+  const state = h.store.getSnapshot()
+  assert.equal(state.rooms.some((room) => room.id === 'r1'), false, 'the late page did not put the room back')
+  assert.equal(state.bots.length, 0, 'nor the bot')
+  assert.equal(state.currentRoomId, undefined)
+  assert.equal(state.dirty.size, 0)
+  assert.equal(h.resourceFetches.length, 2, 'the bot page was already asked for before its event; it is dropped the same way')
+  assert.equal(state.error, undefined)
+  h.store.stop()
+})
+
+test('removed events (design 002) never schedule a refetch: the deleted room\'s records and their pending dirty marks leave the cache, no `/resource` is asked', async () => {
+
+  const h = harness(() => snapshot(3, [post(1), post(2)]))
+  h.store.start()
+  await settle()
+  h.push(resync(3))
+  await h.store.selectRoom('r1')
+  h.push(change(4, 'turn', 'op1'))
+  h.push(change(5, 'post', 'r1'))
+  await settle()
+  assert.deepEqual([...h.store.getSnapshot().dirty].sort(), ['post:r1', 'turn:op1'])
+  const removed = (seq: number, body: Record<string, unknown>): SseMessage => ({ event: 'change', id: `${E}:${String(seq)}`, data: JSON.stringify({ type: 'change', epoch: E, seq, removed: true, ...body }) })
+  h.push(removed(6, { kind: 'room', id: 'r1' }))
+  h.push(removed(7, { kind: 'turn', id: 'op1' }))
+  h.push(removed(8, { kind: 'item', id: 'i1' }))
+  h.push(removed(9, { kind: 'dispatch', id: 'd1' }))
+  h.push(removed(10, { kind: 'post', roomId: 'r1' }))
+  await settle()
+  const state = h.store.getSnapshot()
+  assert.equal(state.currentRoomId, undefined)
+  assert.equal(state.posts.has('r1'), false)
+  assert.equal(state.dirty.size, 0, 'nothing to refetch: the stale marks went with the records')
+  await h.runScheduled()
+  assert.deepEqual(h.resourceFetches, [], 'no refetch of a deleted record (it would 400 and be retried five times)')
+  assert.equal(h.store.getSnapshot().error, undefined)
+  h.store.stop()
 })

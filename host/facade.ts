@@ -47,7 +47,12 @@ export interface BotsFacade {
   }): Promise<Bot>
   /** Throws BotNotFound / NameTaken / invalidRequest. */
   update(botId: string, patch: BotPatch): Promise<Bot>
-  /** Throws BotNotFound / BotInRoom (a member of any room cannot be removed). */
+  /**
+   * Throws BotNotFound / BotInRoom (a member of any room cannot be removed; the message lists the room
+   * names — design 002). Semantics extended by design 002: the record goes, then the bot's running turns
+   * and workers are cancelled, its backend session / agent is disposed, its allowlist row and session
+   * row go. The home directory (SOUL / MEMORY / skills) and its history posts stay.
+   */
   remove(botId: string): Promise<void>
   readSoul(botId: string): Promise<string>
   /** Throws SoulTooLong (> LIMITS.soulMax code units); the only SOUL.md writer. */
@@ -128,6 +133,13 @@ export interface RoomsFacade extends RoomScheduler {
   setReplyMode(roomId: string, mode: ReplyMode, designatedBotId?: string | undefined): Promise<void>
   /** Writes the `rooms` table only — never a member's `workingDirs` (I21). Path must be absolute or undefined. */
   setDefaultWorkingDir(roomId: string, path: string | undefined): Promise<void>
+  /**
+   * Design 002 R1–R6 (added): deletes the room and everything under it — its posts, turns, items, mails
+   * and dispatch records; running turns are settled `cancelled` and running workers cancelled first.
+   * Throws RoomNotFound. A failure after the room row is gone leaves orphans that the startup sweep
+   * removes; the command is idempotent per commandId like every command (F22).
+   */
+  remove(roomId: string): Promise<void>
   summaries(): readonly RoomSummary[]
   /** `RoomIndex.subscribe` (C18): api pushes each summary into the SSE ring as `kind='room'`. */
   subscribe(listener: (summary: RoomSummary) => void): () => void
@@ -152,6 +164,11 @@ export interface PostsFacade {
   /** Newest-last page ending before `beforeSeq`; in-memory read. */
   page(roomId: string, opts?: { readonly beforeSeq?: number | undefined; readonly limit?: number | undefined }): Promise<readonly Post[]>
   get(postId: string): Post | undefined
+  /**
+   * Design 002 R5 (added): deletes every post chunk of the room and the in-memory `postId → room` index.
+   * Returns the number of chunk records deleted; 0 for a room without posts.
+   */
+  removeRoom(roomId: string): Promise<number>
 }
 
 /* ---------------------------------------------------------------------------------------------

@@ -33,6 +33,12 @@ export interface HandoffModule extends HandoffFacade {
   infoOf(mailId: string): MailFacts | undefined
   /** 5.3 / F35: re-enqueue `handoff_result` mails that are owed, or sent without their turn. */
   recover(): Promise<number>
+  /**
+   * Design 002 startup step 0: deletes every mail whose `roomId` is not in the set, so `recover` never
+   * re-posts a handoff into a room that is gone. Returns the number of records deleted. Only `has`
+   * is read, when a record is judged (the startup sweep passes a live view of the `rooms` table).
+   */
+  purgeOrphans(roomIds: Pick<ReadonlySet<string>, 'has'>): Promise<number>
 }
 
 /** Mail ids carry `:`; record keys must be path segments. */
@@ -133,6 +139,17 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
         posted += 1
       }
       return posted
+    },
+
+    async purgeOrphans(roomIds) {
+      let purged = 0
+      for (const record of table.list()) {
+        if (roomIds.has(record.roomId)) continue
+        await withStorageRetry(() => table.delete(mailKey(record.id)), retry)
+        purged += 1
+        log('handoff.purged', { mailId: record.id, roomId: record.roomId })
+      }
+      return purged
     },
   }
 }

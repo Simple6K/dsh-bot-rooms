@@ -16,6 +16,9 @@
  * through `bot-rooms_worker_done`; when its run ends — idle without a report, a crash, or the
  * `LIMITS.workerRunMaxMs` budget — the sink's `onStatus` tells `host/dispatch` (F14 / F12) and the
  * agent is disposed (a worker session is never resumed).
+ *
+ * Design 002 S4: `disposeBot` is the one place a bot's own agent scope ends — a deleted bot's workers
+ * are cancelled and its agent handle disposed (`AgentHandle.dispose`, `lib/types/index.d.ts:166-176`).
  */
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -149,12 +152,24 @@ export function workerPreamble(parts: { readonly botName: string; readonly task:
   ].join('\n\n')
 }
 
-export function createDshAgentBackend(options: DshAgentBackendOptions): BotBackend & DisposableBackend {
+/** The adapter: the port, the unload disposer and the per-bot disposer of design 002 S4 (`bot.remove`). */
+export interface DshAgentBackend extends BotBackend, DisposableBackend {
+  /**
+   * The bot's agent handle is disposed — `AgentHandle.dispose()` "stops the loop, awaits its exit,
+   * unregisters the agent, removes its session from the store, and finally unwinds its scoped world"
+   * (`@deepseek-ai/dsh-agent` 0.3.0-rc.1 `lib/types/index.d.ts:166-176`) — and its workers are
+   * cancelled (each disposes its own handle). A bot without a live agent is a no-op; never throws.
+   */
+  disposeBot(botId: string): Promise<void>
+}
+
+export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgentBackend {
   const { ctx } = options
   const log = options.log ?? (() => undefined)
   const live = new Map<string, Live>()
   const outputs = new Map<string, string>()
-  const workers = new Map<string, { readonly handle: AgentHandle; readonly cancel: (cause: string) => Promise<void> }>()
+  /** Live workers by dispatch id; `botId` is what `disposeBot` finds a bot's workers by. */
+  const workers = new Map<string, { readonly botId: string; readonly handle: AgentHandle; readonly cancel: (cause: string) => Promise<void> }>()
   const workerRunMaxMs = options.workerRunMaxMs ?? LIMITS.workerRunMaxMs
 
   // `session/event`(session, event) — packages/core/session/src/index.ts:75
@@ -374,7 +389,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
         handle.agent.cancel({ kind: 'user', reason: cause } as unknown as AgentCancelCause)
         await finish(undefined)
       }
-      workers.set(dispatchId, { handle, cancel })
+      workers.set(dispatchId, { botId: input.bot.id, handle, cancel })
       log('worker.open', { botId: input.bot.id, dispatchId })
       void (async () => {
         try {
@@ -413,6 +428,29 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): BotBacke
     async dispose() {
       for (const [dispatchId, worker] of [...workers]) {
         await worker.cancel('plugin disposed').catch((error: unknown) => { log('worker.disposeFailed', { dispatchId, reason: String(error) }) })
+      }
+    },
+
+    async disposeBot(botId): Promise<void> {
+      try {
+        for (const [dispatchId, worker] of [...workers]) {
+          if (worker.botId !== botId) continue
+          await worker.cancel('bot removed').catch((error: unknown) => { log('worker.disposeFailed', { dispatchId, reason: String(error) }) })
+        }
+        const state = live.get(botId)
+        if (state === undefined) return
+        // Off the table first: a late event or approval of that session then finds no sink and falls through.
+        live.delete(botId)
+        try {
+          // Aborted first, so a deliver awaiting `whenIdle` converges (it reports its own cancelled signal).
+          state.handle.agent.cancel({ kind: 'user', reason: 'bot removed' } as unknown as AgentCancelCause)
+        } catch (error) {
+          log('backend.cancelFailed', { botId, reason: String(error) })
+        }
+        await state.handle.dispose().catch((error: unknown) => { log('backend.agentDisposeFailed', { botId, reason: String(error) }) })
+      } catch (error) {
+        // The port promises "never throws": the orchestrator deleted the bot row first.
+        log('backend.disposeBotFailed', { botId, reason: String(error) })
       }
     },
   }

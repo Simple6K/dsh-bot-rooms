@@ -258,6 +258,8 @@ export interface PromptRequestInfo {
 export interface ClaudeStreamJsonBackend extends BotBackend, DisposableBackend {
   /** Plugin unload: every in-flight child is terminated; failures aggregate. */
   dispose(): Promise<void>
+  /** Design 002 S4 (`bot.remove`): the bot's binding (its in-flight child) and its workers are ended, tokens revoked; never throws. */
+  disposeBot(botId: string): Promise<void>
   /**
    * S2: the `prompt` verb of `botId`'s child. No running turn → denied at once. A repeated `toolUseId` within the turn
    * returns the first reply (one card per call). Every reply is settled by the turn's end, cancel, exit or unload.
@@ -1246,6 +1248,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
   /* ------------------------------------------------------------------ worker = one long turn */
 
   interface WorkerLive {
+    /** The bot the worker runs under: `disposeBot` finds a bot's workers by it (the map's key is the dispatch id). */
+    readonly botId: string
     readonly controller: AbortController
     /** Settles when the run ended and its status was reported (or was withheld after a cancel). */
     readonly settled: Promise<void>
@@ -1552,7 +1556,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         now,
         onDropped: (reason) => { log('worker.progressDropped', { botId, dispatchId, reason: redact(reason) }) },
       })
-      const live: WorkerLive = { controller, settled: settled.promise, prompts, kind: agent.kind as ClaudeStreamJsonKind, sink: worker.sink }
+      const live: WorkerLive = { botId, controller, settled: settled.promise, prompts, kind: agent.kind as ClaudeStreamJsonKind, sink: worker.sink }
       let ended = false
       const finish = async (status: BackendStatus | undefined): Promise<void> => {
         if (ended) return
@@ -1637,6 +1641,31 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       }
       if (failures.length === 1) throw failures[0] as Error
       if (failures.length > 1) throw new AggregateError(failures, 'claude-stream-json teardown failed')
+    },
+
+    async disposeBot(botId): Promise<void> {
+      try {
+        // Workers first, like on unload: a worker's run is never reported after it (its dispatch is settled by
+        // the caller); each wait is bounded by one SIGKILL escalation, all of them together.
+        const own = [...workers].filter(([, live]) => live.botId === botId)
+        for (const [, live] of own) live.controller.abort(new TurnCancelled('bot removed'))
+        await Promise.all(own.map(async ([dispatchId, live]) => {
+          await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
+          if (workers.has(dispatchId)) log('worker.disposeIncomplete', { dispatchId })
+        }))
+        // The bot's binding: its in-flight turn ends as cancelled and its child goes through the ladder
+        // (the token goes with the child's exit). An idle binding only leaves the table and drops its timer.
+        const target = bindings.get(botId)
+        if (target !== undefined) {
+          target.inflight?.abort('bot removed')
+          if (target.settled !== undefined) await Promise.race([target.settled, sleep(teardownWaitMs + 50)])
+          reportTeardownFailures(botId, (text) => text, await teardown(target))
+        }
+        cliSections.delete(botId)
+      } catch (error) {
+        // The port promises "never throws": the orchestrator deleted the bot row first and must not learn a half-deleted bot from here.
+        log('backend.disposeBotFailed', { botId, reason: causeOf(error) })
+      }
     },
   }
 }

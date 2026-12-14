@@ -108,6 +108,8 @@ export interface CliAcpBackendOptions {
 export interface CliAcpBackend extends BotBackend {
   /** Plugin unload: every bot process and worker goes through the teardown ladder; failures aggregate. */
   dispose(): Promise<void>
+  /** Design 002 S4 (`bot.remove`): the bot's session process and its workers go through the teardown ladder (tokens revoked, idle timer cleared); never throws. */
+  disposeBot(botId: string): Promise<void>
 }
 
 interface PermissionOption {
@@ -302,10 +304,15 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     // table, or nothing but the idle timer would ever close that process (and never, while a turn is pending).
     if (bots.get(target.botId) === target) bots.delete(target.botId)
     workers.delete(target)
-    // The process is gone: its CLI token must not outlive it.
-    revoke(target.token)
-    target.conn.close('process disposed')
     const failures: Error[] = []
+    // The process is gone: its CLI token must not outlive it. A failing registry is reported, never a
+    // reason to leave the child alive (everything after this line is what ends it).
+    try {
+      revoke(target.token)
+    } catch (error) {
+      failures.push(toError(error))
+    }
+    target.conn.close('process disposed')
     // stdin EOF is the child's window to flush and reap its own descendants (run.ts:192-212).
     target.child.stdin?.end()
     let exited = false
@@ -315,7 +322,11 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       failures.push(toError(error))
     }
     if (!exited) {
-      target.child.terminate()
+      try {
+        target.child.terminate()
+      } catch (error) {
+        failures.push(toError(error))
+      }
       try {
         await target.child.waitForExit(AbortSignal.timeout(limits.terminateGraceMs))
       } catch (error) {
@@ -714,6 +725,24 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       }
       if (failures.length === 1) throw failures[0] as Error
       if (failures.length > 1) throw new AggregateError(failures, 'cli-acp teardown failed')
+    },
+
+    async disposeBot(botId): Promise<void> {
+      try {
+        // The bot's own session plus every worker it spawned (a worker runs under the bot's id but lives
+        // in its own set). An in-flight prompt ends as cancelled, like on unload; the ladder is idempotent,
+        // so the prompt's own way out and this one share it. The idle timer goes with the ladder.
+        const own = [bots.get(botId), ...[...workers].filter((worker) => worker.botId === botId)]
+        for (const target of own) {
+          if (target === undefined) continue
+          target.inflight?.abort('bot removed')
+          await teardownLogging(target)
+        }
+        cliSections.delete(botId)
+      } catch (error) {
+        // The port promises "never throws": the orchestrator deletes the bot row first and must not learn a half-deleted bot from here.
+        log('backend.disposeBotFailed', { botId, reason: causeOf(error) })
+      }
     },
   }
 }

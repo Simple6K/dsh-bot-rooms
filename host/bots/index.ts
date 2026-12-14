@@ -17,8 +17,17 @@ import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
 
 export interface BotsDeps {
   readonly storage: Pick<Storage, 'bots' | 'home'>
-  /** Whether the bot sits in any room (`BotInRoom` guard); rooms is read, never imported. */
-  readonly inAnyRoom?: ((botId: string) => boolean) | undefined
+  /**
+   * The names of the rooms the bot sits in (`BotInRoom` guard, design 002 B1: the client shows them);
+   * rooms is read, never imported.
+   */
+  readonly inAnyRoom?: ((botId: string) => readonly string[]) | undefined
+  /**
+   * Design 002 B3 / B4 / R4': what follows the commit point of `remove` — the bot's turns and workers are
+   * cancelled, its backend session is disposed, its allowlist row goes and turns forgets its session.
+   * Wired by `host/app` (those modules are built after this one).
+   */
+  readonly afterRemove?: ((botId: string) => Promise<void>) | undefined
   readonly now?: (() => number) | undefined
   readonly retry?: RetryOptions | undefined
   readonly onEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
@@ -92,9 +101,16 @@ export function createBots(deps: BotsDeps): BotsFacade {
   const tails = new Map<string, Promise<void>>()
   const queued = new Map<string, number>()
   const opHistory = new Map<string, Map<string, Promise<void>>>()
+  /**
+   * Design 002: bots whose removal passed its guards and whose row is not gone yet. To every reader
+   * through this Facade they are already deleted (`get` / `list`): a membership write of a room that
+   * runs while the delete is queued reads `undefined` inside the write chain and refuses with
+   * `BotNotFound`, instead of leaving the deleted bot in `memberIds`.
+   */
+  const removing = new Set<string>()
 
   const requireBot = (botId: string): Bot => {
-    const record = table.get(botId)
+    const record = removing.has(botId) ? undefined : table.get(botId)
     if (record === undefined) throw new BotRoomsError('BotNotFound', botId)
     return toBot(record)
   }
@@ -140,8 +156,16 @@ export function createBots(deps: BotsDeps): BotsFacade {
     queued.set(botId, pendingCount + 1)
     tails.set(botId, run)
     const settle = (): void => {
+      const tail = tails.get(botId)
+      // `remove` dropped the bot's bookkeeping: a write that was in flight leaves nothing behind.
+      if (tail === undefined) return
+      // The last write of the chain leaves no count behind either.
+      if (tail === run) {
+        tails.set(botId, Promise.resolve())
+        queued.delete(botId)
+        return
+      }
       queued.set(botId, Math.max(0, (queued.get(botId) ?? 1) - 1))
-      if (tails.get(botId) === run) tails.set(botId, Promise.resolve())
     }
     void run.then(settle, settle)
     return run
@@ -149,10 +173,11 @@ export function createBots(deps: BotsDeps): BotsFacade {
 
   return {
     get: (botId) => {
+      if (removing.has(botId)) return undefined
       const record = table.get(botId)
       return record === undefined ? undefined : toBot(record)
     },
-    list: () => table.list().map(toBot),
+    list: () => table.list().filter((record) => !removing.has(record.id)).map(toBot),
     async create(input) {
       const name = input.name.trim()
       if (nameTaken(name)) throw new BotRoomsError('NameTaken', name)
@@ -177,7 +202,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
     },
     async update(botId, patch) {
       const current = table.get(botId)
-      if (current === undefined) throw new BotRoomsError('BotNotFound', botId)
+      if (current === undefined || removing.has(botId)) throw new BotRoomsError('BotNotFound', botId)
       const name = patch.name?.trim()
       if (name !== undefined && nameTaken(name, botId)) throw new BotRoomsError('NameTaken', name)
       // Validated before the write so a refused setting leaves the record untouched (like a refused binding).
@@ -202,9 +227,32 @@ export function createBots(deps: BotsDeps): BotsFacade {
     },
     async remove(botId) {
       requireBot(botId)
-      if (deps.inAnyRoom?.(botId) === true) throw new BotRoomsError('BotInRoom', botId)
-      // The home directory stays: SOUL / MEMORY / skills are user data (no backup in v1, known limitation).
-      await withStorageRetry(() => table.delete(botId), retryOptions)
+      // B1: a member of any room is refused; the message names the rooms so the client can list them.
+      const joined = deps.inAnyRoom?.(botId) ?? []
+      if (joined.length > 0) throw new BotRoomsError('BotInRoom', `${botId}: ${joined.join('、')}`)
+      removing.add(botId)
+      try {
+        // B2: the commit point. The guard runs once more on the write chain, right before the delete: a
+        // membership whose write was already queued when the read above ran has landed by then (the
+        // chain is FIFO), and that removal refuses here instead of leaving the bot in `memberIds`.
+        // The home directory stays: SOUL / MEMORY / skills are user data (no backup in v1, known limitation).
+        await withStorageRetry(async () => {
+          await table.update(botId, (current) => {
+            const rooms = deps.inAnyRoom?.(botId) ?? []
+            if (rooms.length > 0) throw new BotRoomsError('BotInRoom', `${botId}: ${rooms.join('、')}`)
+            return current
+          })
+          await table.delete(botId)
+        }, retryOptions)
+      } finally {
+        removing.delete(botId)
+      }
+      // The memory queue's bookkeeping goes with the bot; a write still in flight lands in the home
+      // directory it keeps anyway, and nothing can be queued for a bot `requireBot` no longer finds.
+      tails.delete(botId)
+      queued.delete(botId)
+      opHistory.delete(botId)
+      await deps.afterRemove?.(botId)
     },
     readSoul: (botId) => home.readSoul(botId),
     writeSoul: async (botId, soul) => {

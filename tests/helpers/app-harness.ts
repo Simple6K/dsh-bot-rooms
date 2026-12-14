@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import { createHarness, cleanupHomes, type Harness as StorageHarness } from '../storage/helpers/harness.ts'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
-import { BackendOpenError, TurnCancelled, type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type WorkerInput, type WorkerSession } from '../../host/ports.ts'
+import { BackendOpenError, TurnCancelled, TurnFailed, type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type WorkerInput, type WorkerSession } from '../../host/ports.ts'
 
 export type ReplyScript = (botId: string, input: TurnInput) => string | Promise<string>
 
@@ -27,22 +27,43 @@ export class ScriptedBackend implements BotBackend {
   probe: ProbeReply = { kind: 'unreadable' }
   /** While set, every `open` rejects with it before a session exists (the F3 / F4 paths). */
   openError: Error | undefined
+  /** The bots whose delivery has not returned yet (one turn per bot, like every real adapter). */
+  readonly inflight = new Set<string>()
+  /**
+   * How long an aborted delivery keeps the bot in flight before it returns (ms). A real adapter does
+   * not let go at the instant of the abort (stream-json clears its in-flight turn in a `finally`,
+   * cli-acp waits for the session cancel), and the scheduler must not hand the bot a second turn before that.
+   */
+  abortExitMs = 0
+  /** While set, every `open` waits for it before a session exists: a turn that is still opening its session. */
+  openGate: Promise<void> | undefined
 
   async open(input: BotBackendInput, sink: BackendSink): Promise<BackendSession> {
     if (this.openError !== undefined) throw this.openError
     this.opens.push(input.bot.id)
+    if (this.openGate !== undefined) await this.openGate
     this.sinks.set(input.bot.id, sink)
     return {
       deliver: async (turn, signal) => {
+        // The real adapters' in-flight guard (stream-json): a second turn of a bot that is still running is refused.
+        if (this.inflight.has(input.bot.id)) {
+          throw new TurnFailed(`another turn of bot ${input.bot.id} is already running`)
+        }
+        this.inflight.add(input.bot.id)
         const delivery: Delivery = { botId: input.bot.id, input: turn, signal }
         this.deliveries.push(delivery)
-        // Like a real adapter, an abort ends the delivery at once (F2 timeout / F9 cancel) with the cause.
-        const aborted = new Promise<never>((_resolve, reject) => {
-          signal.addEventListener('abort', () => { reject(new TurnCancelled(String(signal.reason))) }, { once: true })
-        })
-        const text = await Promise.race([this.script(input.bot.id, turn), aborted])
-        if (signal.aborted) throw new TurnCancelled(String(signal.reason))
-        return { text }
+        try {
+          // Like a real adapter, an abort ends the delivery (F2 timeout / F9 cancel) with the cause.
+          const aborted = new Promise<never>((_resolve, reject) => {
+            signal.addEventListener('abort', () => { reject(new TurnCancelled(String(signal.reason))) }, { once: true })
+          })
+          const text = await Promise.race([this.script(input.bot.id, turn), aborted])
+          if (signal.aborted) throw new TurnCancelled(String(signal.reason))
+          return { text }
+        } finally {
+          if (signal.aborted && this.abortExitMs > 0) await new Promise((resolve) => { setTimeout(resolve, this.abortExitMs) })
+          this.inflight.delete(input.bot.id)
+        }
       },
       cancel: async (cause) => { this.cancels.push(cause) },
     }
@@ -77,7 +98,12 @@ export async function createAppHarness(options: { readonly log?: Log | undefined
   let app: BotRoomsApp | undefined
   const build = async (): Promise<void> => {
     const opened = await storage.open()
-    app = createApp(opened, { backendFor: () => backend, openWorker: undefined, worktree: undefined }, { log, sleep: async () => {}, ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }) })
+    // `forgetBot` is wired the way `host/index.ts` wires it (`forgetSession` → the `backends` row goes); the
+    // scripted backend owns no process, so there is nothing to dispose.
+    app = createApp(opened, {
+      backendFor: () => backend, openWorker: undefined, worktree: undefined,
+      forgetBot: async (botId) => { await opened.backends.delete(botId) },
+    }, { log, sleep: async () => {}, ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }) })
     apps.push(app)
     await app.recover()
   }

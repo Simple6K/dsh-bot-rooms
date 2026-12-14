@@ -96,3 +96,35 @@ test('after a restart the chunks and the post index are rebuilt from the persist
   assert.equal(appended.created, false, 'the reopened head chunk is updated, not recreated')
   assert.equal(after.posts.all('r1').length, POSTS_PER_CHUNK + 6)
 })
+
+test('deleteRoom (design 002 S1): every chunk of the room goes with its index, other rooms stay, a room without chunks is 0', async (t) => {
+  const h = await createHarness()
+  t.after(() => h.cleanup())
+  const storage = await h.open()
+  for (let seq = 1; seq <= POSTS_PER_CHUNK + 5; seq += 1) await storage.posts.append('r1', post(`p${seq}`, 'r1', seq))
+  await storage.posts.append('r1', { ...post(`p${POSTS_PER_CHUNK + 6}`, 'r1', POSTS_PER_CHUNK + 6), kind: 'card', card: { type: 'approval', state: 'pending', toolName: 'Bash' } })
+  await storage.posts.append('r2', post('px', 'r2', 1))
+  // Warm the in-memory index of both rooms before deleting anything.
+  assert.equal(storage.posts.get('r1', 'p201')?.seq, 201)
+  assert.equal(storage.posts.get('r2', 'px')?.seq, 1)
+  assert.equal(await storage.posts.deleteRoom('r1'), 2, 'two chunk records of r1 deleted')
+  assert.equal(storage.posts.all('r1').length, 0)
+  assert.equal(storage.posts.chunkCount('r1'), 0)
+  assert.equal(storage.posts.head('r1'), undefined)
+  assert.equal(storage.posts.lastSeq('r1'), 0)
+  assert.equal(storage.posts.get('r1', 'p1'), undefined, 'the index does not answer for a deleted post')
+  assert.equal(storage.posts.page('r1').posts.length, 0)
+  // The index was dropped, not just the records: a patch of a deleted post is PostNotFound, never a missing-record write.
+  await assert.rejects(
+    storage.posts.patchCard('r1', `p${POSTS_PER_CHUNK + 6}`, { state: 'cancelled' }),
+    (error: unknown) => error instanceof BotRoomsError && error.code === 'PostNotFound',
+  )
+  assert.equal(storage.posts.all('r2').length, 1, 'another room keeps its chunks')
+  assert.equal(storage.posts.get('r2', 'px')?.seq, 1)
+  assert.equal(await storage.posts.deleteRoom('r1'), 0, 'a second delete finds nothing')
+  assert.equal(await storage.posts.deleteRoom('no-such-room'), 0, 'a missing room is not an error')
+  assert.equal(await storage.posts.deleteRoom('r2'), 1)
+  assert.equal(storage.posts.all('r2').length, 0)
+  const after = await h.restart()
+  assert.equal(after.posts.chunkCount('r1') + after.posts.chunkCount('r2'), 0, 'nothing comes back after a restart')
+})

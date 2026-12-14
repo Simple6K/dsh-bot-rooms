@@ -59,6 +59,16 @@ export class PostChunks {
     return count
   }
 
+  /** Every room that has a chunk record — what the startup orphan sweep compares against the `rooms` table (design 002). */
+  roomIds(): string[] {
+    const rooms = new Set<string>()
+    for (const key of this.table.keys()) {
+      const roomId = parseChunkKey(key)?.roomId
+      if (roomId !== undefined) rooms.add(roomId)
+    }
+    return [...rooms]
+  }
+
   /**
    * Append one post. The caller (room executor) has already allocated `seq` and validated size.
    * Head chunk full or absent → `create` a new record; otherwise `update` the head chunk.
@@ -117,6 +127,22 @@ export class PostChunks {
     }
     chunks.sort((a, b) => a.chunk - b.chunk)
     return chunks.flatMap(chunk => chunk.posts)
+  }
+
+  /**
+   * Design 002 R5: deletes every chunk record of the room and drops its in-memory index — left in
+   * place, a stale entry would send `patchCard` at a missing record (InternalError, not PostNotFound).
+   * Returns the number of records deleted; 0 for a room without chunks. A missing room is not an
+   * error here — the room row is the caller's business.
+   */
+  async deleteRoom(roomId: string): Promise<number> {
+    const keys = this.table.keys().filter((key) => parseChunkKey(key)?.roomId === roomId)
+    let deleted = 0
+    for (const key of keys) {
+      if (await this.table.delete(key)) deleted += 1
+    }
+    this.index.delete(roomId)
+    return deleted
   }
 
   /** Newest-last page: the `limit` posts before `beforeSeq` (default: everything up to the end). */

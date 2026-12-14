@@ -66,6 +66,10 @@ export function applySnapshot(state: ClientState, snapshot: StateDto, roomId?: s
     pending: [],
     error: undefined,
   }
+  // Design 002 fallback for a lost `removed` event (or a deletion that raced this fetch): the
+  // selected room is not in the snapshot's room list, so nothing is selected any more.
+  const selected = next.currentRoomId
+  if (selected !== undefined && !next.rooms.some((room) => room.id === selected)) next = dropRoom(next, selected)
   // Buffered change events bypass the watermark check (their seq already moved `lastSeq`).
   let expected = snapshot.atSeq
   for (const event of [...pending].sort((a, b) => a.seq - b.seq)) {
@@ -104,6 +108,7 @@ export function applyEvent(state: ClientState, event: SseEventDto): ClientState 
 }
 
 function applyChange(state: ClientState, event: Extract<SseEventDto, { type: 'change' }>): ClientState {
+  if (event.removed === true) return applyRemoved(state, event)
   const dirty = new Set(state.dirty)
   switch (event.kind) {
     case 'post':
@@ -137,6 +142,129 @@ function applyChange(state: ClientState, event: Extract<SseEventDto, { type: 'ch
       return { ...state, dirty, turns }
     }
   }
+}
+
+/**
+ * Design 002: a `removed` event means the record is gone for good (a deleted room / bot and the
+ * records that went with it). It never marks dirty — the refetch would 400 once per record and be
+ * retried five times — the record leaves the caches here instead.
+ */
+function applyRemoved(state: ClientState, event: Extract<SseEventDto, { type: 'change' }>): ClientState {
+  switch (event.kind) {
+    case 'room': return event.id === undefined ? state : dropRoom(state, event.id)
+    case 'bot': return event.id === undefined ? state : dropBot(state, event.id)
+    case 'turn': return dropTurn(state, event.id)
+    case 'item': return dropItem(state, event.id)
+    case 'dispatch': return dropDispatch(state, event.id)
+    case 'post': return event.roomId === undefined ? state : dropPosts(state, event.roomId)
+  }
+}
+
+function withoutKeys<K, V>(map: ReadonlyMap<K, V>, keys: readonly K[]): ReadonlyMap<K, V> {
+  if (!keys.some((key) => map.has(key))) return map
+  const next = new Map(map)
+  for (const key of keys) next.delete(key)
+  return next
+}
+
+function withoutKey<K, V>(map: ReadonlyMap<K, V>, key: K): ReadonlyMap<K, V> {
+  return withoutKeys(map, [key])
+}
+
+function withoutDirty(dirty: ReadonlySet<string>, keys: readonly string[]): ReadonlySet<string> {
+  let next: Set<string> | undefined
+  for (const key of keys) {
+    if (!dirty.has(key)) continue
+    next ??= new Set(dirty)
+    next.delete(key)
+  }
+  return next ?? dirty
+}
+
+/** The dirty marks of everything under `roomId`: a refetch of a deleted record can only fail. */
+function dirtyKeysOfRoom(state: ClientState, roomId: string): string[] {
+  const keys = [dirtyKey('room', roomId), dirtyKey('post', roomId)]
+  for (const [operationId, entry] of state.turns) if (entry.roomId === roomId) keys.push(dirtyKey('turn', operationId))
+  for (const item of state.items.get(roomId) ?? []) keys.push(dirtyKey('item', item.id))
+  for (const dispatch of state.dispatches) if (dispatch.roomId === roomId) keys.push(dirtyKey('dispatch', dispatch.id))
+  return keys
+}
+
+/**
+ * The room leaves the list; when it is the selected one, the selection and everything cached for
+ * it go too (posts / items / turns / quotes / dispatches) — the centre column falls back to 「选择左侧房间」.
+ */
+export function dropRoom(state: ClientState, roomId: string): ClientState {
+  const current = state.currentRoomId === roomId
+  const posts = withoutKey(state.posts, roomId)
+  const items = withoutKey(state.items, roomId)
+  const quotes = withoutKey(state.quotes, roomId)
+  const ownTurns = [...state.turns].filter(([, entry]) => entry.roomId === roomId).map(([operationId]) => operationId)
+  const turns = ownTurns.length === 0 ? state.turns : withoutKeys(state.turns, ownTurns)
+  const rooms = state.rooms.some((room) => room.id === roomId) ? state.rooms.filter((room) => room.id !== roomId) : state.rooms
+  const dirty = withoutDirty(state.dirty, dirtyKeysOfRoom(state, roomId))
+  if (!current && rooms === state.rooms && posts === state.posts && items === state.items && quotes === state.quotes && turns === state.turns && dirty === state.dirty) return state
+  return {
+    ...state,
+    rooms,
+    posts,
+    items,
+    turns,
+    quotes,
+    dirty,
+    ...(current ? { currentRoomId: undefined, room: undefined, dispatches: NO_DISPATCHES } : {}),
+  }
+}
+
+/** The bot leaves the list; the selected room's roster drops it (a bot in a room is never deleted, this is the fallback). */
+export function dropBot(state: ClientState, botId: string): ClientState {
+  const bots = state.bots.some((bot) => bot.id === botId) ? state.bots.filter((bot) => bot.id !== botId) : state.bots
+  const dirty = withoutDirty(state.dirty, [dirtyKey('bot', botId)])
+  const room = state.room?.memberIds.includes(botId) === true
+    ? { ...state.room, memberIds: state.room.memberIds.filter((id) => id !== botId) }
+    : state.room
+  if (bots === state.bots && dirty === state.dirty && room === state.room) return state
+  return { ...state, bots, dirty, room }
+}
+
+function dropTurn(state: ClientState, operationId: string | undefined): ClientState {
+  if (operationId === undefined) return state
+  const turns = withoutKey(state.turns, operationId)
+  const dirty = withoutDirty(state.dirty, [dirtyKey('turn', operationId)])
+  if (turns === state.turns && dirty === state.dirty) return state
+  return { ...state, turns, dirty }
+}
+
+/** Items are cached per room; the event carries the item id only, so every room's list is searched. */
+function dropItem(state: ClientState, itemId: string | undefined): ClientState {
+  if (itemId === undefined) return state
+  const nextItems = new Map(state.items)
+  let changed = false
+  for (const [roomId, list] of state.items) {
+    if (!list.some((item) => item.id === itemId)) continue
+    nextItems.set(roomId, list.filter((item) => item.id !== itemId))
+    changed = true
+  }
+  const items = changed ? nextItems : state.items
+  const dirty = withoutDirty(state.dirty, [dirtyKey('item', itemId)])
+  if (items === state.items && dirty === state.dirty) return state
+  return { ...state, items, dirty }
+}
+
+function dropDispatch(state: ClientState, dispatchId: string | undefined): ClientState {
+  if (dispatchId === undefined) return state
+  const dispatches = state.dispatches.filter((dispatch) => dispatch.id !== dispatchId)
+  const dirty = withoutDirty(state.dirty, [dirtyKey('dispatch', dispatchId)])
+  if (dispatches.length === state.dispatches.length && dirty === state.dirty) return state
+  return { ...state, dispatches: dispatches.length === 0 ? NO_DISPATCHES : dispatches, dirty }
+}
+
+/** A deleted posts chunk names its room only; the room's cached posts cannot be told apart, so the list goes. */
+function dropPosts(state: ClientState, roomId: string): ClientState {
+  const posts = withoutKey(state.posts, roomId)
+  const dirty = withoutDirty(state.dirty, [dirtyKey('post', roomId)])
+  if (posts === state.posts && dirty === state.dirty) return state
+  return { ...state, posts, dirty }
 }
 
 function boardEntryOf(turn: TurnDto): TurnBoardEntryDto {

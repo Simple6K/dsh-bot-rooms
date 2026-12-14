@@ -54,6 +54,20 @@ export interface DispatchModule extends DispatchFacade {
    * Throws UnknownDispatch / AlreadyReported.
    */
   cancel(dispatchId: string, reason?: string | undefined): Promise<void>
+  /**
+   * Design 002 R4: every `running` dispatch of the room goes through `cancel` (the record is `failed`,
+   * the card `terminated`, the worker cancelled); the records stay for R5 to delete. A cancel that
+   * lost the race to a report is logged, never thrown.
+   */
+  cancelRoom(roomId: string): Promise<void>
+  /** Design 002 B3: the same for every `running` dispatch of the bot. */
+  cancelBot(botId: string): Promise<void>
+  /**
+   * Design 002 startup step 0: deletes every dispatch whose `roomId` is not in the set and releases
+   * its worker, budget timer and pending approvals. Returns the number of records deleted. Only `has`
+   * is read, when a record is judged (the startup sweep passes a live view of the `rooms` table).
+   */
+  purgeOrphans(roomIds: Pick<ReadonlySet<string>, 'has'>): Promise<number>
   /** 5.3: `running` records with no live worker after a restart become `unknown` (F14). */
   recover(): Promise<void>
   /**
@@ -240,6 +254,13 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     log('dispatch.settled', { dispatchId, state, reason })
   }
 
+  /** `cancelRoom` / `cancelBot`: each `running` dispatch goes through the human cancel path, one failure never stops the rest. */
+  const cancelRunning = async (pick: (record: DispatchRecord) => boolean, reason: string): Promise<void> => {
+    for (const record of table.list().filter((entry) => entry.state === 'running' && pick(entry))) {
+      await module.cancel(record.id, reason).catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: record.id, reason: String(error) }) })
+    }
+  }
+
   const module: DispatchModule = {
     get: (dispatchId) => {
       const record = table.get(dispatchId)
@@ -264,9 +285,17 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       const branch = `bot-rooms/${id}`
       // The pool slot is taken in memory before the first await; the record only counts once it exists.
       reservedSlots.set(id, botId)
+      let prepared: Awaited<ReturnType<GitWorktree['prepare']>> | undefined
+      let worktreeReturned = false
       try {
         // F10 / F11: a failing `git worktree add` fails the dispatch before any record, card or worker exists.
-        const prepared = await deps.worktree.prepare(repo, branch)
+        prepared = await deps.worktree.prepare(repo, branch)
+        // Design 002: this module is reached from the bot tools and the CLI, not through the room gate, and
+        // `git worktree add` takes seconds — the room or the bot may have been removed meanwhile (their
+        // R4 / B3 cancel only the dispatches that exist by then). Read again before any record exists, so a
+        // removed room or bot never gets a `running` record nor a worker; the catch below gives the worktree back.
+        if (deps.storage.rooms.get(input.roomId) === undefined) throw new BotRoomsError('RoomNotFound', input.roomId)
+        if (deps.bots.get(botId) === undefined) throw new BotRoomsError('BotNotFound', botId)
         const at = now()
         const record: DispatchRecord = {
           id, roomId: input.roomId, botId, ...(input.itemId === undefined ? {} : { itemId: input.itemId }), repo, task: input.task, branch,
@@ -284,6 +313,9 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
           const postId = await deps.enqueueSystem(input.roomId, {
             type: 'worker-card', roomId: input.roomId, dispatchId: id, task: input.task, branch, botId,
           })
+          // The room gate answers `undefined` for a room whose row went meanwhile (design 002 review B): no
+          // card exists, so the dispatch fails open like one whose card write failed — never `"undefined"` as a post id.
+          if (postId === undefined) throw new BotRoomsError('RoomNotFound', input.roomId)
           await withStorageRetry(() => table.update(id, (current) => ({ ...current, progressPostId: String(postId) })), retry)
           log('dispatch.start', { dispatchId: id, botId, repo, branch })
           if (deps.openWorker === undefined) {
@@ -310,6 +342,15 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
             await failOpen(`worker open failed: ${error instanceof Error ? error.message : String(error)}`)
             throw error
           }
+          // `openWorker` spawns a process and takes its time: the room or the bot may have been removed while it
+          // ran (design 002). Their cancel only reaches a session that is registered by then, and the record is
+          // purged right after, so the worker that appears here belongs to nobody — it is cancelled before the
+          // catch below gives its worktree back. The check and the registration share one synchronous step.
+          const current = table.get(id)
+          if (current === undefined || current.state !== 'running') {
+            await session.cancel('dispatch removed').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
+            throw new BotRoomsError(current === undefined ? 'UnknownDispatch' : 'AlreadyReported', id)
+          }
           workers.set(id, session)
           // F12: the budget is ours, so the dispatch and its card settle even when the adapter only aborts its prompt.
           const timer = setTimeout(() => {
@@ -326,9 +367,20 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
           // card enqueue and the progressPostId write fail the dispatch too, and a dispatch whose worker
           // never ran gives its worktree back (nothing was produced in it).
           if (table.get(id)?.state === 'running') await failOpen(`dispatch start failed: ${error instanceof Error ? error.message : String(error)}`)
-          await deps.worktree.remove(record.worktreePath).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
+          // `undefined` only when `prepare` itself failed: there is no worktree to give back then.
+          if (prepared !== undefined) {
+            worktreeReturned = true
+            await deps.worktree.remove(prepared.path).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
+          }
           throw error
         }
+      } catch (error) {
+        // A start that failed before its record existed (the second read of the room / the bot above) leaves
+        // one thing behind: the worktree. It goes back here, once.
+        if (!worktreeReturned && table.get(id) === undefined && prepared !== undefined) {
+          await deps.worktree.remove(prepared.path).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
+        }
+        throw error
       } finally {
         reservedSlots.delete(id)
       }
@@ -389,6 +441,35 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       const session = workers.get(dispatchId)
       await settleWithoutReport(dispatchId, 'failed', `cancelled by the human${reason === undefined || reason.trim().length === 0 ? '' : `: ${reason.trim()}`}`, 'terminated')
       if (session !== undefined) await session.cancel('cancelled by the human').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
+    },
+
+    async cancelRoom(roomId) {
+      await cancelRunning((record) => record.roomId === roomId, 'room removed')
+    },
+
+    async cancelBot(botId) {
+      await cancelRunning((record) => record.botId === botId, 'bot removed')
+    },
+
+    async purgeOrphans(roomIds) {
+      let purged = 0
+      for (const record of table.list()) {
+        if (roomIds.has(record.roomId)) continue
+        // The worker, its budget and its cards go before the record: a sink callback that lands after
+        // this reads no record and is a no-op (`settleWithoutReport` / `flush`).
+        const session = workers.get(record.id)
+        releaseWorker(record.id)
+        await cancelApprovalsOf(record.id, undefined)
+        const timer = timers.get(record.id)
+        if (timer !== undefined) clearTimeout(timer)
+        timers.delete(record.id)
+        buffered.delete(record.id)
+        if (session !== undefined) await session.cancel('room removed').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: record.id, reason: String(error) }) })
+        await withStorageRetry(() => table.delete(record.id), retry)
+        purged += 1
+        log('dispatch.purged', { dispatchId: record.id, roomId: record.roomId, state: record.state })
+      }
+      return purged
     },
 
     async recover() {

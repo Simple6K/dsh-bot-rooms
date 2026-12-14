@@ -88,6 +88,14 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
       case 'room.setReplyMode':
         await rooms.setReplyMode(command.roomId, command.mode, command.designatedBotId)
         return { type: 'void' }
+      // Design 002: both go straight to the Facade, never through a room executor (like `room.markRead`).
+      // RoomNotFound / BotNotFound / BotInRoom keep their codes (404 / 404 / 409).
+      case 'room.remove':
+        await rooms.remove(command.roomId)
+        return { type: 'void' }
+      case 'bot.remove':
+        await bots.remove(command.botId)
+        return { type: 'void' }
       case 'room.setDefaultWorkingDir':
         await rooms.setDefaultWorkingDir(command.roomId, command.path)
         return { type: 'void' }

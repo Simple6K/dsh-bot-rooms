@@ -14,7 +14,8 @@ import type { CommandDto } from '../../shared/protocol/commands.ts'
 
 const QUOTE: ReplyRefDto = { postId: 'p_7', botId: 'b1', name: 'Ada', excerpt: 'first answer' }
 const OTHER: ReplyRefDto = { postId: 'p_8', botId: 'b2', name: 'Bob', excerpt: 'later' }
-const snapshot: StateDto = { epoch: 'e', atSeq: 2, bots: [], rooms: [], posts: [], items: [], turns: [] }
+// r1 is listed, as a real `/state?roomId=r1` snapshot has it (design 002: a snapshot without the selected room clears the selection).
+const snapshot: StateDto = { epoch: 'e', atSeq: 2, bots: [], rooms: [{ id: 'r1', name: 'R1', memberCount: 0, replyMode: 'mentions', unread: 0, postCount: 0, lastSeq: 0 }], posts: [], items: [], turns: [] }
 
 test('one quote per room: a second pick replaces the first, another room has its own, clearing returns the same state when none is set', () => {
   let state = setQuote(initialClientState, 'r1', QUOTE)

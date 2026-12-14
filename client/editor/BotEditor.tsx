@@ -5,7 +5,8 @@
  * a model), the bot-level permission setting (`client/panel/PermissionFields.tsx`: unset by default
  * = nothing sent; mode / allow rules are sent to a Claude Code–family CLI only), SOUL.md
  * (≤ 8 000 code units, rejected above), MEMORY.md (read; an import replaces it as a whole) and a
- * skill import. Rendered in the right column of the main panel.
+ * skill import, and the delete entry (design 002: the red button at the bottom opens the confirm
+ * layer in the shell; the home directory stays). Rendered in the right column of the main panel.
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
@@ -18,7 +19,12 @@ import { PermissionFields } from '../panel/PermissionFields.tsx'
 import { permissionDraftOf, type PermissionDraft } from '../panel/permissionDraft.ts'
 import { useToast } from '../panel/toast.tsx'
 
-export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsTranslate }): ReactNode {
+export function BotEditor(props: {
+  readonly botId: string
+  readonly t: BotRoomsTranslate
+  /** Design 002: opens the confirm layer for this bot (the command itself is sent from there). */
+  readonly onRemove: (botId: string, botName: string) => void
+}): ReactNode {
   const botId = props.botId
   const bot = useClientState((state) => state.bots.find((entry) => entry.id === botId))
   const store = useClientStore()
@@ -118,6 +124,11 @@ export function BotEditor(props: { readonly botId: string; readonly t: BotRoomsT
           disabled={skillName.trim() === '' || skillText.trim() === ''}
           onClick={() => { void runCommand(store, notify, { type: 'bot.import', botId, skills: [{ name: skillName.trim(), content: skillText }] }, props.t, props.t('toast.skillSaved')) }}
         >{props.t('editor.importSkill')}</button>
+
+        {/* The delete entry sits apart at the very bottom: a danger action never shares a row with a save. */}
+        <div className="br-editor__danger">
+          <button type="button" className="br-btn br-btn--danger br-btn--sm" data-bot-rooms-remove-bot={botId} onClick={() => { props.onRemove(botId, bot.name) }}>{props.t('editor.deleteBot')}</button>
+        </div>
       </div>
     </section>
   )

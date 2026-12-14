@@ -21,6 +21,14 @@ test('invalidRequest and codes without a sentence quote the host detail without 
   assert.equal(refusalText(new TransportError(500, 'InternalError', 'InternalError'), t), 'error.host {"code":"InternalError","detail":"InternalError"}')
 })
 
+test('BotInRoom (design 002) names the rooms the host listed, without the bot id prefix; other shapes are shown as they are', () => {
+  assert.equal(refusalText(new TransportError(409, 'BotInRoom', 'BotInRoom: b1: 开发组、闲聊'), t), 'error.BotInRoom {"rooms":"开发组、闲聊"}')
+  assert.equal(refusalText(new TransportError(409, 'BotInRoom', 'BotInRoom: still somewhere'), t), 'error.BotInRoom {"rooms":"still somewhere"}')
+  // A room / bot another client deleted meanwhile reads as a sentence, not as `RoomNotFound: r1`.
+  assert.equal(refusalText(new TransportError(404, 'RoomNotFound', 'RoomNotFound: r1'), t), 'error.RoomNotFound')
+  assert.equal(refusalText(new TransportError(404, 'BotNotFound', 'BotNotFound: b1'), t), 'error.BotNotFound')
+})
+
 test('a failure without a host code keeps its own message', () => {
   assert.equal(refusalText(new TransportError(0, undefined, 'network error: ECONNREFUSED'), t), 'network error: ECONNREFUSED')
   assert.equal(refusalText(new TransportError(503, undefined), t), 'HTTP 503')

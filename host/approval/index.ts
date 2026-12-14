@@ -21,6 +21,8 @@ export interface ApprovalDeps {
 export interface ApprovalModule extends ApprovalFacade {
   /** The executor adds what the frozen `ApprovalMeta` lacks: where to enqueue and which tool a "always allow" names. */
   annotate(callId: string, detail: { readonly roomId: string; readonly toolName: string }): void
+  /** Design 002 R4': the bot is gone — its allowlist row goes with it (nothing else of a bot lives here). */
+  forgetBot(botId: string): Promise<void>
 }
 
 /** Outcome the card shows for a human decision (design 4.5 approval row). */
@@ -70,5 +72,9 @@ export function createApproval(deps: ApprovalDeps): ApprovalModule {
       await deps.enqueueSystem(detail.roomId, { type: 'approval-resolved', roomId: detail.roomId, callId, outcome: outcomeOf(decision), ...(meta.dispatchId === undefined ? {} : { dispatchId: meta.dispatchId }) })
     },
     isAllowed: (botId, toolName) => table.get(botId)?.tools.includes(toolName) ?? false,
+    // A missing row is fine: a bot that was never allowed anything has nothing to forget.
+    async forgetBot(botId) {
+      await withStorageRetry(() => table.delete(botId), retry)
+    },
   }
 }

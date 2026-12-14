@@ -14,6 +14,8 @@ export type BotRoomsLocaleKey =
   | 'shell.connecting' | 'shell.reconnecting' | 'shell.reconnect' | 'shell.failed'
   | 'shell.noItems' | 'shell.openItems' | 'shell.roomDefault' | 'shell.noRoomDefault' | 'shell.useRoomDefault' | 'shell.noWorkingDir'
   | 'shell.todo' | 'shell.postCount' | 'shell.storageUnavailable' | 'shell.designated' | 'tab.bot'
+  | 'shell.deleteRoom' | 'confirm.deleteRoomTitle' | 'confirm.deleteRoomBody' | 'confirm.deleteBotTitle' | 'confirm.deleteBotBody' | 'confirm.delete'
+  | 'editor.deleteBot' | 'toast.roomRemoved' | 'toast.botRemoved'
   | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent' | 'toast.dispatchCancelled'
   | 'toast.handoffRetrySent' | 'toast.resendSent'
   | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
@@ -43,6 +45,7 @@ export type BotRoomsLocaleKey =
   | 'error.MentionInvalid' | 'error.MentionAmbiguous' | 'error.GlobalTurnQueueFull' | 'error.RoomQueueFull' | 'error.NotMember' | 'error.RoomFull'
   | 'error.NameTaken' | 'error.RoomNameTaken' | 'error.TooManyBots' | 'error.TooManyRooms' | 'error.ItemNotFound' | 'error.AskClosed'
   | 'error.UnknownApproval' | 'error.AlreadyResolved' | 'error.AlreadyDecided' | 'error.TurnNotFound' | 'error.storageUnavailable'
+  | 'error.RoomNotFound' | 'error.BotNotFound' | 'error.BotInRoom'
   | 'error.BackendUnavailable' | 'error.invalidRequest' | 'error.host'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -95,6 +98,15 @@ export const DICTIONARY = {
     'shell.storageUnavailable': '存储不可用：请重启 dsh',
     'shell.designated': '指定成员：{name}',
     'tab.bot': 'Bot 设置',
+    'shell.deleteRoom': '删除房间',
+    'confirm.deleteRoomTitle': '删除房间「{name}」？',
+    'confirm.deleteRoomBody': '将删除这个房间的全部消息、回合、工单，无法恢复。',
+    'confirm.deleteBotTitle': '删除 Bot「{name}」？',
+    'confirm.deleteBotBody': '将从本插件删除这个 bot。它的家目录（人设 / 记忆 / 技能）会保留。',
+    'confirm.delete': '删除',
+    'editor.deleteBot': '删除 Bot',
+    'toast.roomRemoved': '已删除房间 {name}',
+    'toast.botRemoved': '已删除 Bot {name}',
     'toast.botCreated': '已创建 Bot {name}',
     'toast.roomCreated': '已创建房间 {name}',
     'toast.tooLong': '正文超过 16 000 字，未发送',
@@ -268,6 +280,9 @@ export const DICTIONARY = {
     'error.AlreadyResolved': '这次审批已经处理过了',
     'error.AlreadyDecided': '这次审批已经决定过了',
     'error.TurnNotFound': '回合不存在或已结束',
+    'error.RoomNotFound': '房间不存在或已删除',
+    'error.BotNotFound': 'Bot 不存在或已删除',
+    'error.BotInRoom': '这个 Bot 还在房间里，先移出再删：{rooms}',
     'error.storageUnavailable': '存储不可用：请重启 dsh',
     'error.BackendUnavailable': '这个 Bot 的后端不可用',
     'error.invalidRequest': '请求被拒绝：{detail}',
@@ -308,6 +323,15 @@ export const DICTIONARY = {
     'shell.storageUnavailable': 'Storage unavailable: restart dsh',
     'shell.designated': 'Designated: {name}',
     'tab.bot': 'Bot settings',
+    'shell.deleteRoom': 'Delete room',
+    'confirm.deleteRoomTitle': 'Delete room "{name}"?',
+    'confirm.deleteRoomBody': 'Every message, turn and item of this room will be deleted. This cannot be undone.',
+    'confirm.deleteBotTitle': 'Delete bot "{name}"?',
+    'confirm.deleteBotBody': 'This bot is removed from the plugin. Its home directory (persona / memory / skills) stays.',
+    'confirm.delete': 'Delete',
+    'editor.deleteBot': 'Delete bot',
+    'toast.roomRemoved': 'Room {name} deleted',
+    'toast.botRemoved': 'Bot {name} deleted',
     'toast.botCreated': 'Bot {name} created',
     'toast.roomCreated': 'Room {name} created',
     'toast.tooLong': 'Text over 16 000 characters; not sent',
@@ -481,6 +505,9 @@ export const DICTIONARY = {
     'error.AlreadyResolved': 'This approval was already resolved',
     'error.AlreadyDecided': 'This approval was already decided',
     'error.TurnNotFound': 'That turn does not exist or has ended',
+    'error.RoomNotFound': 'That room does not exist or was deleted',
+    'error.BotNotFound': 'That bot does not exist or was deleted',
+    'error.BotInRoom': 'This bot is still in these rooms; remove it from them first: {rooms}',
     'error.storageUnavailable': 'Storage unavailable: restart dsh',
     'error.BackendUnavailable': 'This bot\'s backend is unavailable',
     'error.invalidRequest': 'Refused: {detail}',

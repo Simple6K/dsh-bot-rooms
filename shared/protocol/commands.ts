@@ -61,6 +61,18 @@ export const PostCommandSchema = envelope('room.post', {
   /** The bot reply this post quotes (「引用」); the host refuses anything but a bot message of the same room. */
   replyToPostId: id.optional(),
 })
+/**
+ * Design 002: deletes a room and everything under it (posts, turns, items, mails, dispatch records);
+ * running turns and workers are cancelled first. Throws RoomNotFound. Never enters the executor —
+ * the API calls the Facade directly (like `room.markRead`).
+ */
+export const RemoveRoomCommandSchema = envelope('room.remove', { roomId: id })
+/**
+ * Design 002: deletes a bot's record, backend session and approval allowlist; its home directory
+ * (SOUL / MEMORY / skills) and history posts stay. Throws BotNotFound / BotInRoom (a member of any
+ * room cannot be removed). The message of a `BotInRoom` lists the room names.
+ */
+export const RemoveBotCommandSchema = envelope('bot.remove', { botId: id })
 export const MarkReadCommandSchema = envelope('room.markRead', { roomId: id })
 export const AddMemberCommandSchema = envelope('room.addMember', {
   roomId: id,
@@ -158,6 +170,7 @@ export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateBotCommandSchema, UpdateBotCommandSchema, ImportBotCommandSchema,
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
   RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema, SetMemberPermissionCommandSchema,
+  RemoveRoomCommandSchema, RemoveBotCommandSchema,
   RetryTurnCommandSchema, RetryHandoffCommandSchema, CancelDispatchCommandSchema,
   CreateItemCommandSchema, AnswerQuestionCommandSchema, ResendItemWakeCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
 ])
