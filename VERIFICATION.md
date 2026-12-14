@@ -311,3 +311,20 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 未验 / 边界：真实 `claude` CLI 仍未装（`claude-code` kind 只以 ccb-dev 代验）；worker 的子进程树不随 CLI 一起死（上面 ⑤ 的 ⚠️）；`cli-acp` bot 经 `dispatch` 动词派工只有假 ACP 用例（`tests/dispatch/worker-flow.test.ts`），真机未点。
 
 全量：`pnpm build` 0 错、`pnpm typecheck` 0 错、`pnpm test` 479 条（477 pass + 2 skip：`tests/real/ws-acp.test.ts` 的环境 skip）；真实 ccb-dev 用例 5 / 5 真实执行。本轮新增 6 条（stream-json ×4：F12 不报 / cancel 等子进程 / token 脱敏 / 用户旗标 + dispose 窗口，合并为 4 个 `it`；dispatch ×2：经真组合根的 F12、人工取消；cli-routes ×1：`dispatch` 动词）。测试日志里 token 形状的串为 0。
+
+## 桌面客户端验收（用户亲自操作）· 2026-12-14
+
+环境：桌面客户端 profile `desktop`（插件 link 到仓库），用户 11:34 重启后首次加载；代码为主分支 `f0a097b`（成员页控件为 `1b60ae5`）。真实 ccb-dev 2.7.1；bot `ccb-v2`、`CCB`（均为 ccb-dev）；房间「测试」（只回被@的）。依据：该房间帖子表的只读回看（`~/.dsh/storages/dsh_bot_rooms`）+ 用户结论「验收通过」。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 插件在桌面客户端加载 | ✅ | 重启后 CLI token 文件生成、房间与 bot 可建 |
+| 引用回复 | ✅ | 用户确认「引用是ok的」（`DECISIONS.md` Q） |
+| 不下发 → 用 CLI 本地配置 | ✅ 与设计一致（验收中曾被当成问题） | 11:49 两成员均「不下发」，ccb-v2 读 `~/.claude/settings.json` 等出 5 张审批卡：本地 `defaultMode` 是 default（`DECISIONS.md` U-5） |
+| 房间级 `bypassPermissions` 到达真实 CLI | ✅ | 13:35 ccb-v2 调 WebSearch 无卡；13:36 自述「实际生效的是 bypassPermissions」；同房间的 CCB（不下发）自述 default |
+| 房间级 `plan` 到达真实 CLI | ✅ | 13:40 成员页选 plan 后，ccb-v2 自述「当前处于计划模式」，只读搜索照做、无卡 |
+| 成员页「房间权限」直接列权限模式 | ✅ | 用户确认；`1b60ae5`，独立核对 PASS |
+
+未见 / 未验：worker 审批卡在真实客户端的往返（本次没有派工）；「指定成员」模式下的引用；bot 级权限设置在真实客户端（本次用的是房间级）。
+
+附：验收期间发现隔离 profile 与桌面客户端**共用同一份存储**（桌面端建的房间出现在隔离实例的表里）；隔离实例已关闭，桌面客户端是唯一写入方。

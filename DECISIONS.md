@@ -589,7 +589,7 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 | U-4 | 成员页「房间权限」下拉直接列权限模式（用户验收反馈，2026-12-14） | 用户原话：这个控件的意义是「这个房间里 bot 的权限」，应当是 default / acceptEdits / plan / dontAsk / auto / bypassPermissions 的多选一，而不是原来的「继承 / 不下发 / 房间专属设置」三选一再点进去。现在下拉分三组：用谁的设置（继承 bot 设置 / 不下发）· 这个房间里 bot 用的权限模式（六种，选中即存为该成员的房间设置 `{ inherit:false, settings }`，房间里已有的允许规则保留、只换模式）· 进阶（只设允许规则…，打开原来的模式 + 规则编辑器）。已有房间设置时多一个「允许规则…」按钮；房间模式是 bypass 时显示红色警示。主机侧与线格式不变 | `client/panel/permissionDraft.ts` `MEMBER_PERMISSION_CHOICES` / `memberChoiceOf` / `memberPermissionOf`；`client/tabs/MemberPermissionControl.tsx`；`tests/client-infra/permission-draft.test.ts`「the member 「房间权限」 select…」；静态渲染（react-dom/server）核过五种存储状态下的选项、按钮、警示与「生效」行 |
 | U-5 | 验收中「本地是 bypass 却出了审批卡」的结论（非缺陷） | 桌面客户端实测：bot 未设、房间两成员均为「不下发」→ 插件一个旗标都没传；ccb-dev 的包装脚本本身不带权限参数；`~/.ccb-dev/settings.json` 的 `permissions.defaultMode` 是 `default`、允许规则 0 条 → CLI 逐项确认，读 `~/.claude/settings.json` 这类配置文件也问（一个回合出了 5 张卡：Read / Grep / Glob / Bash env / Grep，均经房间允许）。「本地是 bypass」来自用户平时启动时带的跳过参数，插件按既定规则不替用户加。要 bypass 的正规入口：bot 或房间的权限模式选 `bypassPermissions` | 存储记录 `room_b98aceaf8c55` 的帖子时间线；`~/.ccb-dev/settings.json` 只读了 `permissions` 一个字段 |
 
-未做 / 边界：权限功能的真机场景（默认不下发、worker 审批卡进房间、总是允许、bot 级、房间级覆盖、房间级不下发、手写 bypass 旗标被拒）仍未在真实 dsh 界面里走过——用户要求亲自参与测试。
+真机：用户于 2026-12-14 在桌面客户端验收通过（不下发 / 房间级 bypass / 房间级 plan / 成员页模式下拉，`VERIFICATION.md`「桌面客户端验收」）。未做 / 边界：worker 审批卡进房间、总是允许、bot 级设置在真实客户端仍未走过；手写 bypass 旗标被拒只有自动化测试覆盖。
 
 ## X · cli-acp 会话进程泄漏：测试「永远跑不完」的根因（2026-12-14）
 
@@ -616,4 +616,4 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 | Q-5 | 界面 | bot 回复行悬停出现「❝ 引用」（键盘 focus 也显示）；输入框上方引用条（作者 + 摘要 + 取消），选中后光标进输入框；发出的帖子顶部显示引用块，点击跳回原消息并高亮（复用工单页的 `scrollToPost`），原帖未加载时提示 | `client/stream/Stream.tsx:164` `QuoteBlock`；`client/panel/Composer.tsx`；`client/store/{state,reducer,controller}.ts` 的 `quotes`（每房间一条草稿，换房间保留，发送后清除）；`client/styles.css` `.br-quote*` |
 | Q-6 | 测试与审查 | 领域 13 条、组合根 6 条、协议 2 条、客户端 3 条；独立审查 PASS（另跑 7 条对抗用例：跨房间、并发引用、幂等重放、旧记录解析、帖子大小上限） | `tests/domain/quote.test.ts`、`tests/app/quote.test.ts`、`tests/client-infra/quote-draft.test.ts`、`tests/protocol/commands-dto.test.ts` |
 
-未做 / 边界：① 界面只在隔离 profile 的真实客户端里核过加载与交互的前半段（悬停出按钮、点击出引用条、提示变「将唤醒：X（引用）」、光标进输入框、取消后消失；截图 `/tmp/quote-smoke-*.png`）；**发出后的引用块、点击跳回原消息、真实 bot 对引用的回答还没看过**——交给用户验收；② 只能引用 bot 的消息，自己的消息暂不可引用；③ 被引用的回复里若含 `</quoted_post>` 字样会原样重复，与已有的 `<quoted_room_history>` 同一暴露面；④ 触屏设备没有悬停，按钮只能靠键盘 focus 到达。
+未做 / 边界：① 界面只在隔离 profile 的真实客户端里核过加载与交互的前半段（悬停出按钮、点击出引用条、提示变「将唤醒：X（引用）」、光标进输入框、取消后消失；截图 `/tmp/quote-smoke-*.png`）；发出后的引用块、真实 bot 对引用的回答已由用户在桌面客户端验收通过（2026-12-14，`VERIFICATION.md`「桌面客户端验收」）；点击跳回原消息用户未单独反馈；② 只能引用 bot 的消息，自己的消息暂不可引用；③ 被引用的回复里若含 `</quoted_post>` 字样会原样重复，与已有的 `<quoted_room_history>` 同一暴露面；④ 触屏设备没有悬停，按钮只能靠键盘 focus 到达。
