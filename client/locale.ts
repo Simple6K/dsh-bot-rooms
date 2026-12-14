@@ -36,7 +36,8 @@ export type BotRoomsLocaleKey =
   | 'items.status.planned' | 'items.status.working' | 'items.status.waiting' | 'items.status.needs_you' | 'items.status.done' | 'items.status.canceled'
   | 'items.link.dispatch' | 'items.link.pr' | 'items.link.url' | 'items.link.file'
   | 'members.setDefault' | 'members.clearDefault' | 'members.defaultHint' | 'members.paused' | 'members.removeHint' | 'members.remove' | 'members.add' | 'members.full'
-  | 'members.roomPermission' | 'members.perm.inherit' | 'members.perm.none' | 'members.perm.settings' | 'members.permUnsaved' | 'members.permEdit'
+  | 'members.roomPermission' | 'members.perm.inherit' | 'members.perm.none' | 'members.permUnsaved'
+  | 'members.permGroup.source' | 'members.permGroup.mode' | 'members.permGroup.rules' | 'members.perm.rules' | 'members.permRules'
   | 'members.permEffective.room' | 'members.permEffective.bot' | 'members.permEffective.none'
   | 'toast.permissionSaved' | 'toast.permissionCleared' | 'toast.memberPermissionSaved' | 'toast.memberPermissionInherited' | 'toast.memberPermissionNone'
   | 'error.MentionInvalid' | 'error.MentionAmbiguous' | 'error.GlobalTurnQueueFull' | 'error.RoomQueueFull' | 'error.NotMember' | 'error.RoomFull'
@@ -242,9 +243,12 @@ export const DICTIONARY = {
     'members.roomPermission': '房间权限',
     'members.perm.inherit': '继承 bot 设置',
     'members.perm.none': '不下发（用 CLI 本地配置）',
-    'members.perm.settings': '房间专属设置',
+    'members.permGroup.source': '用谁的设置',
+    'members.permGroup.mode': '这个房间里 bot 用的权限模式',
+    'members.permGroup.rules': '进阶',
+    'members.perm.rules': '只设允许规则…',
     'members.permUnsaved': '尚未保存',
-    'members.permEdit': '编辑',
+    'members.permRules': '允许规则…',
     'members.permEffective.room': '生效：房间设置',
     'members.permEffective.bot': '生效：bot 设置',
     'members.permEffective.none': '生效：未下发，使用 CLI 本地配置',
@@ -452,9 +456,12 @@ export const DICTIONARY = {
     'members.roomPermission': 'Room permission',
     'members.perm.inherit': 'Inherit the bot setting',
     'members.perm.none': 'Send nothing (CLI local config)',
-    'members.perm.settings': 'Room-specific setting',
+    'members.permGroup.source': 'Whose setting',
+    'members.permGroup.mode': 'Permission mode of the bot in this room',
+    'members.permGroup.rules': 'Advanced',
+    'members.perm.rules': 'Allow rules only…',
     'members.permUnsaved': 'Not saved yet',
-    'members.permEdit': 'Edit',
+    'members.permRules': 'Allow rules…',
     'members.permEffective.room': 'Effective: room setting',
     'members.permEffective.bot': 'Effective: bot setting',
     'members.permEffective.none': 'Effective: nothing sent; the CLI\'s local configuration',

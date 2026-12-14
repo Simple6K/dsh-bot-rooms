@@ -58,16 +58,21 @@ test('two settings are the same edit when mode and rules match (a duplicated rul
   assert.equal(samePermissionSettings(undefined, { mode: 'default' }), false, 'an explicit mode is a setting, not "unset"')
 })
 
-test('the member tri-state: three choices in a fixed order; the stored value maps to one of them and back', () => {
-  assert.deepEqual([...MEMBER_PERMISSION_CHOICES], ['inherit', 'none', 'settings'])
+test('the member 「房间权限」 select: the two sources, then every permission mode, then rules only; the stored value maps to one and back', () => {
+  assert.deepEqual([...MEMBER_PERMISSION_CHOICES], ['inherit', 'none', 'default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions', 'rules'])
   assert.equal(memberChoiceOf(undefined), 'inherit', 'a member without an entry inherits')
   assert.equal(memberChoiceOf({ inherit: true }), 'inherit')
   assert.equal(memberChoiceOf({ inherit: false }), 'none')
-  assert.equal(memberChoiceOf({ inherit: false, settings: { mode: 'plan' } }), 'settings')
+  assert.equal(memberChoiceOf({ inherit: false, settings: { mode: 'plan' } }), 'plan', 'a stored room mode is what the select shows')
+  assert.equal(memberChoiceOf({ inherit: false, settings: { allow: ['Edit'] } }), 'rules', 'rules without a mode read as the rules entry')
+  assert.equal(memberChoiceOf({ inherit: false, settings: {} }), 'rules')
   assert.deepEqual(memberPermissionOf('inherit', undefined), { inherit: true })
   assert.deepEqual(memberPermissionOf('none', undefined), { inherit: false })
-  assert.deepEqual(memberPermissionOf('settings', { allow: ['Edit'] }), { inherit: false, settings: { allow: ['Edit'] } })
-  assert.equal(memberPermissionOf('settings', undefined), undefined, 'an empty room setting has no wire value: the row saves it as inherit instead')
+  // Picking a mode saves it at once as this member's room setting and keeps the rules the room already stores.
+  assert.deepEqual(memberPermissionOf('bypassPermissions', undefined), { inherit: false, settings: { mode: 'bypassPermissions' } })
+  assert.deepEqual(memberPermissionOf('auto', { mode: 'plan', allow: ['Edit', 'Bash(git:*)'] }), { inherit: false, settings: { allow: ['Edit', 'Bash(git:*)'], mode: 'auto' } })
+  assert.equal(memberPermissionOf('rules', undefined), undefined, 'rules without a stored setting have no wire value: the row opens its editor instead')
+  assert.deepEqual(memberPermissionOf('rules', { allow: ['Edit'] }), { inherit: false, settings: { allow: ['Edit'] } })
 })
 
 test('the 「生效」 source follows the three-level rule: room replaces bot, 「不下发」 beats both, nothing set = nothing sent', () => {
@@ -102,7 +107,8 @@ test('both locales carry every key the permission forms and the worker badge ren
     'editor.permission', 'editor.permissionKindOnly', 'editor.permissionUnset', 'editor.permissionMode', 'editor.permissionMode.unset', 'editor.permissionBypassWarn', 'editor.permissionAllow',
     'editor.permissionRuleInvalid', 'editor.permissionTooMany', 'editor.permissionInvalid', 'editor.permissionSave', 'editor.permissionClear', 'editor.permissionCurrent',
     'editor.permissionSummaryMode', 'editor.permissionSummaryAllow',
-    'members.roomPermission', 'members.perm.inherit', 'members.perm.none', 'members.perm.settings', 'members.permUnsaved', 'members.permEdit',
+    'members.roomPermission', 'members.perm.inherit', 'members.perm.none', 'members.permUnsaved',
+    'members.permGroup.source', 'members.permGroup.mode', 'members.permGroup.rules', 'members.perm.rules', 'members.permRules',
     'members.permEffective.room', 'members.permEffective.bot', 'members.permEffective.none',
     'toast.permissionSaved', 'toast.permissionCleared', 'toast.memberPermissionSaved', 'toast.memberPermissionInherited', 'toast.memberPermissionNone',
     'card.workerApprovalTitle',

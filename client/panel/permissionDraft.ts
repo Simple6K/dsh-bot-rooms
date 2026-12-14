@@ -1,7 +1,8 @@
 /**
  * Permission settings as the forms edit them (product rule `shared/protocol/permission.ts`): a bot-level
- * setting (`mode` + `allow` rules, one per line in the textarea) and a room member's tri-state (inherit the
- * bot's setting / send nothing / room-specific setting). Pure draft ↔ wire mapping, the same role
+ * setting (`mode` + `allow` rules, one per line in the textarea) and a room member's choice (inherit the
+ * bot's setting / send nothing / a permission mode of its own in this room / allow rules only). Pure draft ↔
+ * wire mapping, the same role
  * `agentDraft.ts` plays for the backend binding; `PermissionFields.tsx` (editor) and `MembersTab.tsx` render it.
  *
  * Nothing here decides what is sent: `effectivePermission` (`shared/domain/permissions.ts`) is the one rule the
@@ -85,21 +86,32 @@ export function permissionSummary(settings: AgentPermissionSettings, t: BotRooms
   return parts.join(' · ')
 }
 
-/** The three states a member row offers; `inherit` is also how a room setting is cleared. */
-export type MemberPermissionChoice = 'inherit' | 'none' | 'settings'
+/**
+ * What the member row's 「房间权限」 select offers, in this order: where the setting comes from (inherit the
+ * bot's / send nothing), then the permission mode this bot runs with in this room — the room's own setting,
+ * saved the moment it is picked — and last 「只设允许规则」 for a room setting that holds rules without a mode.
+ * `inherit` is also how a room setting is cleared.
+ */
+export type MemberPermissionChoice = 'inherit' | 'none' | AgentPermissionMode | 'rules'
 
-export const MEMBER_PERMISSION_CHOICES: readonly MemberPermissionChoice[] = Object.freeze(['inherit', 'none', 'settings'])
+export const MEMBER_PERMISSION_CHOICES: readonly MemberPermissionChoice[] = Object.freeze(['inherit', 'none', ...AGENT_PERMISSION_MODES, 'rules'])
 
 export function memberChoiceOf(permission: MemberPermission | undefined): MemberPermissionChoice {
   if (permission === undefined || permission.inherit) return 'inherit'
-  return 'settings' in permission ? 'settings' : 'none'
+  if (!('settings' in permission)) return 'none'
+  return permission.settings.mode ?? 'rules'
 }
 
-/** The wire tri-state of a choice; `settings` without a complete setting has no wire value (the row keeps its save disabled). */
+/**
+ * The wire value of a pick. A mode keeps the rules the room already stores for this member and replaces only
+ * the mode; `rules` without a stored setting has no wire value (the row opens its editor instead of saving).
+ */
 export function memberPermissionOf(choice: MemberPermissionChoice, settings: AgentPermissionSettings | undefined): MemberPermission | undefined {
   if (choice === 'inherit') return { inherit: true }
   if (choice === 'none') return { inherit: false }
-  return settings === undefined ? undefined : { inherit: false, settings }
+  if (choice === 'rules') return settings === undefined ? undefined : { inherit: false, settings }
+  const { mode: _previous, ...rest } = settings ?? {}
+  return { inherit: false, settings: { ...rest, mode: choice } }
 }
 
 /** Where the effective value of a member comes from; the values are `effectivePermission`'s, the source is the row's. */

@@ -1,15 +1,17 @@
 /**
- * 「房间权限」 of one member row (product rule: room level → bot level → nothing sent): a compact tri-state
- * select — inherit the bot's setting / send nothing / a room-specific setting — and one line saying where the
- * effective value comes from. 「继承」 and 「不下发」 are one command each on pick; 「房间专属设置」 expands the
- * mode + allow editor inline with its own save (a stored room setting gets an 「编辑」 button to reopen it).
+ * 「房间权限」 of one member row (product rule: room level → bot level → nothing sent; the user's reading of the
+ * control, 2026-12-14: 「这个房间里 bot 的权限」). The select lists, in order: inherit the bot's setting / send
+ * nothing / each permission mode / allow rules only. A pick is one command: a mode is saved at once as this
+ * member's room setting (the rules the room already stores for it are kept); 「允许规则」 opens the mode + allow
+ * editor inline with its own save. One line under the control says where the effective value comes from.
  * The row is narrow (the right column of the main panel) and wide in the better-sidebar tab (≈ 680 px): nothing
  * here sets a fixed width, rows wrap, so neither column can overflow.
  */
 import { useState, type ReactNode } from 'react'
+import { AGENT_PERMISSION_MODES } from '../../shared/protocol/enums.ts'
 import type { BotDto } from '../../shared/protocol/dto.ts'
 import type { AgentPermissionSettings, MemberPermission } from '../../shared/protocol/permission.ts'
-import type { BotRoomsTranslate } from '../locale.ts'
+import type { BotRoomsLocaleKey, BotRoomsTranslate } from '../locale.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { PermissionSettingFields, permissionDraftProblem, samePermissionDraft } from '../panel/PermissionFields.tsx'
 import {
@@ -19,14 +21,11 @@ import {
 import { useToast } from '../panel/toast.tsx'
 import { useClientStore } from '../store/react.tsx'
 
-const CHOICE_LABEL = {
-  inherit: 'members.perm.inherit',
-  none: 'members.perm.none',
-  settings: 'members.perm.settings',
-} as const satisfies Record<MemberPermissionChoice, string>
-
 const storedSettingsOf = (stored: MemberPermission | undefined): AgentPermissionSettings | undefined =>
   stored !== undefined && !stored.inherit && 'settings' in stored ? stored.settings : undefined
+
+const TOAST_OF = (choice: MemberPermissionChoice): BotRoomsLocaleKey =>
+  choice === 'inherit' ? 'toast.memberPermissionInherited' : choice === 'none' ? 'toast.memberPermissionNone' : 'toast.memberPermissionSaved'
 
 export function MemberPermissionControl(props: {
   readonly roomId: string
@@ -39,10 +38,10 @@ export function MemberPermissionControl(props: {
   const { notify } = useToast()
   const storedSettings = storedSettingsOf(stored)
   const storedChoice = memberChoiceOf(stored)
-  // 「房间专属设置」 opens the editor; the draft starts from what the room stores for this member.
+  // The rules editor opens with the draft starting from what the room stores for this member.
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<PermissionDraft>(permissionDraftOf(storedSettings))
-  const choice: MemberPermissionChoice = editing ? 'settings' : storedChoice
+  const choice: MemberPermissionChoice = editing ? 'rules' : storedChoice
   const problem = permissionDraftProblem(draft, t)
   const applies = permissionAppliesTo(bot.agent.kind)
   const set = async (permission: MemberPermission, done: string): Promise<boolean> =>
@@ -57,14 +56,14 @@ export function MemberPermissionControl(props: {
   }
   const pick = (next: MemberPermissionChoice): void => {
     if (next === choice) return
-    if (next === 'settings') {
+    if (next === 'rules') {
       open()
       return
     }
-    const permission = memberPermissionOf(next, undefined)
+    const permission = memberPermissionOf(next, storedSettings)
     if (permission === undefined) return
     close()
-    void set(permission, t(next === 'inherit' ? 'toast.memberPermissionInherited' : 'toast.memberPermissionNone'))
+    void set(permission, t(TOAST_OF(next)))
   }
   const save = async (): Promise<void> => {
     const result = permissionSettingsOf(draft)
@@ -75,6 +74,7 @@ export function MemberPermissionControl(props: {
     if (accepted) close()
   }
   const source = permissionSource(bot, stored)
+  const nothingStored = storedChoice === 'inherit' || storedChoice === 'none'
   return (
     <div className="br-member__perm br-perm" data-bot-rooms-member-permission={bot.id} data-bot-rooms-member-permission-choice={storedChoice}>
       <div className="br-perm__row">
@@ -88,14 +88,24 @@ export function MemberPermissionControl(props: {
             if ((MEMBER_PERMISSION_CHOICES as readonly string[]).includes(picked)) pick(picked as MemberPermissionChoice)
           }}
         >
-          {MEMBER_PERMISSION_CHOICES.map((option) => <option key={option} value={option} data-bot-rooms-member-permission-option={option}>{t(CHOICE_LABEL[option])}</option>)}
+          <optgroup label={t('members.permGroup.source')}>
+            <option value="inherit" data-bot-rooms-member-permission-option="inherit">{t('members.perm.inherit')}</option>
+            <option value="none" data-bot-rooms-member-permission-option="none">{t('members.perm.none')}</option>
+          </optgroup>
+          <optgroup label={t('members.permGroup.mode')}>
+            {AGENT_PERMISSION_MODES.map((mode) => <option key={mode} value={mode} data-bot-rooms-member-permission-option={mode}>{t(`editor.permissionMode.${mode}`)}</option>)}
+          </optgroup>
+          <optgroup label={t('members.permGroup.rules')}>
+            <option value="rules" data-bot-rooms-member-permission-option="rules">{t('members.perm.rules')}</option>
+          </optgroup>
         </select>
-        {editing && storedChoice !== 'settings' ? <span className="br-dim br-perm__unsaved" data-bot-rooms-member-permission-unsaved="">{t('members.permUnsaved')}</span> : null}
-        {/* A stored room setting shows as picked already, so the select cannot reopen its editor: a button does. */}
-        {!editing && storedChoice === 'settings' ? (
-          <button type="button" className="br-btn br-btn--ghost br-btn--sm" data-bot-rooms-member-permission-edit="" onClick={open}>{t('members.permEdit')}</button>
+        {editing && nothingStored ? <span className="br-dim br-perm__unsaved" data-bot-rooms-member-permission-unsaved="">{t('members.permUnsaved')}</span> : null}
+        {/* A stored room setting is already what the select shows, so picking it again cannot open the editor: a button does. */}
+        {!editing && !nothingStored ? (
+          <button type="button" className="br-btn br-btn--ghost br-btn--sm" data-bot-rooms-member-permission-edit="" onClick={open}>{t('members.permRules')}</button>
         ) : null}
       </div>
+      {!editing && storedSettings?.mode === 'bypassPermissions' ? <div className="br-hint br-hint--danger br-perm__problem">{t('editor.permissionBypassWarn')}</div> : null}
       {editing ? (
         <>
           <PermissionSettingFields draft={draft} onChange={setDraft} t={t} compact />
