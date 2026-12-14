@@ -93,6 +93,7 @@ dsh plugin --profile desktop remove dsh-bot-rooms                   # uninstall:
 dsh's Desktop README asks to fully quit the application before any `dsh plugin --profile desktop` package operation; the command itself only requires the profile to exist and serializes writes with the profile lock, so the install above was done with the application running and only changed files on disk — the running application was neither quit nor restarted, and it keeps the plugins it loaded at startup until it is reopened.
 
 ## Documents
+- `verification/`, `docs/verification/` — acceptance screenshots and raw logs; kept private, not in this repository (the text record in `VERIFICATION.md` names what each one showed).
 
 - `DECISIONS.md` — every decision with its dsh / better-sidebar evidence line (`path:line`).
 - `VERIFICATION.md` — what was verified, how, and the open real-machine checks.

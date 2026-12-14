@@ -1,5 +1,8 @@
 # VERIFICATION
 
+> Screenshots and raw session logs referenced below are not published: they show the desktop UI of the machine the acceptance ran on. The text record is complete on its own.
+
+
 > What was verified, how, and what still needs a real dsh / browser. One section per slice; every
 > ✅ row names the command or the file that proves it. Real-machine evidence: `docs/verification/smoke-2026-12-09/`
 > (`smoke-http.txt` = the HTTP / SSE session, `dsh-startup.log` = dsh's own output; the launch token is masked).

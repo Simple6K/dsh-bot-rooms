@@ -2,3 +2,7 @@ node_modules/
 lib/
 *.tsbuildinfo
 .DS_Store
+
+# Acceptance screenshots and raw session logs stay private (they show the desktop UI of the machine that ran them).
+verification/
+docs/verification/
