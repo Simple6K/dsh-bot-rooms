@@ -9,6 +9,7 @@ import type { AgentKind, AgentPermissionMode, WorkerCardState } from '../shared/
 export type BotRoomsLocaleKey =
   | 'panel' | 'tab.items' | 'tab.members'
   | 'shell.newRoom' | 'shell.bots' | 'shell.newBot' | 'shell.pickRoom' | 'shell.noRooms' | 'shell.noBots'
+  | 'shell.rooms' | 'shell.resizeRail' | 'shell.resizeRight' | 'shell.openRail' | 'shell.openRight'
   | 'shell.noMessages' | 'shell.streamTodo' | 'shell.composerPlaceholder' | 'shell.composerHint' | 'shell.send'
   | 'shell.memberCount' | 'shell.replyModeHint' | 'shell.mode.mentions' | 'shell.mode.bot' | 'shell.mode.all'
   | 'shell.connecting' | 'shell.reconnecting' | 'shell.reconnect' | 'shell.failed'
@@ -70,6 +71,11 @@ export const DICTIONARY = {
     'shell.newRoom': '＋ 房间',
     'shell.bots': 'Bots',
     'shell.newBot': '＋ 新建',
+    'shell.rooms': '房间',
+    'shell.resizeRail': '拖动调整左栏宽度（双击恢复默认，回车折叠或展开）',
+    'shell.resizeRight': '拖动调整右栏宽度（双击恢复默认，回车折叠或展开）',
+    'shell.openRail': '展开左栏',
+    'shell.openRight': '展开右栏',
     'shell.pickRoom': '选择左侧房间开始群聊',
     'shell.noRooms': '还没有房间',
     'shell.noBots': '还没有 Bot',
@@ -295,6 +301,11 @@ export const DICTIONARY = {
     'shell.newRoom': '+ Room',
     'shell.bots': 'Bots',
     'shell.newBot': '+ New',
+    'shell.rooms': 'Rooms',
+    'shell.resizeRail': 'Drag to resize the left pane (double-click restores the default, Enter folds or unfolds)',
+    'shell.resizeRight': 'Drag to resize the right pane (double-click restores the default, Enter folds or unfolds)',
+    'shell.openRail': 'Open the left pane',
+    'shell.openRight': 'Open the right pane',
     'shell.pickRoom': 'Pick a room on the left to start',
     'shell.noRooms': 'No rooms yet',
     'shell.noBots': 'No bots yet',

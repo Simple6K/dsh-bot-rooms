@@ -1,16 +1,16 @@
 /**
- * Main panel: the prototype's three columns (dsh-bots-prototype.html L285-L320) over the client
- * store — left rail (rooms + bots, creation forms), centre (room header, stream, composer), right
- * column (the two tab bodies, ADR-2, plus the bot editor). Toasts and the connection banner sit on top;
+ * Main panel: three columns over the client store — left rail (a 「房间 | Bots」 tab bar over one list,
+ * with the creation form of the active tab), centre (room header, stream, composer), right column (the
+ * two tab bodies, ADR-2, plus the bot editor). Both side panes are dragged by a separator between the
+ * columns and collapse to an edge strip (`./widths.ts`). Toasts and the connection banner sit on top;
  * the delete confirm layer (design 002) covers everything while it is open.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
-import { selectWorkerRunning } from '../store/reducer.ts'
 import { BotEditor } from '../editor/BotEditor.tsx'
 import { agentNameOf, isExternalAgentKind } from '../panel/agentDraft.ts'
 import { Composer } from '../panel/Composer.tsx'
@@ -22,10 +22,17 @@ import { ToastProvider, useToast } from '../panel/toast.tsx'
 import { Stream } from '../stream/Stream.tsx'
 import { ItemsTab } from '../tabs/ItemsTab.tsx'
 import { MembersTab } from '../tabs/MembersTab.tsx'
+import { botsLight, botLight, type Light } from './botLight.ts'
+import { browserStorage, clamp, columnWidth, DEFAULT_WIDTHS, KEY_STEP, dragPane, loadWidths, maxOf, minOf, saveWidths, solveWidths, type PaneSide, type PaneWidths } from './widths.ts'
 
 export type RightTab = 'items' | 'members' | 'bot'
 
 const TAB_LABEL: Record<RightTab, 'tab.items' | 'tab.members' | 'tab.bot'> = { items: 'tab.items', members: 'tab.members', bot: 'tab.bot' }
+
+/** The left rail's two pages; the rail shows one list at a time, like the right column's tabs. */
+type LeftTab = 'rooms' | 'bots'
+
+const LEFT_LABEL: Record<LeftTab, 'shell.rooms' | 'shell.bots'> = { rooms: 'shell.rooms', bots: 'shell.bots' }
 
 export function BotRoomsShell(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
   return (
@@ -36,10 +43,15 @@ export function BotRoomsShell(props: { readonly ctx: Context; readonly t: BotRoo
 }
 
 function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
+  const [leftTab, setLeftTab] = useState<LeftTab>('rooms')
   const [rightTab, setRightTab] = useState<RightTab>('items')
   const [editorBotId, setEditorBotId] = useState<string | undefined>(undefined)
   const [removeTarget, setRemoveTarget] = useState<RemoveTarget | undefined>(undefined)
   const [removeBusy, setRemoveBusy] = useState(false)
+  // The widths the person chose (0 = collapsed); they survive a reload and a narrow frame.
+  const [widths, setWidths] = useState<PaneWidths>(() => loadWidths(browserStorage()))
+  const [dragging, setDragging] = useState<PaneSide | undefined>(undefined)
+  const [frameRef, frame] = useFrameWidth()
   const connection = useClientState((state) => state.connection)
   const attempt = useClientState((state) => state.reconnectAttempt)
   const error = useClientState((state) => state.error)
@@ -52,6 +64,29 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
     // A storage outage on the host reaches the browser as failing reads; say so once (F16).
     if (error !== undefined && error.includes('storageUnavailable')) notify(props.t('shell.storageUnavailable'), 'error')
   }, [error, notify, props.t])
+  useEffect(() => { saveWidths(widths, browserStorage()) }, [widths])
+  // What this frame can show; the preferred widths above are not rewritten by it.
+  const shown = solveWidths(widths, frame)
+  /** What a collapsed pane reopens to: the width it had when it was folded (the defaults before that). */
+  const lastOpen = useRef<PaneWidths>(DEFAULT_WIDTHS)
+  /** The pane's width when the current drag began: a drag that ends in a fold reopens at this, not at the minimum it passed through. */
+  const dragFrom = useRef<PaneWidths>(DEFAULT_WIDTHS)
+  const setPane = (side: PaneSide, width: number): void => {
+    setWidths((current) => current[side] === width ? current : side === 'rail' ? { rail: width, right: current.right } : { rail: current.rail, right: width })
+  }
+  const collapsePane = (side: PaneSide, from: number): void => {
+    if (from > 0) lastOpen.current = { rail: side === 'rail' ? from : lastOpen.current.rail, right: side === 'right' ? from : lastOpen.current.right }
+    setPane(side, 0)
+  }
+  const expandPane = (side: PaneSide): void => { setPane(side, clamp(lastOpen.current[side], 0, maxOf(shown, frame, side))) }
+  const dragPaneTo = (side: PaneSide, width: number): void => {
+    if (width > 0) setPane(side, width)
+    else collapsePane(side, dragFrom.current[side])
+  }
+  const togglePane = (side: PaneSide): void => {
+    if (shown[side] === 0) expandPane(side)
+    else collapsePane(side, shown[side])
+  }
   const target = removeTarget
   const targetGone = target === undefined ? false
     : target.kind === 'room' ? !rooms.some((room) => room.id === target.id) : !bots.some((bot) => bot.id === target.id)
@@ -68,7 +103,11 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
       setRemoveBusy(false)
     }
   }, [editorBotGone, targetGone])
-  const pickTab = (tab: RightTab): void => { setRightTab(tab) }
+  const pickTab = (tab: RightTab): void => {
+    setRightTab(tab)
+    // A page of the right column is asked for while that column is folded away: it opens.
+    if (shown.right === 0) expandPane('right')
+  }
   const confirmRemove = (): void => {
     if (target === undefined) return
     const current = target
@@ -79,29 +118,67 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
     })
   }
   return (
-    <div className="br-root" data-bot-rooms-shell="">
+    <div className={dragging === undefined ? 'br-root' : 'br-root br--dragging'} data-bot-rooms-shell="">
       <ConnectionBanner connection={connection} attempt={attempt} error={error} t={props.t} onRetry={() => store.retryConnection()} />
-      <div className="br-main">
-        <LeftRail t={props.t} onEditBot={(botId) => { setEditorBotId(botId); pickTab('bot') }} onRemoveRoom={(room) => { setRemoveTarget({ kind: 'room', id: room.id, name: room.name }) }} />
+      <div className="br-main" ref={frameRef} style={{ gridTemplateColumns: `${columnWidth(shown.rail)}px minmax(0, 1fr) ${columnWidth(shown.right)}px` }}>
+        {shown.rail === 0 ? (
+          <Edge side="rail" label={props.t('shell.openRail')} onOpen={() => { expandPane('rail') }} />
+        ) : (
+          <LeftRail
+            t={props.t}
+            tab={leftTab}
+            onPickTab={setLeftTab}
+            onEditBot={(botId) => { setEditorBotId(botId); pickTab('bot') }}
+            onRemoveRoom={(room) => { setRemoveTarget({ kind: 'room', id: room.id, name: room.name }) }}
+          />
+        )}
+        <SplitHandle
+          side="rail"
+          value={shown.rail}
+          max={maxOf(shown, frame, 'rail')}
+          label={props.t('shell.resizeRail')}
+          style={{ left: columnWidth(shown.rail) }}
+          onDragStart={() => { setDragging('rail'); dragFrom.current = { ...shown } }}
+          onDrag={(width) => { dragPaneTo('rail', width) }}
+          onDragEnd={() => { setDragging(undefined) }}
+          onToggle={() => { togglePane('rail') }}
+          onReset={() => { setPane('rail', DEFAULT_WIDTHS.rail) }}
+        />
         <CenterColumn t={props.t} roomId={roomId} />
-        <aside className="br-right">
-          <div className="br-tabs" role="tablist">
-            <TabButton on={rightTab === 'items'} onClick={() => pickTab('items')} label={props.t(TAB_LABEL.items)} />
-            <TabButton on={rightTab === 'members'} onClick={() => pickTab('members')} label={props.t(TAB_LABEL.members)} />
-            {editorBotId !== undefined ? <TabButton on={rightTab === 'bot'} onClick={() => pickTab('bot')} label={props.t(TAB_LABEL.bot)} /> : null}
-          </div>
-          <div className="br-pane">
-            {rightTab === 'items' ? <ItemsTab ctx={props.ctx} t={props.t} /> : null}
-            {rightTab === 'members' ? <MembersTab ctx={props.ctx} t={props.t} /> : null}
-            {rightTab === 'bot' && editorBotId !== undefined ? (
-              <BotEditor
-                botId={editorBotId}
-                t={props.t}
-                onRemove={(botId, botName) => { setRemoveTarget({ kind: 'bot', id: botId, name: botName }) }}
-              />
-            ) : null}
-          </div>
-        </aside>
+        <SplitHandle
+          side="right"
+          value={shown.right}
+          max={maxOf(shown, frame, 'right')}
+          label={props.t('shell.resizeRight')}
+          style={{ right: columnWidth(shown.right) }}
+          onDragStart={() => { setDragging('right'); dragFrom.current = { ...shown } }}
+          onDrag={(width) => { dragPaneTo('right', width) }}
+          onDragEnd={() => { setDragging(undefined) }}
+          onToggle={() => { togglePane('right') }}
+          onReset={() => { setPane('right', DEFAULT_WIDTHS.right) }}
+        />
+        {shown.right === 0 ? (
+          <Edge side="right" label={props.t('shell.openRight')} onOpen={() => { expandPane('right') }} />
+        ) : (
+          <aside className="br-right">
+            <div className="br-tabs" role="tablist">
+              <TabButton on={rightTab === 'items'} onClick={() => pickTab('items')} label={props.t(TAB_LABEL.items)} tabId="items" />
+              <TabButton on={rightTab === 'members'} onClick={() => pickTab('members')} label={props.t(TAB_LABEL.members)} tabId="members" />
+              {editorBotId !== undefined ? <TabButton on={rightTab === 'bot'} onClick={() => pickTab('bot')} label={props.t(TAB_LABEL.bot)} tabId="bot" /> : null}
+            </div>
+            <div className="br-pane">
+              {rightTab === 'items' ? <ItemsTab ctx={props.ctx} t={props.t} /> : null}
+              {rightTab === 'members' ? <MembersTab ctx={props.ctx} t={props.t} /> : null}
+              {rightTab === 'bot' && editorBotId !== undefined ? (
+                <BotEditor
+                  botId={editorBotId}
+                  t={props.t}
+                  onRemove={(botId, botName) => { setRemoveTarget({ kind: 'bot', id: botId, name: botName }) }}
+                />
+              ) : null}
+            </div>
+          </aside>
+        )}
       </div>
       {target !== undefined ? (
         <ConfirmDialog
@@ -142,10 +219,118 @@ function ConnectionBanner(props: {
   )
 }
 
-function TabButton(props: { readonly on: boolean; readonly onClick: () => void; readonly label: string }): ReactNode {
+/**
+ * The width of the frame the three columns share. Unbounded until the first measure, so nothing is
+ * shrunk on the first render; a `resize` listener stands in where there is no ResizeObserver.
+ */
+function useFrameWidth(): readonly [RefObject<HTMLDivElement | null>, number] {
+  const ref = useRef<HTMLDivElement>(null)
+  const [frame, setFrame] = useState(Number.POSITIVE_INFINITY)
+  useEffect(() => {
+    const element = ref.current
+    if (element === null) return
+    const measure = (): void => { setFrame(element.clientWidth) }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => { window.removeEventListener('resize', measure) }
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => { observer.disconnect() }
+  }, [])
+  return [ref, frame]
+}
+
+/**
+ * The draggable line between the chat and one side pane (pointer capture: the drag continues outside
+ * the handle). Keyboard: arrows resize by `KEY_STEP` within the pane's range (an arrow toward the edge stops at the
+ * minimum; a folded pane is only opened by an arrow away from the edge, Enter or the edge strip), Enter folds or
+ * unfolds, double-click restores the default width.
+ */
+function SplitHandle(props: {
+  readonly side: PaneSide
+  /** The pane's shown width; 0 = collapsed. */
+  readonly value: number
+  readonly max: number
+  readonly label: string
+  readonly style: CSSProperties
+  readonly onDragStart: () => void
+  readonly onDrag: (width: number) => void
+  readonly onDragEnd: () => void
+  readonly onToggle: () => void
+  readonly onReset: () => void
+}): ReactNode {
+  const drag = useRef<{ readonly x: number; readonly width: number } | undefined>(undefined)
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return
+    drag.current = { x: event.clientX, width: props.value }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    props.onDragStart()
+  }
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
+    const start = drag.current
+    if (start === undefined) return
+    props.onDrag(dragPane(start.width, props.side === 'rail' ? event.clientX - start.x : start.x - event.clientX, props.side, props.max))
+  }
+  const onPointerEnd = (event: PointerEvent<HTMLDivElement>): void => {
+    if (drag.current === undefined) return
+    drag.current = undefined
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    props.onDragEnd()
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Enter') {
+      props.onToggle()
+      return
+    }
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    const toward = (event.key === 'ArrowRight' ? 1 : -1) * (props.side === 'rail' ? 1 : -1)
+    const next = props.value === 0
+      ? toward > 0 ? minOf(props.side) : 0
+      : clamp(props.value + toward * KEY_STEP, minOf(props.side), props.max)
+    props.onDrag(next)
+  }
   return (
-    <button type="button" role="tab" aria-selected={props.on} className={props.on ? 'br-tabs__tab br-tabs__tab--on' : 'br-tabs__tab'} onClick={props.onClick}>
+    <div
+      className={`br-handle br-handle--${props.side}`}
+      style={props.style}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={props.label}
+      aria-valuenow={props.value}
+      aria-valuemin={0}
+      aria-valuemax={props.max}
+      tabIndex={0}
+      data-bot-rooms-handle={props.side}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onDoubleClick={props.onReset}
+      onKeyDown={onKeyDown}
+    />
+  )
+}
+
+/** What a folded pane leaves: the strip the person clicks to open the pane again. */
+function Edge(props: { readonly side: PaneSide; readonly label: string; readonly onOpen: () => void }): ReactNode {
+  return (
+    <button type="button" className={`br-edge br-edge--${props.side}`} aria-label={props.label} title={props.label} data-bot-rooms-edge={props.side} onClick={props.onOpen}>
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {props.side === 'rail' ? <path d="M6 3.5 10.5 8 6 12.5" /> : <path d="M10 3.5 5.5 8 10 12.5" />}
+      </svg>
+    </button>
+  )
+}
+
+function TabButton(props: { readonly on: boolean; readonly onClick: () => void; readonly label: string; readonly tabId?: string | undefined; readonly badge?: string | undefined; readonly light?: Light | undefined }): ReactNode {
+  return (
+    <button type="button" role="tab" aria-selected={props.on} className={props.on ? 'br-tabs__tab br-tabs__tab--on' : 'br-tabs__tab'} onClick={props.onClick} data-tab={props.tabId}>
       {props.label}
+      {props.badge !== undefined ? <span className="br-tabs__badge">{props.badge}</span> : null}
+      {props.light !== undefined ? <i className={`br-st br-st--${props.light}`} aria-label={props.light} data-bot-rooms-light={props.light} /> : null}
     </button>
   )
 }
@@ -159,84 +344,79 @@ function TrashIcon(): ReactNode {
   )
 }
 
-function LeftRail(props: { readonly t: BotRoomsTranslate; readonly onEditBot: (botId: string) => void; readonly onRemoveRoom: (room: RoomSummaryDto) => void }): ReactNode {
+function LeftRail(props: {
+  readonly t: BotRoomsTranslate
+  readonly tab: LeftTab
+  readonly onPickTab: (tab: LeftTab) => void
+  readonly onEditBot: (botId: string) => void
+  readonly onRemoveRoom: (room: RoomSummaryDto) => void
+}): ReactNode {
   const rooms = useClientState((state) => state.rooms)
   const bots = useClientState((state) => state.bots)
   const currentRoomId = useClientState((state) => state.currentRoomId)
-  const turns = useClientState((state) => state.turns)
+  const unread = useClientState((state) => state.rooms.reduce((sum, room) => sum + room.unread, 0))
+  const light = useClientState(botsLight)
   const store = useClientStore()
   return (
     <aside className="br-rail">
-      <div className="br-railhead">
-        <h1 className="br-h1">{props.t('panel')}</h1>
-        <NewRoomForm t={props.t} />
+      {/* The same tab bar as the right column; the active tab's creation form sits at its end and wraps under it when open. */}
+      <div className="br-tabs br-tabs--rail" role="tablist">
+        <TabButton on={props.tab === 'rooms'} onClick={() => { props.onPickTab('rooms') }} label={props.t(LEFT_LABEL.rooms)} tabId="rooms" badge={props.tab === 'rooms' || unread === 0 ? undefined : String(unread)} />
+        <TabButton on={props.tab === 'bots'} onClick={() => { props.onPickTab('bots') }} label={props.t(LEFT_LABEL.bots)} tabId="bots" light={props.tab === 'bots' || light === 'idle' ? undefined : light} />
+        {props.tab === 'rooms' ? <NewRoomForm t={props.t} /> : <NewBotForm t={props.t} />}
       </div>
-      <div className="br-roomlist">
-        {rooms.length === 0 ? <p className="br-empty">{props.t('shell.noRooms')}</p> : rooms.map((room) => (
-          // A button cannot hold a button: the row is a wrapper, the delete button its sibling (design 002 §0 "悬停出「删除」").
-          <div key={room.id} className={room.id === currentRoomId ? 'br-roomrow br-roomrow--on' : 'br-roomrow'}>
-            <button
-              type="button"
-              className="br-room"
-              onClick={() => { void store.selectRoom(room.id).then(() => { void store.send({ type: 'room.markRead', roomId: room.id }).catch(() => undefined) }) }}
-            >
-              <b>{room.name}</b>
-              <small>{props.t('shell.memberCount', { count: String(room.memberCount) })}</small>
-              {room.unread > 0 ? <i className="br-dot" aria-label={String(room.unread)} /> : null}
-            </button>
-            <button
-              type="button"
-              className="br-btn br-btn--ghost br-btn--sm br-room__del"
-              data-bot-rooms-remove-room={room.id}
-              title={props.t('shell.deleteRoom')}
-              aria-label={props.t('confirm.deleteRoomTitle', { name: room.name })}
-              onClick={() => { props.onRemoveRoom(room) }}
-            >
-              <TrashIcon />
-            </button>
+      <div className="br-raillist">
+        {props.tab === 'bots' ? (
+          bots.length === 0 ? <p className="br-empty">{props.t('shell.noBots')}</p> : (
+            <div className="br-botlist">
+              {bots.map((bot) => (
+                <button key={bot.id} type="button" className="br-bot" onClick={() => { props.onEditBot(bot.id) }} title={props.t('editor.openHint')}>
+                  <span className="br-ava" style={{ background: bot.avatarColor }}>{bot.name.slice(0, 1)}</span>
+                  <span>{bot.name}</span>
+                  {/* Only external kinds are tagged: the default binding needs no label, Claude Code and CCB Dev must read apart. */}
+                  {isExternalAgentKind(bot.agent.kind) ? <small className="br-bot__agent br-dim" data-bot-rooms-bot-agent={bot.agent.kind}>{agentNameOf(bot.agent, props.t)}</small> : null}
+                  <BotLight botId={bot.id} />
+                </button>
+              ))}
+            </div>
+          )
+        ) : rooms.length === 0 ? <p className="br-empty">{props.t('shell.noRooms')}</p> : (
+          <div className="br-roomlist">
+            {rooms.map((room) => (
+              // A button cannot hold a button: the row is a wrapper, the delete button its sibling (design 002 §0 "悬停出「删除」").
+              <div key={room.id} className={room.id === currentRoomId ? 'br-roomrow br-roomrow--on' : 'br-roomrow'}>
+                <button
+                  type="button"
+                  className="br-room"
+                  onClick={() => { void store.selectRoom(room.id).then(() => { void store.send({ type: 'room.markRead', roomId: room.id }).catch(() => undefined) }) }}
+                >
+                  <b>{room.name}</b>
+                  <small>{props.t('shell.memberCount', { count: String(room.memberCount) })}</small>
+                  {room.unread > 0 ? <i className="br-dot" aria-label={String(room.unread)} /> : null}
+                </button>
+                <button
+                  type="button"
+                  className="br-btn br-btn--ghost br-btn--sm br-room__del"
+                  data-bot-rooms-remove-room={room.id}
+                  title={props.t('shell.deleteRoom')}
+                  aria-label={props.t('confirm.deleteRoomTitle', { name: room.name })}
+                  onClick={() => { props.onRemoveRoom(room) }}
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
-      <div className="br-sec">
-        <h4>
-          <span>{props.t('shell.bots')}</span>
-          <NewBotForm t={props.t} />
-        </h4>
-      </div>
-      <div className="br-botlist">
-        {bots.length === 0 ? <p className="br-empty">{props.t('shell.noBots')}</p> : bots.map((bot) => (
-          <button key={bot.id} type="button" className="br-bot" onClick={() => { props.onEditBot(bot.id) }} title={props.t('editor.openHint')}>
-            <span className="br-ava" style={{ background: bot.avatarColor }}>{bot.name.slice(0, 1)}</span>
-            <span>{bot.name}</span>
-            {/* Only external kinds are tagged: the default binding needs no label, Claude Code and CCB Dev must read apart. */}
-            {isExternalAgentKind(bot.agent.kind) ? <small className="br-bot__agent br-dim" data-bot-rooms-bot-agent={bot.agent.kind}>{agentNameOf(bot.agent, props.t)}</small> : null}
-            <BotLight botId={bot.id} turns={turns} />
-          </button>
-        ))}
+        )}
       </div>
     </aside>
   )
 }
 
-/**
- * BotLight (design 4.3 "BotLight 映射", priority left to right): waiting (an approval or question
- * card of this bot waits for a person) > workerRunning (a dispatch of this bot is `running`, by the
- * selected room) > thinking (a reserved / delivered turn) > error > idle. Each selector returns a
- * boolean, so `useSyncExternalStore` reads a stable value.
- */
-function BotLight(props: { readonly botId: string; readonly turns: ReadonlyMap<string, { readonly botId: string; readonly state: string; readonly updatedAt: number }> }): ReactNode {
+/** The dot of one bot row (`./botLight.ts` for the order of the lights). */
+function BotLight(props: { readonly botId: string }): ReactNode {
   const botId = props.botId
-  const waiting = useClientState((state) => [...state.posts.values()].some((posts) => posts.some((post) => post.author.kind === 'bot' && post.author.botId === botId && post.card !== undefined && ((post.card.type === 'approval' && post.card.state === 'pending') || (post.card.type === 'question' && post.card.state === 'open')))))
-  const workerRunning = useClientState((state) => selectWorkerRunning(state, botId))
-  const own = [...props.turns.values()].filter((entry) => entry.botId === botId)
-  // `error` is the bot's newest turn, not any earlier one: a bot that failed once and then
-  // answered is not in error (seen in acceptance: the light stayed red after a recovery). `since`
-  // cannot order them (every entry of a snapshot carries the same clock); `updatedAt` can.
-  const latest = own.reduce<typeof own[number] | undefined>((newest, entry) => newest === undefined || entry.updatedAt > newest.updatedAt ? entry : newest, undefined)
-  const light = waiting ? 'waiting'
-    : workerRunning ? 'workerRunning'
-      : own.some((entry) => entry.state === 'reserved' || entry.state === 'delivered') ? 'thinking'
-        : latest !== undefined && (latest.state === 'failed' || latest.state === 'unknown') ? 'error' : 'idle'
+  const light = useClientState((state) => botLight(state, botId))
   return <i className={`br-st br-st--${light}`} aria-label={light} data-bot-rooms-light={light} />
 }
 

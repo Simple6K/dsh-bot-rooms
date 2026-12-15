@@ -41,12 +41,22 @@
 .br-root ::-webkit-scrollbar { width: 8px; height: 8px; }
 .br-root ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 4px; }
 
-/* ===== layout: three columns (prototype .main L59-L63) ===== */
-.br-main { display: grid; grid-template-columns: 250px 1fr 300px; min-width: 0; flex: 1; min-height: 0; }
+/* ===== layout: three columns (prototype .main L59-L63); the tracks are set inline from the dragged widths (shell/widths.ts) ===== */
+.br-main { position: relative; display: grid; min-width: 0; flex: 1; min-height: 0; }
 .br-rail, .br-right { background: var(--br-bg); min-height: 0; min-width: 0; display: flex; flex-direction: column; }
-.br-rail { border-right: 1px solid var(--br-line); padding: 16px 10px; overflow-y: auto; }
+.br-rail { border-right: 1px solid var(--br-line); overflow: hidden; }
 .br-right { border-left: 1px solid var(--br-line); }
 .br-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The column separators: a 6px hit area centred on the boundary; the line shows on hover, keyboard focus or while dragging. */
+.br-handle { position: absolute; top: 0; bottom: 0; width: 6px; margin: 0 -3px; z-index: 5; cursor: col-resize; touch-action: none; outline: none; }
+.br-handle::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background 0.12s; }
+.br-handle:hover::after, .br-handle:focus-visible::after, .br--dragging .br-handle::after { background: var(--br-accent); }
+.br-root.br--dragging, .br-root.br--dragging * { cursor: col-resize; user-select: none; }
+/* A folded pane leaves this strip; the whole strip opens the pane again. */
+.br-edge { display: flex; justify-content: center; align-items: flex-start; padding: 13px 0; min-height: 0; background: var(--br-bg); border: 0; color: var(--br-text4); }
+.br-edge--rail { border-right: 1px solid var(--br-line); }
+.br-edge--right { border-left: 1px solid var(--br-line); }
+.br-edge:hover { color: var(--br-text); background: var(--br-layer1); }
 
 /* ===== connection banner (F19 / F21) ===== */
 .br-banner { display: flex; align-items: center; gap: 10px; padding: 4px 14px; font-size: 12px; color: var(--br-text2); background: var(--br-layer2); border-bottom: 1px solid var(--br-line); }
@@ -69,8 +79,12 @@
 .br-btn.sm, .br-btn--sm { padding: 3px 8px; font-size: 12px; }
 .br-ava { width: 20px; height: 20px; border-radius: 50%; background: var(--br-layer3); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex: none; color: #0d1f14; }
 
-/* ===== left rail: rooms + bots (prototype L61, L76-L92) ===== */
-.br-railhead { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 10px; }
+/* ===== left rail: one tab bar (「房间 | Bots」, the right column's) over one list (prototype L61, L76-L92) ===== */
+/* The active tab's creation form is the tab bar's last item: its 「＋」 button sits at the end, the open form wraps under the tabs. */
+.br-tabs--rail { flex-wrap: wrap; }
+.br-tabs--rail > .br-btn { margin-left: auto; }
+.br-tabs--rail > .br-form { flex: 1 1 100%; min-width: 0; }
+.br-raillist { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px 16px; }
 .br-roomlist, .br-botlist { display: flex; flex-direction: column; gap: 2px; }
 /* A room row wraps the select button and its sibling delete button (a button cannot hold a button). */
 .br-roomrow { position: relative; display: flex; }
@@ -87,8 +101,6 @@
 .br-room__del:hover:not(:disabled) { color: var(--br-red); }
 .br-btn--danger { background: var(--br-red); border-color: transparent; color: #fff; }
 .br-btn--danger:hover:not(:disabled) { background: #ff7373; }
-.br-sec { margin-top: 18px; }
-.br-sec h4 { margin: 0 10px 6px; font-size: 11px; font-weight: 500; color: var(--br-text4); display: flex; justify-content: space-between; align-items: center; }
 .br-bot { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--br-rs); background: transparent; color: var(--br-text2); text-align: left; }
 .br-bot:hover:not(:disabled) { background: var(--br-hover); }
 /* Agent tag (external kinds only) sits right, before the light; never shrinks or wraps the row. */
@@ -110,8 +122,11 @@
 
 /* ===== right column: tab bar + tab bodies (prototype L153-L172), shared with the better-sidebar tab ===== */
 .br-tabs { display: flex; padding: 10px 6px 0; border-bottom: 1px solid var(--br-line); white-space: nowrap; overflow: hidden; }
-.br-tabs__tab { padding: 6px 5px; font-size: 12px; color: var(--br-text3); background: transparent; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.br-tabs__tab { display: inline-flex; align-items: center; padding: 6px 5px; font-size: 12px; color: var(--br-text3); background: transparent; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .br-tabs__tab--on { color: var(--br-text); border-color: var(--br-accent); }
+/* What a hidden list still says on its tab: the unread rooms count, and the most urgent bot light (shell/botLight.ts). */
+.br-tabs__badge { margin-left: 5px; padding: 0 5px; border-radius: 999px; background: var(--br-accent); color: #fff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.br-tabs__tab .br-st { margin-left: 5px; }
 .br-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .br-tab { display: flex; flex-direction: column; flex: 1; min-height: 0; font: 13px/1.5 var(--br-font); color: var(--br-text); }
 .br-tab__head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px; font-weight: 600; font-size: 13px; border-bottom: 1px solid var(--br-line); }
@@ -224,8 +239,6 @@
 .br-agent__args-hint { font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 /* A kind's option text is long; without these the select's intrinsic width pushes the create form past the rail (it then scrolls sideways). */
 .br-agent select { min-width: 0; max-width: 100%; }
-.br-sec h4 { flex-wrap: wrap; }
-.br-sec h4 .br-form { flex: 1 1 100%; min-width: 0; }
 .br-badge--catchup { cursor: pointer; color: var(--br-text3); }
 .br-badge--catchup:hover { color: var(--br-text); border-color: var(--br-line3); }
 .br-catchup { margin-top: 4px; }
