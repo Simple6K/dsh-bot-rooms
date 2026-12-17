@@ -91,6 +91,6 @@ test('factory materializes the plugin exports through the module-table require',
     '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-primitives',
     '@deepseek-ai/dsh-client-ui-dockkit',
   ])
-  assert.deepEqual(requested.sort(), ['react', 'react/jsx-runtime', 'zod'])
+  assert.deepEqual(requested.sort(), ['@deepseek-ai/dsh-client-ui-primitives', 'react', 'react/jsx-runtime', 'zod'])
   for (const specifier of requested) assert.ok(baseline.has(specifier), `non-baseline require "${specifier}" cannot be answered by the module table`)
 })

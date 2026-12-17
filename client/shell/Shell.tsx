@@ -6,6 +6,7 @@
  * the delete confirm layer (design 002) covers everything while it is open.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { ConnectionIndicator, StateDot, type ConnectionIndicatorState, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
@@ -33,6 +34,15 @@ const TAB_LABEL: Record<RightTab, 'tab.items' | 'tab.members' | 'tab.bot'> = { i
 type LeftTab = 'rooms' | 'bots'
 
 const LEFT_LABEL: Record<LeftTab, 'shell.rooms' | 'shell.bots'> = { rooms: 'shell.rooms', bots: 'shell.bots' }
+
+/* StateDot supplies the dot shapes; styles.css restores the room palette per light (violet / amber / blue / red / grey). */
+const LIGHT_STATE: Record<Light, StateDotState> = {
+  waiting: 'warning',
+  workerRunning: 'done',
+  thinking: 'ongoing',
+  error: 'error',
+  idle: 'idle',
+}
 
 export function BotRoomsShell(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
   return (
@@ -206,16 +216,22 @@ function ConnectionBanner(props: {
 }): ReactNode {
   const { connection, t } = props
   if (connection === 'open' || connection === 'idle') return null
-  const text = connection === 'connecting' ? t('shell.connecting')
-    : connection === 'reconnecting' ? t('shell.reconnecting', { attempt: String(props.attempt), max: String(LIMITS.sseReconnectMax) })
-      : t('shell.failed')
+  const state: ConnectionIndicatorState = connection === 'failed' ? 'disconnected' : 'connecting'
+  const connectingLabel = connection === 'reconnecting'
+    ? t('shell.reconnecting', { attempt: String(props.attempt), max: String(LIMITS.sseReconnectMax) })
+    : t('shell.connecting')
   return (
-    <div className={`br-banner br-banner--${connection}`} role="status" data-bot-rooms-connection={connection}>
-      <span>{text}</span>
-      {connection === 'reconnecting' || connection === 'failed' ? (
-        <button type="button" className="br-btn br-btn--sm" onClick={props.onRetry}>{t('shell.reconnect')}</button>
-      ) : null}
-      {props.error !== undefined ? <span className="br-banner__error">{props.error}</span> : null}
+    <div className="br-conn" role="status" data-bot-rooms-connection={connection}>
+      <ConnectionIndicator
+        state={state}
+        disconnectedLabel={`${t('shell.failed')} · ${t('shell.reconnect')}`}
+        connectingLabel={connectingLabel}
+        recoveredLabel={t('shell.connected')}
+        reconnectActionLabel={t('shell.reconnect')}
+        restartActionLabel={t('shell.reconnect')}
+        onReconnect={props.onRetry}
+      />
+      {props.error !== undefined ? <span className="br-conn__error">{props.error}</span> : null}
     </div>
   )
 }
@@ -331,9 +347,13 @@ function TabButton(props: { readonly on: boolean; readonly onClick: () => void; 
     <button type="button" role="tab" aria-selected={props.on} className={props.on ? 'br-tabs__tab br-tabs__tab--on' : 'br-tabs__tab'} onClick={props.onClick} data-tab={props.tabId}>
       {props.label}
       {props.badge !== undefined ? <span className="br-tabs__badge">{props.badge}</span> : null}
-      {props.light !== undefined ? <i className={`br-st br-st--${props.light}`} aria-label={props.light} data-bot-rooms-light={props.light} /> : null}
+      {props.light !== undefined ? <LightDot light={props.light} /> : null}
     </button>
   )
+}
+
+function LightDot({ light }: { readonly light: Light }): ReactNode {
+  return <span className="br-state" aria-label={light} data-bot-rooms-light={light}><StateDot state={LIGHT_STATE[light]} /></span>
 }
 
 /** Trash glyph of the room row's delete button; drawn inline so the rail needs no icon set. */
@@ -418,7 +438,7 @@ function LeftRail(props: {
 function BotLight(props: { readonly botId: string }): ReactNode {
   const botId = props.botId
   const light = useClientState((state) => botLight(state, botId))
-  return <i className={`br-st br-st--${light}`} aria-label={light} data-bot-rooms-light={light} />
+  return <LightDot light={light} />
 }
 
 function CenterColumn(props: { readonly t: BotRoomsTranslate; readonly roomId: string | undefined }): ReactNode {

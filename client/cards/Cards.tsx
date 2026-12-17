@@ -11,6 +11,7 @@
  * Option descriptions and the header are shown when the agent sent them; everything is text, never HTML.
  */
 import { useState, type ReactNode } from 'react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import { answerEntries } from '../../shared/domain/index.ts'
 import type { PostDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
@@ -50,8 +51,8 @@ export function ApprovalCard(props: {
       {card.reason !== undefined ? <div className="br-dim">{card.reason}</div> : null}
       {card.state === 'pending' && card.callId !== undefined ? (
         <div className="br-card__actions">
-          <button type="button" className="br-btn br-btn--primary br-btn--sm" onClick={() => { void decide('allow') }}>{props.t('card.allow')}</button>
-          <button type="button" className="br-btn br-btn--sm" onClick={() => { void decide('reject') }}>{props.t('card.reject')}</button>
+          <Button variant="primary" size="sm" onClick={() => { void decide('allow') }}>{props.t('card.allow')}</Button>
+          <Button variant="outline" size="sm" onClick={() => { void decide('reject') }}>{props.t('card.reject')}</Button>
           <label className="br-check"><input type="checkbox" checked={always} onChange={(event) => { setAlways(event.target.checked) }} /><span>{props.t('card.alwaysAllow')}</span></label>
         </div>
       ) : null}

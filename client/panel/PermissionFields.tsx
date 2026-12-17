@@ -7,10 +7,40 @@
  * person the round trip.
  */
 import type { ReactNode } from 'react'
+import {
+  PermissionIconAutoReviewRegular,
+  PermissionIconFullAccessRegular,
+  PermissionIconReadOnlyRegular,
+  PermissionIconWorkspaceWriteRegular,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import { AGENT_PERMISSION_MODES, type AgentKind } from '../../shared/protocol/enums.ts'
 import type { AgentPermissionSettings } from '../../shared/protocol/permission.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { isPermissionMode, permissionAppliesTo, permissionSettingsOf, permissionSummary, samePermissionSettings, type PermissionDraft } from './permissionDraft.ts'
+
+/**
+ * Visual mapping for the Claude Code–family modes this room stores. The dsh
+ * sandbox presets are different semantics, so this table is an approximation,
+ * not a re-labelling of the dsh presets (e.g. `default` still asks per action;
+ * `dontAsk` never asks but denies what is not allowlisted).
+ */
+function PermissionModeIcon({ mode }: { readonly mode: AgentPermissionSettings['mode'] }): ReactNode {
+  switch (mode) {
+    case 'plan':
+    case 'dontAsk':
+      return <PermissionIconReadOnlyRegular size={14} />
+    case 'default':
+    case 'acceptEdits':
+      return <PermissionIconWorkspaceWriteRegular size={14} />
+    case 'auto':
+      return <PermissionIconAutoReviewRegular size={14} />
+    case 'bypassPermissions':
+      return <PermissionIconFullAccessRegular size={14} />
+    default:
+      return null
+  }
+}
 
 /** The two shared pieces (mode select + allow textarea) of a setting; the editor and a member row both render them. */
 export function PermissionSettingFields(props: {
@@ -25,18 +55,27 @@ export function PermissionSettingFields(props: {
   return (
     <>
       {!props.compact ? <div className="br-form__label">{props.t('editor.permissionMode')}</div> : null}
-      <select
-        className="br-input br-input--sm br-perm__select"
-        value={draft.mode ?? ''}
-        data-bot-rooms-permission-mode={draft.mode ?? ''}
-        onChange={(event) => {
-          // Anything but a listed mode (the empty option) means "not set".
-          props.onChange({ ...draft, mode: isPermissionMode(event.target.value) ? event.target.value : undefined })
-        }}
-      >
-        <option value="">{modeLabel(undefined)}</option>
-        {AGENT_PERMISSION_MODES.map((mode) => <option key={mode} value={mode} data-bot-rooms-permission-mode-option={mode}>{modeLabel(mode)}</option>)}
-      </select>
+      <div className="br-perm__mode">
+        {draft.mode !== undefined ? (
+          <Tooltip label={modeLabel(draft.mode)} side="top" portal>
+            <span className="br-perm__icon" data-bot-rooms-permission-icon={draft.mode}>
+              <PermissionModeIcon mode={draft.mode} />
+            </span>
+          </Tooltip>
+        ) : null}
+        <select
+          className="br-input br-input--sm br-perm__select"
+          value={draft.mode ?? ''}
+          data-bot-rooms-permission-mode={draft.mode ?? ''}
+          onChange={(event) => {
+            // Anything but a listed mode (the empty option) means "not set".
+            props.onChange({ ...draft, mode: isPermissionMode(event.target.value) ? event.target.value : undefined })
+          }}
+        >
+          <option value="">{modeLabel(undefined)}</option>
+          {AGENT_PERMISSION_MODES.map((mode) => <option key={mode} value={mode} data-bot-rooms-permission-mode-option={mode}>{modeLabel(mode)}</option>)}
+        </select>
+      </div>
       {draft.mode === 'bypassPermissions' ? <div className="br-hint br-hint--danger br-perm__warn" data-bot-rooms-permission-warn="bypassPermissions">{props.t('editor.permissionBypassWarn')}</div> : null}
       {!props.compact ? <div className="br-form__label">{props.t('editor.permissionAllow')}</div> : null}
       <textarea

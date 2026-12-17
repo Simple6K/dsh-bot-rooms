@@ -12,7 +12,7 @@ export type BotRoomsLocaleKey =
   | 'shell.rooms' | 'shell.resizeRail' | 'shell.resizeRight' | 'shell.openRail' | 'shell.openRight'
   | 'shell.noMessages' | 'shell.streamTodo' | 'shell.composerPlaceholder' | 'shell.composerHint' | 'shell.send'
   | 'shell.memberCount' | 'shell.replyModeHint' | 'shell.mode.mentions' | 'shell.mode.bot' | 'shell.mode.all'
-  | 'shell.connecting' | 'shell.reconnecting' | 'shell.reconnect' | 'shell.failed'
+  | 'shell.connecting' | 'shell.reconnecting' | 'shell.reconnect' | 'shell.connected' | 'shell.failed'
   | 'shell.noItems' | 'shell.openItems' | 'shell.roomDefault' | 'shell.noRoomDefault' | 'shell.noWorkingDir'
   | 'settings.workingDir' | 'settings.members' | 'settings.pickDirectory' | 'toast.pickDirectoryFailed'
   | 'shell.todo' | 'shell.postCount' | 'shell.storageUnavailable' | 'shell.designated' | 'tab.bot'
@@ -26,6 +26,7 @@ export type BotRoomsLocaleKey =
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'stream.quote' | 'stream.quoteCancel' | 'stream.quoteOf' | 'stream.quoteJump' | 'stream.quoteMissing'
+  | 'markdown.copy' | 'markdown.copied' | 'markdown.codeBlock' | 'markdown.wrap' | 'markdown.unwrap' | 'markdown.footnotes'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle' | 'card.cancelWorker'
   | `card.worker.${WorkerCardState}` | 'card.workerApprovalTitle'
@@ -93,6 +94,7 @@ export const DICTIONARY = {
     'shell.connecting': '连接中…',
     'shell.reconnecting': '重连中（第 {attempt}/{max} 次）',
     'shell.reconnect': '点击重连',
+    'shell.connected': '已连接',
     'shell.failed': '连接已断开：重试 50 次后停止',
     'shell.noItems': '暂无工单',
     'shell.openItems': '{count} 个开放工单',
@@ -159,6 +161,12 @@ export const DICTIONARY = {
     'stream.quoteOf': '引用 {name} 的回复',
     'stream.quoteJump': '跳到被引用的消息',
     'stream.quoteMissing': '被引用的消息不在已加载的记录里，点「加载更早的消息」后再试',
+    'markdown.copy': '复制',
+    'markdown.copied': '复制成功',
+    'markdown.codeBlock': '代码块',
+    'markdown.wrap': '自动换行',
+    'markdown.unwrap': '取消自动换行',
+    'markdown.footnotes': '脚注',
     'card.pending': '等待审批',
     'card.allowed': '已允许',
     'card.rejected': '已拒绝',
@@ -327,6 +335,7 @@ export const DICTIONARY = {
     'shell.connecting': 'Connecting…',
     'shell.reconnecting': 'Reconnecting (attempt {attempt}/{max})',
     'shell.reconnect': 'Reconnect',
+    'shell.connected': 'Connected',
     'shell.failed': 'Disconnected: stopped after 50 attempts',
     'shell.noItems': 'No items',
     'shell.openItems': '{count} open items',
@@ -393,6 +402,12 @@ export const DICTIONARY = {
     'stream.quoteOf': 'Quoting {name}',
     'stream.quoteJump': 'Jump to the quoted message',
     'stream.quoteMissing': 'The quoted message is not among the loaded messages; load older messages and try again',
+    'markdown.copy': 'Copy',
+    'markdown.copied': 'Copied',
+    'markdown.codeBlock': 'Code block',
+    'markdown.wrap': 'Wrap lines',
+    'markdown.unwrap': 'Do not wrap lines',
+    'markdown.footnotes': 'Footnotes',
     'card.pending': 'Pending',
     'card.allowed': 'Allowed',
     'card.rejected': 'Rejected',

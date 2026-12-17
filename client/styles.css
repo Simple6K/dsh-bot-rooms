@@ -34,6 +34,59 @@
   background: var(--br-bg);
   -webkit-font-smoothing: antialiased;
 }
+/* dsh client primitives read --dsw-* tokens. Inline primitives inherit this
+   mapping; portaled overlays (Tooltip/Toast/HoverCard) keep the host theme. */
+.br-root {
+  --dsw-font-family: var(--br-font);
+  --dsh-content-font-size: 13px;
+  --dsh-content-font-delta: 0px;
+  --dsw-alias-label-primary: var(--br-text);
+  --dsw-alias-label-secondary: var(--br-text2);
+  --dsw-alias-label-tertiary: var(--br-text3);
+  --dsw-alias-label-caption: var(--br-text4);
+  --dsw-alias-label-primary-foreground: #ffffff;
+  --dsw-alias-label-error: var(--br-red);
+  --dsw-alias-label-shimmer: var(--br-text);
+  --dsw-alias-link: var(--br-accent2);
+  --dsw-alias-border-l1: var(--br-line);
+  --dsw-alias-border-l2: var(--br-line2);
+  --dsw-alias-border-l3: var(--br-line2);
+  --dsw-alias-bg-base: var(--br-bg);
+  --dsw-alias-bg-layer-1: var(--br-layer1);
+  --dsw-alias-bg-layer-2: var(--br-layer2);
+  --dsw-alias-bg-layer-3: var(--br-layer3);
+  --dsw-alias-markdown-inline-code: var(--br-layer2);
+  --dsw-alias-markdown-code-block: var(--br-bg);
+  --dsw-alias-markdown-code-block-banner: var(--br-layer2);
+  --dsw-alias-file-diff-added-bg: rgba(78, 209, 126, 0.12);
+  --dsw-alias-file-diff-added-marker: rgba(78, 209, 126, 0.35);
+  --dsw-alias-file-diff-deleted-bg: rgba(242, 90, 90, 0.12);
+  --dsw-alias-file-diff-deleted-marker: rgba(242, 90, 90, 0.35);
+  --dsw-alias-state-business-primary: var(--br-accent2);
+  --dsw-alias-state-warn-primary: var(--br-amber);
+  --dsw-alias-state-warn-tertiary: rgba(247, 173, 49, 0.14);
+  --dsw-alias-state-warn-label: var(--br-amber);
+  --dsw-alias-state-success-primary: var(--br-green);
+  --dsw-alias-state-success-tertiary: rgba(78, 209, 126, 0.14);
+  --dsw-alias-state-error-primary: var(--br-red);
+  --dsw-alias-state-idle-primary: var(--br-text4);
+  --dsw-alias-interactive-bg-hover: var(--br-hover);
+  --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.12);
+  --dsw-alias-button-primary-fill: var(--br-accent);
+  --dsw-alias-button-primary-hover: var(--br-accent2);
+  --dsw-alias-button-tool-bar-fill: var(--br-layer2);
+  --dsw-alias-button-tool-bar-hover: var(--br-layer3);
+  --dsw-alias-tooltip-bg: var(--br-layer3);
+  --dsw-alias-tooltip-label: var(--br-text);
+  --dsw-focus-ring-color: rgba(86, 134, 254, 0.6);
+  --dsw-focus-ring-width: 2px;
+  --dsw-radius-xs: 4px;
+  --dsw-radius-sm: var(--br-rs);
+  --dsw-radius-md: var(--br-r);
+  --dsw-radius-lg: 10px;
+  --dsw-radius-xl: 12px;
+  --dsw-specific-bubble: rgba(86, 134, 254, 0.14);
+}
 .br-root *, .br-root *::before, .br-root *::after { box-sizing: border-box; }
 .br-root button, .br-root input, .br-root textarea, .br-root select { font: inherit; color: inherit; }
 .br-root button { cursor: pointer; }
@@ -59,10 +112,14 @@
 .br-edge:hover { color: var(--br-text); background: var(--br-layer1); }
 
 /* ===== connection banner (F19 / F21) ===== */
-.br-banner { display: flex; align-items: center; gap: 10px; padding: 4px 14px; font-size: 12px; color: var(--br-text2); background: var(--br-layer2); border-bottom: 1px solid var(--br-line); }
-.br-banner--reconnecting, .br-banner--connecting { color: var(--br-amber); }
-.br-banner--failed { color: var(--br-red); }
-.br-banner__error { color: var(--br-text4); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.br-conn { display: flex; align-items: center; gap: 10px; padding: 4px 14px; background: var(--br-layer2); border-bottom: 1px solid var(--br-line); }
+.br-conn__error { color: var(--br-text4); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The primitive Toast only has a success tone; this marker restores the room's red error treatment at its body portal. */
+[role="alert"]:has([data-bot-rooms-toast-error]) {
+  --dsw-alias-toast-label: #ffb3b3;
+  --dsw-alias-state-warn-label: #f25a5a;
+  border: 1px solid rgba(242, 90, 90, 0.6);
+}
 
 /* ===== shared bits ===== */
 .br-h1 { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: 0.2px; white-space: nowrap; flex: none; }
@@ -105,8 +162,11 @@
 .br-bot:hover:not(:disabled) { background: var(--br-hover); }
 /* Agent tag (external kinds only) sits right, before the light; never shrinks or wraps the row. */
 .br-bot__agent { margin-left: auto; flex: none; font-size: 10px; white-space: nowrap; }
-.br-st { width: 7px; height: 7px; border-radius: 50%; background: var(--br-text4); flex: none; margin-left: auto; }
-.br-st--busy { background: var(--br-amber); box-shadow: 0 0 0 3px rgba(247, 173, 49, 0.18); }
+.br-state { display: inline-flex; align-items: center; flex: none; margin-left: auto; }
+/* StateDot supplies the dot shapes; these rules keep the room's original per-light palette (violet / amber / blue). */
+.br-state[data-bot-rooms-light="waiting"] [data-state="warning"] { color: var(--br-violet); }
+.br-state[data-bot-rooms-light="thinking"] [data-state="ongoing"] { color: var(--br-amber); }
+.br-state[data-bot-rooms-light="workerRunning"] [data-state="done"] { color: var(--br-blue); }
 
 /* ===== room header + stream + composer (prototype L92-L100, L113-L115, L142-L151) ===== */
 .br-roomhd { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--br-line); white-space: nowrap; }
@@ -126,7 +186,7 @@
 .br-tabs__tab--on { color: var(--br-text); border-color: var(--br-accent); }
 /* What a hidden list still says on its tab: the unread rooms count, and the most urgent bot light (shell/botLight.ts). */
 .br-tabs__badge { margin-left: 5px; padding: 0 5px; border-radius: 999px; background: var(--br-accent); color: #fff; font-size: 10px; font-weight: 600; line-height: 14px; }
-.br-tabs__tab .br-st { margin-left: 5px; }
+.br-tabs__tab .br-state { margin-left: 5px; }
 .br-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .br-tab { display: flex; flex-direction: column; flex: 1; min-height: 0; font: 13px/1.5 var(--br-font); color: var(--br-text); }
 .br-tab__head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px; font-weight: 600; font-size: 13px; border-bottom: 1px solid var(--br-line); }
@@ -161,13 +221,8 @@
 
 /* ---- S3 panel: forms, stream, cards, editor, toasts ---- */
 .br-root { position: relative; }
-/* A tab body is its own toast host: in the better-sidebar tab it renders outside .br-root (own ToastProvider), so the
-   stack anchors to the tab and the toast carries fallbacks for the tokens .br-root does not define there. */
+/* Tab bodies keep their own positioning context for any in-panel overlay. */
 .br-tab { position: relative; }
-.br-toasts { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 10; pointer-events: none; }
-.br-toast { font-size: 12px; padding: 6px 12px; border-radius: var(--br-rs); background: var(--br-layer2, #2c2c2e); color: #f9fafb; border: 1px solid var(--br-line2, rgba(255, 255, 255, 0.12)); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); max-width: 480px; }
-.br-toast--error { border-color: rgba(242, 90, 90, 0.6); color: #ffb3b3; }
-.br-toast--success { border-color: rgba(78, 209, 126, 0.5); }
 .br-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; margin: 6px 0; border: 1px solid var(--br-line); border-radius: var(--br-r); background: var(--br-layer1); }
 .br-form__row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .br-form__label { font-size: 11px; color: var(--br-text3); margin-top: 4px; }
@@ -184,20 +239,36 @@
 .br-msg { display: flex; gap: 10px; align-items: flex-start; }
 .br-msg--human { flex-direction: row-reverse; }
 .br-msg__body { max-width: 78%; background: var(--br-layer1); border: 1px solid var(--br-line); border-radius: var(--br-r); padding: 8px 12px; min-width: 0; }
-.br-msg--human .br-msg__body { background: rgba(86, 134, 254, 0.14); border-color: rgba(86, 134, 254, 0.35); }
+.br-msg > .br-msg__human { max-width: 78%; min-width: 0; }
 .br-msg__meta { display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--br-text3); margin-bottom: 4px; }
-.br-msg__text { white-space: pre-wrap; word-break: break-word; font-size: 13px; }
-.br-code { font-family: var(--br-mono); font-size: 12px; background: var(--br-bg); border: 1px solid var(--br-line); border-radius: var(--br-rs); padding: 8px 10px; overflow-x: auto; margin: 6px 0; white-space: pre; }
-.br-inline { font-family: var(--br-mono); font-size: 12px; background: var(--br-layer2); padding: 0 4px; border-radius: 3px; }
+.br-msg__md {
+  min-width: 0;
+  white-space: normal;
+  --dsw-font-markdown-base: 400 13px/1.55 var(--br-font);
+  --dsw-font-markdown-base-strong: 600 13px/1.55 var(--br-font);
+  --dsw-font-markdown-code: 12px/1.5 var(--br-mono);
+  --dsw-font-markdown-code-block: 12px/1.55 var(--br-mono);
+  --dsw-font-markdown-code-font-family: var(--br-mono);
+  --dsw-font-markdown-h1: 600 18px/1.35 var(--br-font);
+  --dsw-font-markdown-h2: 600 16px/1.4 var(--br-font);
+  --dsw-font-markdown-h3: 600 15px/1.4 var(--br-font);
+  --dsw-font-markdown-h4: 600 14px/1.4 var(--br-font);
+  --dsw-font-markdown-table: 400 12.5px/1.45 var(--br-font);
+  --dsw-font-markdown-table-head: 600 12.5px/1.45 var(--br-font);
+  --dsw-font-xs-13: 400 13px/1.5 var(--br-font);
+  --ds-font-family-code: var(--br-mono);
+  --ds-transition-duration: 0.12s;
+  --ds-ease-in-out: ease;
+}
+.br-msg__md > div > :first-child { margin-top: 0; }
+.br-msg__md > div > :last-child { margin-bottom: 0; }
 .br-sys { text-align: center; font-size: 11px; color: var(--br-text4); padding: 2px 0; }
 .br-thinking { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 0; }
 .br-ava--sm { width: 18px; height: 18px; font-size: 10px; }
-.br-ellipsis::after { content: '…'; animation: br-blink 1.2s infinite steps(4, end); }
-@keyframes br-blink { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
-.br-st--thinking { background: var(--br-amber); box-shadow: 0 0 0 3px rgba(247, 173, 49, 0.18); }
-.br-st--waiting { background: var(--br-violet); box-shadow: 0 0 0 3px rgba(167, 139, 250, 0.2); }
-.br-st--workerRunning { background: var(--br-blue); }
-.br-st--error { background: var(--br-red); }
+/* HoverCard content portals under body, so it carries literal colors instead of --br-* variables. */
+.br-botcard { display: flex; flex-direction: column; gap: 3px; min-width: 160px; max-width: 260px; color: #f9fafb; font-size: 12px; line-height: 1.45; }
+.br-botcard__kind { color: #adb2b8; font-size: 11px; }
+.br-botcard__dir { color: #cfd3d6; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .br-badge--failed, .br-badge--unknown { color: var(--br-red); border-color: rgba(242, 90, 90, 0.5); }
 .br-badge--canceled { color: var(--br-text4); }
 .br-badge--pending, .br-badge--open, .br-badge--running { color: var(--br-amber); border-color: rgba(247, 173, 49, 0.5); }
@@ -266,6 +337,9 @@
 .br-perm__row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
 .br-perm__label { font-size: 11px; color: var(--br-text3); flex: none; }
 .br-perm__select { min-width: 0; max-width: 100%; }
+.br-perm__mode { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.br-perm__mode .br-perm__select { flex: 1 1 auto; }
+.br-perm__icon { display: inline-flex; align-items: center; flex: none; color: var(--br-text3); }
 .br-perm__allow { width: 100%; font: 11px/1.4 var(--br-mono); resize: vertical; }
 .br-perm .br-hint { margin-top: 0; }
 .br-hint--danger { color: var(--br-red); }
@@ -296,4 +370,3 @@
 .br-confirm__title { font-weight: 600; overflow-wrap: anywhere; }
 .br-confirm__body { font-size: 12px; color: var(--br-text2); }
 .br-confirm__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-

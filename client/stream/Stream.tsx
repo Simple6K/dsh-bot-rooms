@@ -9,6 +9,7 @@
  * composer); a post that quotes one shows the quote block.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { HoverCard, TextShimmer, Tooltip, UserMessageBubble, UserTextRun, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import { quoteExcerpt } from '../../shared/domain/index.ts'
 import type { PostDto, ReplyRefDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
@@ -17,25 +18,11 @@ import { NO_POSTS } from '../store/state.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
 import { groupWorkerApprovals } from '../cards/workerApprovals.ts'
+import { agentNameOf } from '../panel/agentDraft.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
+import { RoomMarkdown, RoomMarkdownProvider, roomMarkdownLabels } from './RoomMarkdown.tsx'
 import { scrollToPost } from './scroll.ts'
-
-/** Fenced and inline code become `<pre>` / `<code>`; everything else is plain text with line breaks. */
-export function renderRich(text: string): ReactNode {
-  const parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/u)
-  return parts.map((part, index) => {
-    if (part.startsWith('```')) {
-      const body = part.replace(/^```[a-zA-Z0-9_-]*\n?/u, '').replace(/```$/u, '')
-      return <pre key={index} className="br-code">{body}</pre>
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) return <code key={index} className="br-inline">{part.slice(1, -1)}</code>
-    return part.split('\n').map((line, at, lines) => (
-      // Text nodes are keyed by their position inside the part so React keeps the line breaks.
-      <span key={`${String(index)}-${String(at)}`}>{line}{at < lines.length - 1 ? <br /> : null}</span>
-    ))
-  })
-}
 
 export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTranslate }): ReactNode {
   const roomId = props.roomId
@@ -50,6 +37,7 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
   const count = useRef(0)
   // A worker's approval cards render inside that dispatch's progress card; the groups only change with the list.
   const groups = useMemo(() => groupWorkerApprovals(posts), [posts])
+  const markdownLabels = useMemo(() => roomMarkdownLabels(props.t), [props.t])
   useEffect(() => {
     // Only follow the stream when something new landed, not on every re-render.
     if (posts.length === count.current) return
@@ -71,19 +59,20 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
     <div className="br-stream" data-bot-rooms-stream={roomId}>
       {posts.length === 0 ? <p className="br-empty">{props.t('shell.noMessages')}</p> : null}
       {posts.length > 0 && (posts[0]!.seq > 1) ? <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { void older() }}>{props.t('stream.loadOlder')}</button> : null}
+      <RoomMarkdownProvider>
       <ol className="br-msgs">
         {posts.map((post) => {
           // Rendered inside its worker card (`groupWorkerApprovals`), not as a row of its own.
           if (groups.nested.has(post.id)) return null
           const approvals = post.card?.type === 'worker' && post.dispatchId !== undefined ? groups.approvalsOf.get(post.dispatchId) : undefined
-          return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedTurnsOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} />
+          return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedTurnsOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
         })}
       </ol>
+      </RoomMarkdownProvider>
       {thinking.map((botId) => (
         <div key={botId} className="br-thinking" data-bot-rooms-thinking={botId}>
           <span className="br-ava br-ava--sm" style={{ background: bots.find((bot) => bot.id === botId)?.avatarColor }}>{nameOf(botId).slice(0, 1)}</span>
-          <span className="br-dim">{props.t('stream.thinking', { name: nameOf(botId) })}</span>
-          <span className="br-ellipsis" aria-hidden="true" />
+          <TextShimmer active className="br-dim">{props.t('stream.thinking', { name: nameOf(botId) })}</TextShimmer>
         </div>
       ))}
       <div ref={bottom} />
@@ -101,12 +90,14 @@ function Message(props: {
   readonly notify: ReturnType<typeof useToast>['notify']
   readonly store: ReturnType<typeof useClientStore>
   readonly nameOf: (botId: string) => string
+  readonly labels: MarkdownLabels
 }): ReactNode {
   const { post, failedTurns, t } = props
   if (post.kind === 'system') {
     return <SystemPost post={post} store={props.store} notify={props.notify} t={t} />
   }
   const bot = post.author.kind === 'bot' ? post.author : undefined
+  const botInfo = bot === undefined ? undefined : props.store.getSnapshot().bots.find((entry) => entry.id === bot.botId)
   const failed = failedTurns.length > 0
   if (post.kind === 'card' && post.card !== undefined) {
     return (
@@ -117,41 +108,60 @@ function Message(props: {
       </li>
     )
   }
-  return (
-    <li className={bot === undefined ? 'br-msg br-msg--human' : 'br-msg br-msg--bot'} data-bot-rooms-post={post.id}>
-      {bot !== undefined ? (
-        <span className="br-ava" style={{ background: props.store.getSnapshot().bots.find((entry) => entry.id === bot.botId)?.avatarColor }}>{(bot.name || props.nameOf(bot.botId)).slice(0, 1)}</span>
-      ) : null}
-      <div className="br-msg__body">
-        {post.replyTo === undefined ? null : <QuoteBlock replyTo={post.replyTo} t={t} notify={props.notify} />}
-        <div className="br-msg__meta">
-          <b>{bot === undefined ? t('stream.you') : bot.name}</b>
-          <span className="br-dim">{new Date(post.createdAt).toLocaleTimeString()}</span>
-          {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
-          {bot !== undefined ? (
+  const body = (
+    <>
+      {post.replyTo === undefined ? null : <QuoteBlock replyTo={post.replyTo} t={t} notify={props.notify} />}
+      <div className="br-msg__meta">
+        <b>{bot === undefined ? t('stream.you') : bot.name}</b>
+        <span className="br-dim">{new Date(post.createdAt).toLocaleTimeString()}</span>
+        {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
+        {bot !== undefined ? (
+          <Tooltip label={t('stream.quoteOf', { name: bot.name })} side="bottom" portal>
             <button
               type="button"
               className="br-btn br-btn--ghost br-btn--sm br-msg__quote"
               data-bot-rooms-quote-button={post.id}
-              title={t('stream.quoteOf', { name: bot.name })}
               onClick={() => { props.store.setQuote(post.roomId, { postId: post.id, botId: bot.botId, name: bot.name, excerpt: quoteExcerpt(post.text) }) }}
             >{t('stream.quote')}</button>
-          ) : null}
-        </div>
-        <div className="br-msg__text">{renderRich(post.text)}</div>
-        {post.turnOpId === undefined || bot === undefined ? null : (
-          <CatchUpChip operationId={post.turnOpId} botName={bot.name} store={props.store} t={t} />
-        )}
-        {failedTurns.map((failedTurn) => (
-          <button
-            key={failedTurn.operationId}
-            type="button"
-            className="br-btn br-btn--sm"
-            data-bot-rooms-retry={failedTurn.operationId}
-            onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: failedTurn.operationId }, t, t('toast.retrySent')) }}
-          >{t('stream.retry')}{failedTurns.length > 1 ? ` · ${props.nameOf(failedTurn.botId)}` : ''}</button>
-        ))}
+          </Tooltip>
+        ) : null}
       </div>
+      {bot === undefined ? <UserTextRun text={post.text} /> : <RoomMarkdown text={post.text} labels={props.labels} />}
+      {post.turnOpId === undefined || bot === undefined ? null : (
+        <CatchUpChip operationId={post.turnOpId} botName={bot.name} store={props.store} t={t} />
+      )}
+      {failedTurns.map((failedTurn) => (
+        <button
+          key={failedTurn.operationId}
+          type="button"
+          className="br-btn br-btn--sm"
+          data-bot-rooms-retry={failedTurn.operationId}
+          onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: failedTurn.operationId }, t, t('toast.retrySent')) }}
+        >{t('stream.retry')}{failedTurns.length > 1 ? ` · ${props.nameOf(failedTurn.botId)}` : ''}</button>
+      ))}
+    </>
+  )
+  return (
+    <li className={bot === undefined ? 'br-msg br-msg--human' : 'br-msg br-msg--bot'} data-bot-rooms-post={post.id}>
+      {bot !== undefined ? (
+        <HoverCard
+          anchor={<span className="br-ava" style={{ background: botInfo?.avatarColor }}>{(bot.name || props.nameOf(bot.botId)).slice(0, 1)}</span>}
+          content={(
+            <div className="br-botcard">
+              <b>{bot.name || props.nameOf(bot.botId)}</b>
+              {botInfo !== undefined ? <span className="br-botcard__kind">{agentNameOf(botInfo.agent, t)}</span> : null}
+              {botInfo !== undefined && botInfo.workingDirs.length > 0
+                ? botInfo.workingDirs.map((dir) => <span key={dir} className="br-botcard__dir">{dir}</span>)
+                : botInfo !== undefined ? <span className="br-botcard__kind">{t('shell.noWorkingDir')}</span> : null}
+              {botInfo?.paused === true ? <span className="br-botcard__kind">{t('members.paused')}</span> : null}
+            </div>
+          )}
+          openDelayMs={400}
+        />
+      ) : null}
+      {bot === undefined
+        ? <UserMessageBubble className="br-msg__human">{body}</UserMessageBubble>
+        : <div className="br-msg__body">{body}</div>}
     </li>
   )
 }
@@ -253,4 +263,3 @@ function SystemPost(props: {
     </li>
   )
 }
-
