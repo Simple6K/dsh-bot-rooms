@@ -56,7 +56,8 @@ import {
 } from '../../ports.ts'
 import { cliSection, workerCliSection } from '../cli-prompt.ts'
 import { readNdjson } from '../ndjson.ts'
-import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
+import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
+import { sessionKey } from '../session-key.ts'
 
 /** Transport-owned flags in the order they are appended after the user's args (print.ts:800-802: stream-json output needs --verbose). */
 export const STREAM_JSON_TRANSPORT_FLAGS = ['--print', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json'] as const
@@ -204,14 +205,14 @@ export interface ClaudeStreamJsonBackendOptions {
   /** MEMORY.md of the bot; appended to the system prompt when non-empty (the process is new every turn, so nothing else carries it). */
   readonly readMemory?: ((botId: string) => Promise<string>) | undefined
   /** Last session id of the bot (`backends` table row of the bot's own kind, weak): resumed before a fresh session. */
-  readonly knownSession?: ((botId: string) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
+  readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
+  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
   /** Whether the bot has queued or running turns; an idle dispose is postponed while true. */
-  readonly hasPending?: ((botId: string) => boolean) | undefined
+  readonly hasPending?: ((botId: string, roomId: string | undefined) => boolean) | undefined
   /** cwd for a bot without working dirs (never the home directory, R6); absent and no cwd → `BackendOpenError('config')`. */
   readonly fallbackCwd?: ((bot: Bot) => string) | undefined
   /** Mints the CLI token of one child, bound to the bot session (`host/cli` `CliIdentityRegistry`); revoked when the child exits. */
-  readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
+  readonly issueToken?: ((identity: SpawnIdentity) => string) | undefined
   readonly revokeToken?: ((token: string) => void) | undefined
   /**
    * S6: the room's allowlist (`host/approval` `isAllowed` — a tool the human ticked 「总是允许此工具」 for on this bot). An
@@ -253,6 +254,8 @@ export interface PromptRequestInfo {
   readonly input: Readonly<Record<string, unknown>>
   readonly toolUseId: string | undefined
   readonly dispatchId?: string | undefined
+  /** The room the asking child is a turn session of (design 003 N2; from the token). Absent for a worker's child or a token minted before rooms were bound. */
+  readonly roomId?: string | undefined
 }
 
 export interface ClaudeStreamJsonBackend extends BotBackend, DisposableBackend {
@@ -279,6 +282,8 @@ export type TurnVerdict =
 
 interface Binding {
   readonly botId: string
+  /** The room this session is the bot's session of (design 003 N2). */
+  readonly roomId: string | undefined
   readonly kind: ClaudeStreamJsonKind
   agent: StreamJsonAgentRef
   botName: string
@@ -868,11 +873,11 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     target.disposed = true
     if (target.idleTimer !== undefined) clearTimeout(target.idleTimer)
     target.idleTimer = undefined
-    bindings.delete(target.botId)
+    bindings.delete(sessionKey(target.botId, target.roomId))
     const child = target.child
     target.child = undefined
     const failures = child === undefined ? [] : await terminateChild(child)
-    log('backend.closed', { botId: target.botId, kind: target.kind, clean: failures.length === 0 })
+    log('backend.closed', { botId: target.botId, roomId: target.roomId, kind: target.kind, clean: failures.length === 0 })
     return failures
   }
 
@@ -884,11 +889,12 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     const timer = setTimeout(() => {
       target.idleTimer = undefined
       if (target.disposed) return
-      if (target.inflight !== undefined || options.hasPending?.(target.botId) === true) {
+      // Only this room's turns keep this session alive (design 003 N2).
+      if (target.inflight !== undefined || options.hasPending?.(target.botId, target.roomId) === true) {
         scheduleIdle(target, limits.idleRecheckMs)
         return
       }
-      log('backend.idleDispose', { botId: target.botId, kind: target.kind })
+      log('backend.idleDispose', { botId: target.botId, roomId: target.roomId, kind: target.kind })
       void teardown(target).then((failures) => { reportTeardownFailures(target.botId, (text) => text, failures) })
     }, delay)
     timer.unref?.()
@@ -1094,7 +1100,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     const botId = target.botId
     const kind = target.kind
     if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
-    const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId: undefined }, options.issueToken)
+    // The token names the room too (design 003 N2): a bot may run a turn in several rooms at once, and a prompt raised by this child must reach this room's session.
+    const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId: undefined, ...(target.roomId === undefined ? {} : { roomId: target.roomId }) }, options.issueToken)
     const redact = redactor(spawned.token)
     const revokeToken = (): void => { revoke(spawned.token) }
     const channel = await preparePromptChannel(target, spawned)
@@ -1167,7 +1174,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
               target.lastSawInit = true
               if (target.sessionId !== sessionId) {
                 target.sessionId = sessionId
-                options.onSession?.(botId, sessionId)
+                options.onSession?.(botId, target.roomId, sessionId)
               }
             }
           } else if (frame.type === 'assistant' && isRootFrame(frame)) {
@@ -1388,18 +1395,18 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
   }
 
   /**
-   * The binding a cached session delivers through. turns keeps one `BackendSession` per bot for the
-   * plugin's lifetime, so after an idle dispose the next turn rebuilds the binding from the stored
+   * The binding a cached session delivers through. turns keeps one `BackendSession` per (bot, room) for
+   * the plugin's lifetime, so after an idle dispose the next turn rebuilds the binding from the stored
    * session (`knownSession`) instead of failing on the disposed one.
    */
   function liveBinding(previous: Binding): Binding {
     if (!previous.disposed) return previous
     const target: Binding = {
-      ...previous, sessionId: options.knownSession?.(previous.botId), persona: '', lastSawInit: false,
+      ...previous, sessionId: options.knownSession?.(previous.botId, previous.roomId), persona: '', lastSawInit: false,
       inflight: undefined, settled: undefined, child: undefined, idleTimer: undefined, disposed: false,
       operationId: undefined, prompts: undefined,
     }
-    bindings.set(target.botId, target)
+    bindings.set(sessionKey(target.botId, target.roomId), target)
     scheduleIdle(target)
     return target
   }
@@ -1421,7 +1428,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           const memory = options.readMemory === undefined ? '' : await options.readMemory(target.botId)
           if (signal.aborted) throw new TurnCancelled(causeOf(signal.reason))
           target.persona = personaPrompt({ soul, memory, botName: target.botName, botId: target.botId, cli: cliFor(target.botId) })
-          const resumeId = target.sessionId ?? options.knownSession?.(target.botId)
+          const resumeId = target.sessionId ?? options.knownSession?.(target.botId, target.roomId)
           target.sessionId = resumeId
           let text: string
           try {
@@ -1446,10 +1453,11 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         }
       },
       async cancel(cause) {
-        const inflight = bindings.get(snapshot.botId)?.inflight
+        const key = sessionKey(snapshot.botId, snapshot.roomId)
+        const inflight = bindings.get(key)?.inflight
         if (inflight === undefined) return
         inflight.abort(cause)
-        await Promise.race([bindings.get(snapshot.botId)?.settled ?? Promise.resolve(), sleep(teardownWaitMs + 50)])
+        await Promise.race([bindings.get(key)?.settled ?? Promise.resolve(), sleep(teardownWaitMs + 50)])
       },
     }
   }
@@ -1466,7 +1474,9 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       }
       if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
       if (agent.command.trim().length === 0) throw new BackendOpenError('config', false, `bot ${botId} has an empty ${agent.kind} command`)
-      const existing = bindings.get(botId)
+      // Design 003 N2: the bot's session of this room; another room has its own process.
+      const key = sessionKey(botId, input.roomId)
+      const existing = bindings.get(key)
       if (existing !== undefined) {
         // The bot's command / args / cwd may have been edited since the first open.
         existing.sink = sink
@@ -1483,14 +1493,14 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         throw new BackendOpenError('config', false, `working directory ${cwd}: ${causeOf(error)}`)
       }
       const target: Binding = {
-        botId, kind: agent.kind as ClaudeStreamJsonKind, agent: { command: agent.command, args: agent.args }, botName: bot.name, cwd,
-        sessionId: options.knownSession?.(botId), persona: '', lastSawInit: false,
+        botId, roomId: input.roomId, kind: agent.kind as ClaudeStreamJsonKind, agent: { command: agent.command, args: agent.args }, botName: bot.name, cwd,
+        sessionId: options.knownSession?.(botId, input.roomId), persona: '', lastSawInit: false,
         sink, inflight: undefined, settled: undefined, child: undefined, idleTimer: undefined, disposed: false,
         operationId: undefined, prompts: undefined,
       }
-      bindings.set(botId, target)
+      bindings.set(key, target)
       scheduleIdle(target)
-      log('backend.open', { botId, kind: target.kind })
+      log('backend.open', { botId, roomId: input.roomId, kind: target.kind })
       return sessionOf(target)
     },
 
@@ -1616,7 +1626,9 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         if (live === undefined) return denyReply('no worker of this bot is running for this dispatch')
         return raiseOnce({ botId, kind: live.kind, sink: live.sink, redact: live.prompts.redact, operationId: undefined, dispatchId: request.dispatchId }, live.prompts, request)
       }
-      const target = bindings.get(botId)
+      // The token names the room (design 003 N2): a bot may run a turn in several rooms at once. A token without a room reaches the bot's only turn session, and is denied when there are several.
+      const own = [...bindings.values()].filter((binding) => binding.botId === botId)
+      const target = request.roomId !== undefined ? bindings.get(sessionKey(botId, request.roomId)) : own.length === 1 ? own[0] : undefined
       const queue = target?.prompts
       // No running turn (or one that already ended): nothing can show a card for it — denied, never a default allow.
       if (target === undefined || queue === undefined) return denyReply(`no ${target?.kind ?? 'claude-code / ccb-dev'} turn of this bot is running`)
@@ -1653,10 +1665,9 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
           if (workers.has(dispatchId)) log('worker.disposeIncomplete', { dispatchId })
         }))
-        // The bot's binding: its in-flight turn ends as cancelled and its child goes through the ladder
-        // (the token goes with the child's exit). An idle binding only leaves the table and drops its timer.
-        const target = bindings.get(botId)
-        if (target !== undefined) {
+        // The bot's bindings — one per room (design 003 N2): each in-flight turn ends as cancelled and its child
+        // goes through the ladder (the token goes with the child's exit). An idle binding only leaves the table and drops its timer.
+        for (const target of [...bindings.values()].filter((binding) => binding.botId === botId)) {
           target.inflight?.abort('bot removed')
           if (target.settled !== undefined) await Promise.race([target.settled, sleep(teardownWaitMs + 50)])
           reportTeardownFailures(botId, (text) => text, await teardown(target))
@@ -1665,6 +1676,18 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       } catch (error) {
         // The port promises "never throws": the orchestrator deleted the bot row first and must not learn a half-deleted bot from here.
         log('backend.disposeBotFailed', { botId, reason: causeOf(error) })
+      }
+    },
+
+    async disposeRoom(botId, roomId) {
+      try {
+        const target = bindings.get(sessionKey(botId, roomId))
+        if (target === undefined) return
+        target.inflight?.abort('session closed')
+        if (target.settled !== undefined) await Promise.race([target.settled, sleep(teardownWaitMs + 50)])
+        reportTeardownFailures(botId, (text) => text, await teardown(target))
+      } catch (error) {
+        log('backend.disposeRoomFailed', { botId, roomId, reason: causeOf(error) })
       }
     },
   }

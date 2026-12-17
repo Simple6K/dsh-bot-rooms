@@ -64,7 +64,7 @@ describe('turns removal (design 002 S3)', () => {
       assert.equal(stateOf(h, first.turns[0]!.operationId), 'cancelled')
       assert.equal(stateOf(h, second.turns[0]!.operationId), 'cancelled')
       assert.equal(turns.hasPending(botId), false, 'no dangling slot or queue entry (D6)')
-      assert.equal(turns.slotOf(botId), undefined)
+      assert.equal(turns.slotOf(botId, roomId), undefined)
       assert.equal(turns.pendingCount(), 0, 'the reserved turn gave its reservation back exactly once')
       assert.equal(h.backend.deliveries[0]!.signal.aborted, true, 'the delivered turn was aborted through the backend')
 
@@ -87,24 +87,29 @@ describe('turns removal (design 002 S3)', () => {
     }
   })
 
-  it('cancelRoom leaves the other rooms of the same bot alone: their queued turn is delivered when the slot frees', async () => {
+  it('design 003 N2 / N3: the bot answers two rooms at once, one session each; cancelRoom of one leaves the other room\'s delivered turn running', async () => {
     const h = await createAppHarness()
     try {
       const { botIds, roomIds } = await botsInRooms(h, ['Ada'], 2)
       const [botId, roomA, roomB] = [botIds[0]!, roomIds[0]!, roomIds[1]!]
       const { facade, turns } = h.app()
-      const { release } = gatedScript(h, [0])
+      // Both deliveries hang until released, so both rooms are visibly `delivered` at once.
+      const { release } = gatedScript(h, [0, 1])
       const inA = await facade.rooms.post({ roomId: roomA, authorId: 'human', text: mention('Ada', 'a'), commandId: commandId() })
       const inB = await facade.rooms.post({ roomId: roomB, authorId: 'human', text: mention('Ada', 'b'), commandId: commandId() })
-      await waitFor(() => h.backend.deliveries.length, (n) => n === 1, 'the room A turn delivered, room B waits for the slot')
-      assert.equal(stateOf(h, inB.turns[0]!.operationId), 'reserved')
+      await waitFor(() => h.backend.deliveries.length, (n) => n === 2, 'both rooms are delivered: a session per (bot, room), in parallel')
+      assert.deepEqual(h.backend.openInputs.map((input) => input.roomId), [roomA, roomB], 'a session per (bot, room)')
+      assert.equal(turns.slotOf(botId, roomA), inA.turns[0]!.operationId)
+      assert.equal(turns.slotOf(botId, roomB), inB.turns[0]!.operationId)
 
       await turns.cancelRoom(roomA)
 
       assert.equal(stateOf(h, inA.turns[0]!.operationId), 'cancelled')
-      assert.equal(stateOf(h, inB.turns[0]!.operationId), 'reserved', 'the other room\'s turn stays queued')
-      await waitFor(() => h.backend.deliveries.length, (n) => n === 2, 'the freed slot takes the room B turn')
-      assert.equal(h.backend.deliveries[1]!.input.trigger.kind === 'post' && h.backend.deliveries[1]!.input.trigger.roomId === roomB, true)
+      // The scripted reply is immediate, so room B's turn may already be `done`: what matters is that the cancel never touched it.
+      assert.equal(h.backend.deliveries[1]!.signal.aborted, false, 'the other room\'s delivery was not aborted')
+      assert.notEqual(stateOf(h, inB.turns[0]!.operationId), 'cancelled', 'the other room\'s turn keeps running')
+      assert.equal(turns.hasPending(botId, roomA), false)
+      assert.equal(turns.hasPending(botId), true, 'without a room: any room of the bot')
       release()
       await waitFor(() => stateOf(h, inB.turns[0]!.operationId), (state) => state === 'done', 'the room B turn finishes')
       assert.equal(turns.hasPending(botId), false)
@@ -114,36 +119,36 @@ describe('turns removal (design 002 S3)', () => {
     }
   })
 
-  it('an adapter that keeps the aborted delivery in flight: the next turn of the bot is delivered only after it returned, never refused as a second running turn', async () => {
+  it('an adapter that keeps the aborted delivery in flight: the next turn of the same (bot, room) is delivered only after it returned, never refused as a second running turn', async () => {
     const h = await createAppHarness()
     try {
-      const { botIds, roomIds } = await botsInRooms(h, ['Ada'], 2)
-      const [botId, roomA, roomB] = [botIds[0]!, roomIds[0]!, roomIds[1]!]
+      const { botIds, roomIds } = await botsInRooms(h, ['Ada'])
+      const [botId, roomId] = [botIds[0]!, roomIds[0]!]
       const { facade, turns } = h.app()
-      // Like stream-json / cli-acp: the bot stays in flight for a moment after the abort, and a second
-      // delivery before that is refused (the scripted backend now guards both).
-      h.backend.abortExitMs = 25
+      // Like stream-json / cli-acp: the session stays in flight for a moment after the abort, and a second
+      // delivery into it before that is refused (the scripted backend guards both, per session).
+      h.backend.abortExitMs = 200
       const { release } = gatedScript(h, [0])
-      const inA = await facade.rooms.post({ roomId: roomA, authorId: 'human', text: mention('Ada', 'a'), commandId: commandId() })
-      const inB = await facade.rooms.post({ roomId: roomB, authorId: 'human', text: mention('Ada', 'b'), commandId: commandId() })
-      await waitFor(() => h.backend.deliveries.length, (n) => n === 1, 'the room A turn delivered, room B waits for the slot')
-      assert.equal(stateOf(h, inB.turns[0]!.operationId), 'reserved')
+      const first = await facade.rooms.post({ roomId, authorId: 'human', text: mention('Ada', 'a'), commandId: commandId() })
+      await waitFor(() => h.backend.deliveries.length, (n) => n === 1, 'the first turn delivered')
 
-      await facade.rooms.remove(roomA)
+      await turns.cancelRoom(roomId)
 
-      assert.equal(turns.get(inA.turns[0]!.operationId), undefined, 'the removed room\'s turn record is purged (settled cancelled before that)')
+      assert.equal(stateOf(h, first.turns[0]!.operationId), 'cancelled')
       assert.equal(h.backend.deliveries[0]!.signal.aborted, true)
       assert.equal(h.backend.inflight.has(botId), true, 'the aborted delivery has not left the adapter yet')
+      const second = await facade.rooms.post({ roomId, authorId: 'human', text: mention('Ada', 'b'), commandId: commandId() })
+      await new Promise((resolve) => { setTimeout(resolve, 40) })
       assert.equal(h.backend.deliveries.length, 1, 'the slot is not handed on while the aborted delivery is still in flight')
       release()
       await waitFor(() => h.backend.deliveries.length, (n) => n === 2, 'the next turn is delivered once the aborted delivery returned')
-      assert.equal(h.backend.deliveries[1]!.input.trigger.kind === 'post' && h.backend.deliveries[1]!.input.trigger.roomId === roomB, true)
-      await waitFor(() => stateOf(h, inB.turns[0]!.operationId), (state) => state === 'done', 'the room B turn runs to its end')
-      const posted = await facade.posts.page(roomB)
-      assert.equal(posted.some((post) => post.author.kind === 'system' && post.text.includes('回合失败')), false, 'the other room never saw a failure')
-      await waitFor(async () => (await facade.posts.page(roomB)).some((post) => post.author.kind === 'bot' && post.text === 'at once'), (landed) => landed, 'and holds the reply')
+      assert.equal(h.backend.deliveries[1]!.input.trigger.kind === 'post' && h.backend.deliveries[1]!.input.trigger.roomId === roomId, true)
+      await waitFor(() => stateOf(h, second.turns[0]!.operationId), (state) => state === 'done', 'the second turn runs to the end')
+      const posted = await facade.posts.page(roomId)
+      assert.equal(posted.some((post) => post.author.kind === 'system' && post.text.includes('回合失败')), false, 'the aborted turn was a cancel, not a failure')
+      await waitFor(async () => (await facade.posts.page(roomId)).some((post) => post.author.kind === 'bot' && post.text === 'at once'), (landed) => landed, 'and holds the reply')
       assert.equal(turns.hasPending(botId), false)
-      assert.equal(turns.slotOf(botId), undefined)
+      assert.equal(turns.slotOf(botId, roomId), undefined)
       assert.equal(turns.pendingCount(), 0)
       assert.equal(h.backend.inflight.has(botId), false)
     } finally {
@@ -194,7 +199,7 @@ describe('turns removal (design 002 S3)', () => {
       }
       const posted = await facade.rooms.post({ roomId, authorId: 'human', text: mention('Ada', 'slow open'), commandId: commandId() })
       await waitFor(() => opens, (n) => n === 1, 'the session is opening')
-      assert.equal(turns.slotOf(botId), posted.turns[0]!.operationId)
+      assert.equal(turns.slotOf(botId, roomId), posted.turns[0]!.operationId)
       assert.equal(turns.hasPending(botId), true)
 
       await turns.cancelRoom(roomId)
@@ -289,7 +294,7 @@ describe('turns removal (design 002 S3)', () => {
       assert.equal(turns.get(inB4.turns[0]!.operationId), undefined)
       assert.equal(turns.list(roomB).length, 0)
       assert.equal(turns.hasPending(botId), false)
-      assert.equal(turns.slotOf(botId), undefined)
+      assert.equal(turns.slotOf(botId, roomB), undefined)
       assert.equal(turns.pendingCount(), 0, 'the reserved orphan gave its reservation back')
       assert.equal(h.backend.deliveries[3]!.signal.aborted, true, 'the delivered orphan was aborted')
     } finally {
@@ -322,7 +327,7 @@ describe('turns removal (design 002 S3)', () => {
       assert.equal(stateOf(h, queuedAda.turns[0]!.operationId), 'cancelled')
       assert.equal(stateOf(h, forBob.turns[0]!.operationId), 'done', 'another bot\'s turn is not touched')
       assert.equal(turns.hasPending(ada), false)
-      assert.equal(turns.slotOf(ada), undefined)
+      assert.equal(turns.slotOf(ada, roomId), undefined)
       assert.equal(turns.pendingCount(), 0)
       assert.deepEqual(h.backend.cancels, ['bot removed'], 'the cached session was cancelled')
       release()
@@ -360,7 +365,7 @@ describe('turns removal (design 002 S3)', () => {
       assert.equal(stateOf(h, second.turns[0]!.operationId), 'cancelled')
       assert.equal(stateOf(h, third.turns[0]!.operationId), 'cancelled')
       assert.equal(turns.hasPending(botId), true, 'the delivered turn (cancelBot\'s business) still holds the slot')
-      assert.equal(turns.slotOf(botId), first.turns[0]!.operationId)
+      assert.equal(turns.slotOf(botId, roomId), first.turns[0]!.operationId)
       assert.equal(turns.pendingCount(), 0, 'both queued reservations went back')
       assert.deepEqual(h.backend.cancels, ['bot removed'])
       release()
@@ -412,7 +417,7 @@ describe('turns removal (design 002 S3)', () => {
 })
 
 describe('a turn cancelled while its session is opening (design 002 review)', () => {
-  it('cancelRoom during the open: the bot is opened once — its next turn waits for the open in flight and reuses that session', async () => {
+  it('cancel during the open: the (bot, room) is opened once — its next turn there waits for the open in flight and reuses that session; another room opens its own', async () => {
     const h = await createAppHarness()
     try {
       const { botIds, roomIds } = await botsInRooms(h, ['Ada'], 2)
@@ -421,25 +426,28 @@ describe('a turn cancelled while its session is opening (design 002 review)', ()
       let release: () => void = () => undefined
       h.backend.openGate = new Promise<void>((resolve) => { release = resolve })
       const first = await facade.rooms.post({ roomId: roomA, authorId: 'human', text: mention('Ada', 'first'), commandId: commandId() })
-      const second = await facade.rooms.post({ roomId: roomB, authorId: 'human', text: mention('Ada', 'second'), commandId: commandId() })
-      // The first turn is inside `openSession` (still `reserved` until the open returns); the second waits behind the slot.
+      const second = await facade.rooms.post({ roomId: roomA, authorId: 'human', text: mention('Ada', 'second'), commandId: commandId() })
+      // The first turn is inside `openSession` (still `reserved` until the open returns); the second of the same room waits behind the slot.
       await waitFor(() => h.backend.opens.length, (count) => count === 1, 'the first turn began opening its session')
       assert.equal(h.backend.deliveries.length, 0, 'the open has not returned yet')
       assert.equal(stateOf(h, second.turns[0]!.operationId), 'reserved')
 
-      await facade.rooms.remove(roomA)
+      await turns.cancel(first.turns[0]!.operationId)
 
-      // Settled cancelled and purged with its room (R3 then R5); its slot is free although the first open is still pending.
-      assert.equal(turns.get(first.turns[0]!.operationId), undefined)
+      // Settled cancelled; its slot is free although the first open is still pending, so the pump hands the room its next turn now.
+      assert.equal(stateOf(h, first.turns[0]!.operationId), 'cancelled')
       assert.equal(h.backend.deliveries.length, 0, 'the cancelled turn never reached the adapter')
-      // Settle releases the slot although the first open is still pending: the pump hands the bot its next turn now.
       release()
       await waitFor(() => h.backend.deliveries.length, (count) => count >= 1, 'the second turn is delivered')
-      await waitFor(async () => (await facade.posts.page(roomB)).length, (count) => count >= 2, 'its reply landed')
+      await waitFor(async () => (await facade.posts.page(roomA)).some((post) => post.author.kind === 'bot' && post.kind === 'message'), (landed) => landed, 'its reply lands in room A')
       assert.equal(h.backend.deliveries.length, 1, 'exactly one delivery: the cancelled turn never ran')
-      await waitFor(async () => (await facade.posts.page(roomB)).some((post) => post.author.kind === 'bot' && post.kind === 'message'), (landed) => landed, 'the reply lands in room B')
-      assert.equal(h.backend.opens.length, 1, 'one session for the bot: the second turn waited for the open in flight')
+      assert.equal(h.backend.opens.length, 1, 'one session for (bot, room A): the second turn waited for the open in flight')
       assert.equal(turns.hasPending(botId), false)
+
+      // Design 003 N2: the same bot in another room opens a session of its own (the two rooms never share one).
+      await facade.rooms.post({ roomId: roomB, authorId: 'human', text: mention('Ada', 'in B'), commandId: commandId() })
+      await waitFor(() => h.backend.opens.length, (count) => count === 2, 'room B opened the bot\'s second session')
+      assert.equal(h.backend.openInputs[1]!.roomId, roomB)
     } finally {
       await h.cleanup()
     }

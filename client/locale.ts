@@ -13,7 +13,8 @@ export type BotRoomsLocaleKey =
   | 'shell.noMessages' | 'shell.streamTodo' | 'shell.composerPlaceholder' | 'shell.composerHint' | 'shell.send'
   | 'shell.memberCount' | 'shell.replyModeHint' | 'shell.mode.mentions' | 'shell.mode.bot' | 'shell.mode.all'
   | 'shell.connecting' | 'shell.reconnecting' | 'shell.reconnect' | 'shell.failed'
-  | 'shell.noItems' | 'shell.openItems' | 'shell.roomDefault' | 'shell.noRoomDefault' | 'shell.useRoomDefault' | 'shell.noWorkingDir'
+  | 'shell.noItems' | 'shell.openItems' | 'shell.roomDefault' | 'shell.noRoomDefault' | 'shell.noWorkingDir'
+  | 'settings.workingDir' | 'settings.members' | 'settings.pickDirectory' | 'toast.pickDirectoryFailed'
   | 'shell.todo' | 'shell.postCount' | 'shell.storageUnavailable' | 'shell.designated' | 'tab.bot'
   | 'shell.deleteRoom' | 'confirm.deleteRoomTitle' | 'confirm.deleteRoomBody' | 'confirm.deleteBotTitle' | 'confirm.deleteBotBody' | 'confirm.delete'
   | 'editor.deleteBot' | 'toast.roomRemoved' | 'toast.botRemoved'
@@ -38,7 +39,7 @@ export type BotRoomsLocaleKey =
   | 'items.overviewHint' | 'items.doneMeans' | 'items.answerInStream' | 'items.answered' | 'items.postNotLoaded'
   | 'items.status.planned' | 'items.status.working' | 'items.status.waiting' | 'items.status.needs_you' | 'items.status.done' | 'items.status.canceled'
   | 'items.link.dispatch' | 'items.link.pr' | 'items.link.url' | 'items.link.file'
-  | 'members.setDefault' | 'members.clearDefault' | 'members.defaultHint' | 'members.paused' | 'members.removeHint' | 'members.remove' | 'members.add' | 'members.full'
+  | 'members.setDefault' | 'members.clearDefault' | 'members.defaultHint' | 'members.followRoom' | 'members.paused' | 'members.removeHint' | 'members.remove' | 'members.add' | 'members.full'
   | 'members.roomPermission' | 'members.perm.inherit' | 'members.perm.none' | 'members.permUnsaved'
   | 'members.permGroup.source' | 'members.permGroup.mode' | 'members.permGroup.rules' | 'members.perm.rules' | 'members.permRules'
   | 'members.permEffective.room' | 'members.permEffective.bot' | 'members.permEffective.none'
@@ -67,7 +68,7 @@ export const DICTIONARY = {
   zh: {
     'panel': '机器人房间',
     'tab.items': 'Bot 工单',
-    'tab.members': '成员',
+    'tab.members': '设置',
     'shell.newRoom': '＋ 房间',
     'shell.bots': 'Bots',
     'shell.newBot': '＋ 新建',
@@ -97,7 +98,6 @@ export const DICTIONARY = {
     'shell.openItems': '{count} 个开放工单',
     'shell.roomDefault': '房间默认路径',
     'shell.noRoomDefault': '未设房间默认路径',
-    'shell.useRoomDefault': '用房间默认',
     'shell.noWorkingDir': '无工作目录',
     'shell.todo': '此功能在后续切片接入',
     'shell.postCount': '{count} 帖',
@@ -222,7 +222,7 @@ export const DICTIONARY = {
     'agent.claude-code': 'Claude Code',
     'agent.ccb-dev': 'CCB Dev',
     'agent.cli-acp': 'ACP CLI',
-    'editor.workingDirs': '工作目录（每行一个绝对路径）',
+    'editor.workingDirs': '工作目录（每行一个绝对路径；房间没设目录时才用到）',
     'editor.homeDir': '家目录：{path}',
     'editor.saveProfile': '保存资料',
     'editor.soul': '人设 SOUL.md',
@@ -252,7 +252,12 @@ export const DICTIONARY = {
     'items.link.file': '文件',
     'members.setDefault': '设为默认',
     'members.clearDefault': '清空默认',
-    'members.defaultHint': '只作派 worker / 建会话的默认值，不会写入任何成员的工作目录。',
+    'members.defaultHint': '设了之后，这个房间的成员都在此目录工作；没设则用成员自己的工作目录。不会写入任何 bot 的设置。',
+    'members.followRoom': '跟随房间目录',
+    'settings.workingDir': '工作目录',
+    'settings.members': '成员',
+    'settings.pickDirectory': '选择目录…',
+    'toast.pickDirectoryFailed': '打不开目录选择器',
     'members.paused': '已暂停',
     'members.removeHint': '移出房间（指定成员被移出会自动改为仅回应 @）',
     'members.remove': '移出',
@@ -297,7 +302,7 @@ export const DICTIONARY = {
   en: {
     'panel': 'Bot Rooms',
     'tab.items': 'Bot items',
-    'tab.members': 'Members',
+    'tab.members': 'Settings',
     'shell.newRoom': '+ Room',
     'shell.bots': 'Bots',
     'shell.newBot': '+ New',
@@ -327,7 +332,6 @@ export const DICTIONARY = {
     'shell.openItems': '{count} open items',
     'shell.roomDefault': 'Room default path',
     'shell.noRoomDefault': 'No room default path',
-    'shell.useRoomDefault': 'Uses room default',
     'shell.noWorkingDir': 'No working directory',
     'shell.todo': 'Arrives in a later slice',
     'shell.postCount': '{count} posts',
@@ -452,7 +456,7 @@ export const DICTIONARY = {
     'agent.claude-code': 'Claude Code',
     'agent.ccb-dev': 'CCB Dev',
     'agent.cli-acp': 'ACP CLI',
-    'editor.workingDirs': 'Working directories (one absolute path per line)',
+    'editor.workingDirs': 'Working directories (one absolute path per line; used only in rooms without a directory)',
     'editor.homeDir': 'Home: {path}',
     'editor.saveProfile': 'Save profile',
     'editor.soul': 'Persona SOUL.md',
@@ -482,7 +486,12 @@ export const DICTIONARY = {
     'items.link.file': 'file',
     'members.setDefault': 'Set default',
     'members.clearDefault': 'Clear default',
-    'members.defaultHint': 'Only the default for dispatching workers / opening sessions; never written into a member\'s working directories.',
+    'members.defaultHint': 'With one, every member of this room works in it; without one, each member uses its own working directories. Never written into a bot\'s settings.',
+    'members.followRoom': 'Follows the room directory',
+    'settings.workingDir': 'Working directory',
+    'settings.members': 'Members',
+    'settings.pickDirectory': 'Choose directory…',
+    'toast.pickDirectoryFailed': 'Could not open the directory picker',
     'members.paused': 'paused',
     'members.removeHint': 'Remove from the room (removing the designated member degrades the reply mode to mentions)',
     'members.remove': 'Remove',

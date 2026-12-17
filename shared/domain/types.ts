@@ -270,6 +270,11 @@ export interface TurnBodyInput {
   readonly handoffRejected?: { readonly fromName: string; readonly reason: string | undefined } | undefined
   /** Present when the human post quotes a bot's reply: that reply is repeated as quoted data after the instruction. */
   readonly quoted?: { readonly postId: string; readonly authorName: string; readonly text: string } | undefined
+  /**
+   * The full names of the other members of the room, as `@Name` addresses them: listed in the room rules so the
+   * bot never guesses a name (seen in use: a name in 「」 quotes, or a shortened one, wakes nobody). Absent → not listed.
+   */
+  readonly members?: readonly string[] | undefined
 }
 
 export type ItemEventKind = 'made' | 'edited' | 'status' | 'commented' | 'linked' | 'reassigned' | 'wait_ended'

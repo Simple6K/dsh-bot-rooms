@@ -97,3 +97,44 @@ export async function revealPath(ctx: Pick<Context, 'get'>, path: string): Promi
     return false
   }
 }
+
+interface DirectoryPickerSession {
+  /** dsh's directory picker (`@deepseek-ai/dsh-client-ui-workspace`): a native dialog on the desktop, a browse dialog on the web; null when the person cancels. */
+  pickDirectory(): Promise<string | null>
+}
+
+/**
+ * Design 003: lets the person choose a directory with dsh's own picker. `uiWorkspace` is read the same
+ * guarded way as `remote` in `revealPath` (the plugin does not inject it): undefined when this client has
+ * no picker — the caller then shows no button — and `undefined` again when the service fails, so a
+ * failed pick never reads as a chosen path. Never throws.
+ */
+export async function pickDirectory(ctx: Pick<Context, 'get'>): Promise<string | null | undefined> {
+  let service: unknown
+  try {
+    service = ctx.get('uiWorkspace')
+  } catch {
+    service = undefined
+  }
+  if (service === undefined || service === null || typeof service !== 'object'
+    || !('pickDirectory' in service) || typeof (service as DirectoryPickerSession).pickDirectory !== 'function') {
+    console.error(`${PACKAGE_NAME}: no directory picker: uiWorkspace is unavailable`)
+    return undefined
+  }
+  try {
+    return await (service as DirectoryPickerSession).pickDirectory()
+  } catch (error) {
+    console.error(`${PACKAGE_NAME}: directory picker failed: ${String(error)}`)
+    return undefined
+  }
+}
+
+/** Whether this client has a directory picker at all (the 「选择目录…」 buttons render only then). */
+export function hasDirectoryPicker(ctx: Pick<Context, 'get'>): boolean {
+  try {
+    const service = ctx.get('uiWorkspace')
+    return typeof service === 'object' && service !== null && 'pickDirectory' in service && typeof (service as DirectoryPickerSession).pickDirectory === 'function'
+  } catch {
+    return false
+  }
+}

@@ -85,7 +85,7 @@ describe('cli-acp handshake', () => {
   it('initialize → session/load for a known session, and the session id is reported back', async (t: TestContext) => {
     const spawn = createNodeSpawn()
     const sessions: string[] = []
-    const { backend } = makeBackend(spawn, { knownSession: () => 'sess-known', onSession: (_botId, sessionId) => { sessions.push(sessionId) } })
+    const { backend } = makeBackend(spawn, { knownSession: () => 'sess-known', onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) } })
     t.after(() => backend.dispose())
     const session = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
     assert.deepEqual(sessions, ['sess-known'])
@@ -100,7 +100,7 @@ describe('cli-acp handshake', () => {
     const spawn = createNodeSpawn()
     const sessions: string[] = []
     const logs: string[] = []
-    const backend = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => '', knownSession: () => 'sess-gone', onSession: (_botId, sessionId) => { sessions.push(sessionId) }, log: (event) => { logs.push(event) }, limits: LIMITS })
+    const backend = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => '', knownSession: () => 'sess-gone', onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) }, log: (event) => { logs.push(event) }, limits: LIMITS })
     t.after(() => backend.dispose())
     await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
     assert.equal(sessions.length, 1)
@@ -602,5 +602,30 @@ describe('cli-acp lifecycle', () => {
     assert.deepEqual(revoked, [], 'nothing is revoked while the processes live')
     await backend.dispose()
     assert.deepEqual([...revoked].sort(), ['tok-1', 'tok-2'], 'every process took its token with it')
+  })
+})
+
+describe('cli-acp · one session per (bot, room) (design 003 N2)', () => {
+  it('two rooms of one bot are two processes with their own cwd and session; disposeRoom ends one process and leaves the other answering', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const sessions: Array<[string | undefined, string]> = []
+    const { backend, logs } = makeBackend(spawn, { onSession: (_botId, roomId, sessionId) => { sessions.push([roomId, sessionId]) } })
+    t.after(() => backend.dispose())
+    const bot = botFor(['--mode', 'echo'])
+    const inA = await backend.open({ bot, roomId: 'room-a', cwd: '/tmp' }, makeSink())
+    const inB = await backend.open({ bot, roomId: 'room-b', cwd: '/tmp' }, makeSink())
+    await backend.open({ bot, roomId: 'room-a', cwd: '/tmp' }, makeSink())
+    assert.equal(spawn.calls.length, 2, 'a process per (bot, room); the second open of room A reused its session')
+    assert.deepEqual(sessions.map(([roomId]) => roomId), ['room-a', 'room-b'], 'each room\'s session id is reported for that room')
+
+    await backend.disposeRoom!(bot.id, 'room-a')
+
+    await until(() => spawn.calls[0]?.child.exitCode, (code) => code !== null, 'room A\'s process exit')
+    assert.equal(spawn.calls[1]?.child.exitCode, null, 'room B\'s process is untouched')
+    assert.ok(logs.some((entry) => entry.event === 'backend.closed' && entry.data.roomId === 'room-a'))
+    // Room B's session still answers; room A's is gone and delivers nothing.
+    const output = await inB.deliver(turn('op-b', 'hi'), new AbortController().signal)
+    assert.equal(output.text, 'turn 1: hi')
+    await assert.rejects(inA.deliver(turn('op-a', 'hi'), new AbortController().signal))
   })
 })

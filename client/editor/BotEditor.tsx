@@ -9,6 +9,7 @@
  * layer in the shell; the home directory stays). Rendered in the right column of the main panel.
  */
 import { useEffect, useState, type ReactNode } from 'react'
+import type { Context } from '@deepseek-ai/cordis'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
@@ -18,8 +19,10 @@ import { runCommand } from '../panel/CreateForms.tsx'
 import { PermissionFields } from '../panel/PermissionFields.tsx'
 import { permissionDraftOf, type PermissionDraft } from '../panel/permissionDraft.ts'
 import { useToast } from '../panel/toast.tsx'
+import { hasDirectoryPicker, pickDirectory } from '../tabs/registration.ts'
 
 export function BotEditor(props: {
+  readonly ctx: Context
   readonly botId: string
   readonly t: BotRoomsTranslate
   /** Design 002: opens the confirm layer for this bot (the command itself is sent from there). */
@@ -61,6 +64,17 @@ export function BotEditor(props: {
   const nextAgent = agentRefOf(agent)
   const dirtyAgent = nextAgent !== undefined && !sameAgent(bot.agent, nextAgent)
   const soulTooLong = soul.length > LIMITS.soulMax
+  const canPick = hasDirectoryPicker(props.ctx)
+  // Design 003: the chosen directory becomes one more line of the list (saved with the profile, like a typed one).
+  const addDirectory = async (): Promise<void> => {
+    const picked = await pickDirectory(props.ctx)
+    if (picked === undefined) {
+      notify(props.t('toast.pickDirectoryFailed'), 'error')
+      return
+    }
+    if (picked === null) return
+    setDirs((current) => (current.trim() === '' ? picked : `${current.replace(/\n+$/, '')}\n${picked}`))
+  }
   return (
     <section className="br-editor" data-bot-rooms-editor={botId}>
       <header className="br-tab__head">
@@ -69,7 +83,10 @@ export function BotEditor(props: {
         <label className="br-check"><input type="checkbox" checked={bot.paused} onChange={(event) => { void runCommand(store, notify, { type: 'bot.update', botId, patch: { paused: event.target.checked } }, props.t) }} /><span>{props.t('editor.paused')}</span></label>
       </header>
       <div className="br-tab__body">
-        <div className="br-form__label">{props.t('editor.workingDirs')}</div>
+        <div className="br-form__label br-form__label--row">
+          <span>{props.t('editor.workingDirs')}</span>
+          {canPick ? <button type="button" className="br-btn br-btn--ghost br-btn--sm" data-bot-rooms-pick-directory="" onClick={() => { void addDirectory() }}>{props.t('settings.pickDirectory')}</button> : null}
+        </div>
         <textarea className="br-input" rows={2} value={dirs} onChange={(event) => { setDirs(event.target.value) }} placeholder="/absolute/path" />
         <div className="br-dim">{props.t('editor.homeDir', { path: bot.homeDir })}</div>
         {bot.backendUnavailable === true ? <div className="br-hint br-hint--warn">{props.t('editor.backendUnavailable')}</div> : null}

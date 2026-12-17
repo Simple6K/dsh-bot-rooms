@@ -127,11 +127,17 @@ test('I1 · agent bindings: a record written before claude-code / ccb-dev existe
   }
   assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'codex', command: 'codex', args: [] } }).success, false, 'an unknown kind is refused, never read as another kind')
   assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'claude-code', command: 'claude', args: 'not-a-list' } }).success, false)
-  // Session rows: the kind enum admits all four and nothing else; an old row is unchanged.
+  // Session rows: the kind enum admits all four and nothing else; an old row (one session per bot, design 001) parses
+  // unchanged except for the field design 003 added: its session list reads as empty, the old top-level id stays as written.
   for (const kind of ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev'] as const) {
     assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind, sessionId: 's1', workers: [] }).success, true, kind)
   }
-  assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'cli-acp', sessionId: 's1', pid: 7, workers: [] }), { botId: 'b1', kind: 'cli-acp', sessionId: 's1', pid: 7, workers: [] })
+  assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'cli-acp', sessionId: 's1', pid: 7, workers: [] }), { botId: 'b1', kind: 'cli-acp', sessions: [], sessionId: 's1', pid: 7, workers: [] })
+  // Design 003 N6: one session id per room; an entry without a room or an id is refused.
+  const sessions = [{ roomId: 'room-1', sessionId: 'sess-1' }, { roomId: 'room-2', sessionId: 'sess-2' }]
+  assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'ccb-dev', sessions, workers: [] }).sessions, sessions)
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'ccb-dev', sessions: [{ roomId: '', sessionId: 's' }], workers: [] }).success, false)
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'ccb-dev', sessions: [{ roomId: 'room-1' }], workers: [] }).success, false)
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'codex', workers: [] }).success, false)
 })
 

@@ -168,4 +168,44 @@ describe('dsh-agent backend · disposeBot (design 002 S4)', () => {
       await dispose()
     }
   })
+
+  it('design 003 N2: one agent per (bot, room) — two rooms are two agents, a second open of a room reuses its agent, and disposeRoom ends that room\'s agent only', async () => {
+    const h = harness()
+    const known: Array<[string, string | undefined]> = []
+    const reported: Array<[string, string | undefined, string]> = []
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    const backend = createDshAgentBackend({
+      ctx: h.ctx, readSoul: async () => 'You are Ada.', readMemory: async () => '',
+      knownSession: (botId, roomId) => { known.push([botId, roomId]); return undefined },
+      onSession: (botId, roomId, sessionId) => { reported.push([botId, roomId, sessionId]) },
+      log: (event, data) => { logs.push({ event, data }) },
+    })
+    try {
+      const bot = botOf('bot_1')
+      await backend.open({ bot, roomId: 'room_a', cwd: '/repos/alpha' }, sink)
+      await backend.open({ bot, roomId: 'room_b', cwd: '/repos/beta' }, sink)
+      await backend.open({ bot, roomId: 'room_a', cwd: '/repos/alpha' }, sink)
+      assert.equal(h.handles.length, 2, 'an agent per room; the second open of room A found its agent')
+      assert.deepEqual(known, [['bot_1', 'room_a'], ['bot_1', 'room_b']], 'the stored session is asked for per (bot, room)')
+      assert.deepEqual(reported.map(([botId, roomId]) => [botId, roomId]), [['bot_1', 'room_a'], ['bot_1', 'room_b']])
+      assert.ok(logs.filter((entry) => entry.event === 'backend.open').every((entry) => typeof entry.data.roomId === 'string'), 'every open names its room in the log')
+
+      await backend.disposeRoom!('bot_1', 'room_a')
+
+      const [a, b] = h.handles as [FakeHandle, FakeHandle]
+      assert.equal(a.disposed, 1, 'room A\'s agent is disposed')
+      assert.equal(b.disposed, 0, 'room B\'s agent is untouched')
+      await backend.disposeRoom!('bot_1', 'room_a')
+      assert.equal(a.disposed, 1, 'a second call finds nothing')
+      // Room A is off the table: its next open creates a fresh agent; room B still has its own.
+      await backend.open({ bot, roomId: 'room_a', cwd: '/repos/alpha' }, sink)
+      await backend.open({ bot, roomId: 'room_b', cwd: '/repos/beta' }, sink)
+      assert.equal(h.handles.length, 3, 'only room A was re-created')
+      await backend.disposeBot('bot_1')
+      assert.equal(h.handles[1]?.disposed, 1, 'disposeBot still ends every room of the bot')
+      assert.equal(h.handles[2]?.disposed, 1)
+    } finally {
+      await backend.dispose()
+    }
+  })
 })

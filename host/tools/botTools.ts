@@ -22,6 +22,11 @@ export interface BotToolContext {
   readonly facade: Facade
   /** dsh session behind the scope; keys the memory write so a repeated call id never collides across sessions. */
   readonly sessionId: string | undefined
+  /**
+   * The room the session belongs to (design 003 N5: one session per bot per room): a tool call inside a
+   * turn lands there without guessing from the turns. Absent for a scope opened before rooms were bound.
+   */
+  readonly roomId?: string | undefined
   readonly now?: (() => number) | undefined
   readonly log: (event: string, data: Record<string, unknown>) => void
 }
@@ -87,18 +92,24 @@ const itemId = req(str('Work item id, as returned by item_add / item_list / item
 const roomIdParam = str('Room id. Omit it inside a turn (the room that woke you); pass it only when you sit in several rooms and no turn names one.')
 const statusParam = enumeration(ITEM_STATUSES, 'Work item status: planned, working, waiting (blocked on something), needs_you (needs the human), done, canceled.')
 
-/** The room of the bot's delivered turn, if any (I2: at most one). */
+/** The room of the bot's delivered turn, if any (I2 per (bot, room): several when the bot answers several rooms at once). */
 function currentRoomId(ctx: BotToolContext): string | undefined {
-  return ctx.facade.turns.list().find((turn) => turn.botId === ctx.botId && turn.state === 'delivered')?.roomId
+  const delivered = ctx.facade.turns.list().filter((turn) => turn.botId === ctx.botId && turn.state === 'delivered')
+  // Design 003 N5: with a turn in more than one room the turn does not name one — the scope's own room does (checked first by `resolveRoom`).
+  return delivered.length === 1 ? delivered[0]?.roomId : undefined
 }
 
-/** Explicit `room_id` (must be a room the bot sits in), else the turn's room, else the only room the bot is in. */
+/** Explicit `room_id` (must be a room the bot sits in), else the scope's room, else the turn's room, else the only room the bot is in. */
 export function resolveRoom(ctx: BotToolContext, requested: string | undefined): string {
   if (requested !== undefined) {
     const room = ctx.facade.rooms.get(requested)
     if (room === undefined) throw new BotRoomsError('RoomNotFound', requested)
     if (!room.memberIds.includes(ctx.botId)) throw new BotRoomsError('NotMember', requested)
     return room.id
+  }
+  const scope = ctx.roomId
+  if (scope !== undefined) {
+    if (ctx.facade.rooms.get(scope)?.memberIds.includes(ctx.botId) === true) return scope
   }
   const current = currentRoomId(ctx)
   if (current !== undefined) return current

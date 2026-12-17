@@ -13,8 +13,13 @@ export type ToolScope = object
 /** Identity a backend binds a session to; the home directory is never the agent cwd (R6). */
 export interface BotBackendInput {
   readonly bot: Bot
-  /** Member's own workingDirs[0], else room default, else undefined (design 2.4 取值顺序). */
+  /** The room's working directory, else the bot's own workingDirs[0], else undefined (design 003 N1). */
   readonly cwd: string | undefined
+  /**
+   * The room the session is for (design 003 N2: one session per bot per room). Always set by `turns`
+   * for a turn session; absent only for a worker's input, whose session is the dispatch's own.
+   */
+  readonly roomId?: string | undefined
 }
 
 export interface ApprovalRequest {
@@ -127,7 +132,10 @@ export interface DisposableBackend {
 export type ProbeReply = { readonly kind: 'text'; readonly text: string } | { readonly kind: 'none' } | { readonly kind: 'unreadable' }
 
 export interface BotBackend {
-  /** One session per bot for turn delivery; opened lazily on first delivery. */
+  /**
+   * One session per bot per room for turn delivery (design 003 N2), opened lazily on first delivery;
+   * a second `open` of the same (bot, room) hands back that session with the new sink.
+   */
   open(input: BotBackendInput, sink: BackendSink): Promise<BackendSession>
   /** One independent session per worker (≤ 3 / bot, ≤ 8 global). */
   openWorker(input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession>
@@ -139,6 +147,12 @@ export interface BotBackend {
    * may open a session is the turns module's gate (D3), not the adapter's.
    */
   disposeBot?(botId: string): Promise<void>
+  /**
+   * Design 003: closes the bot's session of one room only (the room was removed, the bot left it, or
+   * the session cap chose it). The stored session id stays, so the next `open` of that (bot, room)
+   * resumes it. Same contract as `disposeBot`: never throws, a no-op when nothing is held.
+   */
+  disposeRoom?(botId: string, roomId: string): Promise<void>
 }
 
 export interface GitWorktree {
@@ -155,6 +169,8 @@ export interface GitWorktree {
 export interface ToolScopeBinding {
   readonly sessionId: string | undefined
   readonly workerDispatchId: string | undefined
+  /** The room the session belongs to (design 003 N5): the bot's tools act in it instead of guessing from the turns. Absent for a worker. */
+  readonly roomId?: string | undefined
 }
 
 /** Narrow callback port (C2 / R4): `host/tools` implements, `backends/dsh-agent` calls after create / resume. */

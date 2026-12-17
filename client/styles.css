@@ -152,6 +152,9 @@
 /* The remove button sits on the name row (`grid-row: 1`: auto-placement would put it after the spanning dirs row); without an explicit column the 20px avatar column squeezed it onto one glyph per line (real-machine smoke). */
 .br-member__head > .br-btn { grid-column: 3; grid-row: 1; justify-self: end; white-space: nowrap; }
 .br-member__name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 「移出」 reads as a button, not as part of the name it sits beside (seen in acceptance: the ghost style was taken for missing). */
+.br-member__remove { color: var(--br-text3); border-color: var(--br-line2); background: var(--br-layer2); }
+.br-member__remove:hover:not(:disabled) { color: var(--br-red); border-color: rgba(242, 90, 90, 0.6); background: rgba(242, 90, 90, 0.08); }
 .br-member__dirs { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .br-path { font-size: 11px; color: var(--br-text3); background: var(--br-layer2); border: 0; border-radius: 4px; padding: 1px 6px; font-family: var(--br-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .br-path:hover { color: var(--br-text); background: var(--br-layer3); }
@@ -243,6 +246,15 @@
 .br-badge--catchup:hover { color: var(--br-text); border-color: var(--br-line3); }
 .br-catchup { margin-top: 4px; }
 .br-catchup__text { margin: 6px 0 0; padding: 8px 10px; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--br-mono, ui-monospace, monospace); color: var(--br-text3); background: var(--br-layer1); border: 1px solid var(--br-line); border-radius: 6px; }
+
+/* ---- the 「设置」 tab: two titled sections (working directory, members) ---- */
+.br-set { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; margin-bottom: 4px; border-bottom: 1px solid var(--br-line); }
+.br-set:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+.br-set__title { font-size: 12px; font-weight: 600; color: var(--br-text2); display: flex; align-items: center; gap: 6px; }
+.br-set .br-form { margin: 0; }
+/* A label row with a button at its end (the editor's working-directory label and its 「选择目录…」). */
+.br-form__label--row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 0; }
+.br-form__label--row .br-btn { color: var(--br-accent2); padding: 2px 6px; }
 
 /* ---- permission settings: the bot editor's section and the member row's control share these ---- */
 .br-perm { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

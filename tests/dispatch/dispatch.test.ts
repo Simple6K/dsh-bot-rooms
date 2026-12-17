@@ -76,17 +76,26 @@ describe('host/dispatch', () => {
     assert.ok(logs.some((entry) => entry.event === 'dispatch.start' && entry.data.dispatchId === dispatch.id))
   })
 
-  it('start guards: repo omitted → room default (decision 12); explicit repo outside workingDirs → NotYourRepo; no default → NoDefaultWorkingDir; unknown bot / room', async (t) => {
+  it('start guards (design 003 N4): repo omitted → the room directory, else the bot first directory; explicit repo outside both → NotYourRepo; no directory anywhere → NoDefaultWorkingDir; unknown bot / room', async (t) => {
     const { app, workers } = await setup(t)
     const { botId, roomId } = await roomWithBot(app, 'Ada')
-    await assert.rejects(app.facade.dispatch.start(botId, { roomId, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NoDefaultWorkingDir')
     await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: '/repos/other', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
     await assert.rejects(app.facade.dispatch.start('bot-nope', { roomId, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'BotNotFound')
     await assert.rejects(app.facade.dispatch.start(botId, { roomId: 'room-nope', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'RoomNotFound')
     assert.equal(workers.opened.length, 0)
+    // A bot without a directory in a room without one has nothing to dispatch into.
+    const bare = await app.facade.bots.create({ name: 'Bare', workingDirs: [] })
+    await app.facade.rooms.addMember(roomId, bare.id)
+    await assert.rejects(app.facade.dispatch.start(bare.id, { roomId, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NoDefaultWorkingDir')
+    // A room without a directory falls back to the bot's own first directory.
+    const own = await app.facade.dispatch.start(botId, { roomId, task: 'use my own' })
+    assert.equal(own.repo, '/repos/alpha', 'repo omitted → the bot\'s first directory when the room has none')
     await app.facade.rooms.setDefaultWorkingDir(roomId, '/repos/default')
     const dispatch = await app.facade.dispatch.start(botId, { roomId, task: 'use the default' })
     assert.equal(dispatch.repo, '/repos/default')
+    // The room's directory is a valid explicit repo even when it is not among the bot's own.
+    const explicit = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/default', task: 'the room directory, named' })
+    assert.equal(explicit.repo, '/repos/default')
     assert.equal(dispatch.branch, `bot-rooms/${dispatch.id}`)
   })
 

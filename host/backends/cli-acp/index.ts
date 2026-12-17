@@ -20,7 +20,8 @@ import {
   type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type TurnOutput, type WorkerSession,
 } from '../../ports.ts'
 import { cliSection } from '../cli-prompt.ts'
-import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnLike, type SubprocessHandleLike } from '../process.ts'
+import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike } from '../process.ts'
+import { sessionKey } from '../session-key.ts'
 import { ConnectionClosed, JsonRpcConnection, JsonRpcError } from './jsonrpc.ts'
 
 // The process seam is shared with `backends/claude-stream-json` (`backends/process.ts`); re-exported here so the existing importers keep their path.
@@ -83,11 +84,11 @@ export interface CliAcpBackendOptions {
   readonly readSoul: (botId: string) => Promise<string>
   readonly readMemory: (botId: string) => Promise<string>
   /** Last session id of the bot (`backends` table, weak): `session/load` / `session/resume` before `session/new`. */
-  readonly knownSession?: ((botId: string) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
+  readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
+  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
   /** Whether the bot has queued or running turns; an idle dispose is postponed while true. */
-  readonly hasPending?: ((botId: string) => boolean) | undefined
+  readonly hasPending?: ((botId: string, roomId: string | undefined) => boolean) | undefined
   /** cwd for a bot without working dirs (never the home directory, R6); a bot without one and without a cwd fails `BackendOpenError('config')`. */
   readonly fallbackCwd?: ((bot: Bot) => string) | undefined
   /**
@@ -95,7 +96,7 @@ export interface CliAcpBackendOptions {
    * for (`host/cli` `CliIdentityRegistry`); the token replaces any `[CLI_ENV.token]` of `env`. The
    * matching `revokeToken` runs at teardown. Absent → the env's token is passed through (tests).
    */
-  readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
+  readonly issueToken?: ((identity: SpawnIdentity) => string) | undefined
   readonly revokeToken?: ((token: string) => void) | undefined
   /** Absolute path of the `bot-rooms` CLI script told to the agent; omitted from prompts when absent. */
   readonly cliPath?: string | undefined
@@ -133,6 +134,8 @@ type LiveKind = 'turn' | 'worker'
 interface Live {
   readonly kind: LiveKind
   readonly botId: string
+  /** The room of a turn session (design 003 N2); a worker has none. */
+  readonly roomId: string | undefined
   readonly child: SubprocessHandleLike
   readonly conn: JsonRpcConnection
   sessionId: string
@@ -277,8 +280,8 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
   const workers = new Set<Live>()
   const outputs = new Map<string, string>()
   const cliSections = new Map<string, string>()
-  const spawnEnv = (botId: string, dispatchId: string | undefined): { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined } =>
-    spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId }, options.issueToken)
+  const spawnEnv = (identity: SpawnIdentity): { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined } =>
+    spawnEnvOf(options.env, CLI_ENV, identity, options.issueToken)
   const revoke = (token: string | undefined): void => {
     if (token !== undefined) options.revokeToken?.(token)
   }
@@ -302,7 +305,8 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     target.idleTimer = undefined
     // A worker runs under its bot's id: closing the worker must not drop the bot's own session from the
     // table, or nothing but the idle timer would ever close that process (and never, while a turn is pending).
-    if (bots.get(target.botId) === target) bots.delete(target.botId)
+    const key = sessionKey(target.botId, target.roomId)
+    if (bots.get(key) === target) bots.delete(key)
     workers.delete(target)
     const failures: Error[] = []
     // The process is gone: its CLI token must not outlive it. A failing registry is reported, never a
@@ -333,7 +337,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
         failures.push(toError(error))
       }
     }
-    log('backend.closed', { botId: target.botId, kind: target.kind, clean: failures.length === 0 })
+    log('backend.closed', { botId: target.botId, roomId: target.roomId, kind: target.kind, clean: failures.length === 0 })
     return failures
   }
 
@@ -381,11 +385,12 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     const timer = setTimeout(() => {
       target.idleTimer = undefined
       if (target.disposed) return
-      if (target.inflight !== undefined || options.hasPending?.(target.botId) === true) {
+      // Only this room's turns keep this session alive (design 003 N2): a turn in another room is that room's session.
+      if (target.inflight !== undefined || options.hasPending?.(target.botId, target.roomId) === true) {
         scheduleIdle(target, limits.idleRecheckMs)
         return
       }
-      log('backend.idleDispose', { botId: target.botId })
+      log('backend.idleDispose', { botId: target.botId, roomId: target.roomId })
       void teardownLogging(target)
     }, delay)
     timer.unref?.()
@@ -508,7 +513,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       },
     })
     target = {
-      kind, botId: bot.id, child, conn, sessionId: '', cwd,
+      kind, botId: bot.id, roomId: kind === 'turn' ? input.roomId : undefined, child, conn, sessionId: '', cwd,
       sink: { onStatus: () => undefined, onApproval: () => Promise.resolve('unavailable' as const), onProgress: () => Promise.resolve() },
       turnOpId: '', output: '', lastMemory: '', inflight: undefined, promptSettled: undefined, crash: undefined, idleTimer: undefined, statusErrors: [], token: spawned.token, disposed: false,
     }
@@ -538,7 +543,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       }
       const caps = initialized.agentCapabilities ?? {}
       const sessionCaps = isRecord(caps.sessionCapabilities) ? caps.sessionCapabilities : {}
-      const known = kind === 'turn' ? options.knownSession?.(bot.id) : undefined
+      const known = kind === 'turn' ? options.knownSession?.(bot.id, input.roomId) : undefined
       const sessionParams = { cwd, mcpServers: [] }
       let sessionId: string | undefined
       if (known !== undefined && caps.loadSession === true) {
@@ -666,23 +671,30 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
   return {
     async open(input, sink): Promise<BackendSession> {
       const botId = input.bot.id
-      const existing = bots.get(botId)
-      if (existing !== undefined) {
-        existing.sink = sink
-        return sessionOf(existing)
-      }
+      // Design 003 N2: the bot's session of this room; another room has its own process.
+      const key = sessionKey(botId, input.roomId)
       const cwd = input.cwd ?? options.fallbackCwd?.(input.bot)
       if (cwd === undefined) throw new BackendOpenError('config', false, `bot ${botId} has no working directory and no fallback cwd is configured`)
-      const target = await start(input, 'turn', cwd, spawnEnv(botId, undefined))
-      bots.set(botId, target)
+      const existing = bots.get(key)
+      if (existing !== undefined) {
+        // Design 003 F3: an ACP session keeps the cwd it was loaded with; a changed one restarts the process, which reloads the stored session on the new cwd.
+        if (existing.cwd === cwd) {
+          existing.sink = sink
+          return sessionOf(existing)
+        }
+        log('backend.reopenCwd', { botId, roomId: input.roomId })
+        await teardownLogging(existing)
+      }
+      const target = await start(input, 'turn', cwd, spawnEnv({ botId, dispatchId: undefined, ...(input.roomId === undefined ? {} : { roomId: input.roomId }) }))
+      bots.set(key, target)
       target.sink = sink
       scheduleIdle(target)
-      options.onSession?.(botId, target.sessionId)
+      options.onSession?.(botId, input.roomId, target.sessionId)
       return sessionOf(target)
     },
 
     async openWorker(input, worker): Promise<WorkerSession> {
-      const target = await start({ bot: input.bot, cwd: worker.worktreePath }, 'worker', worker.worktreePath, spawnEnv(input.bot.id, worker.dispatchId))
+      const target = await start({ bot: input.bot, cwd: worker.worktreePath }, 'worker', worker.worktreePath, spawnEnv({ botId: input.bot.id, dispatchId: worker.dispatchId }))
       target.sink = worker.sink
       workers.add(target)
       const controller = new AbortController()
@@ -729,12 +741,11 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
 
     async disposeBot(botId): Promise<void> {
       try {
-        // The bot's own session plus every worker it spawned (a worker runs under the bot's id but lives
-        // in its own set). An in-flight prompt ends as cancelled, like on unload; the ladder is idempotent,
-        // so the prompt's own way out and this one share it. The idle timer goes with the ladder.
-        const own = [bots.get(botId), ...[...workers].filter((worker) => worker.botId === botId)]
+        // The bot's own sessions — one per room (design 003 N2) — plus every worker it spawned (a worker runs
+        // under the bot's id but lives in its own set). An in-flight prompt ends as cancelled, like on unload;
+        // the ladder is idempotent, so the prompt's own way out and this one share it. The idle timer goes with the ladder.
+        const own = [...[...bots.values()].filter((target) => target.botId === botId), ...[...workers].filter((worker) => worker.botId === botId)]
         for (const target of own) {
-          if (target === undefined) continue
           target.inflight?.abort('bot removed')
           await teardownLogging(target)
         }
@@ -742,6 +753,17 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       } catch (error) {
         // The port promises "never throws": the orchestrator deletes the bot row first and must not learn a half-deleted bot from here.
         log('backend.disposeBotFailed', { botId, reason: causeOf(error) })
+      }
+    },
+
+    async disposeRoom(botId, roomId) {
+      try {
+        const target = bots.get(sessionKey(botId, roomId))
+        if (target === undefined) return
+        target.inflight?.abort('session closed')
+        await teardownLogging(target)
+      } catch (error) {
+        log('backend.disposeRoomFailed', { botId, roomId, reason: causeOf(error) })
       }
     },
   }

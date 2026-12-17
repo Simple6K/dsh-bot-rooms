@@ -58,12 +58,12 @@ interface Rig {
   callsTo(module: string, method: string): Call[]
 }
 
-function rig(script: Script = base): Rig {
+function rig(script: Script = base, binding: { readonly sessionId: string; readonly workerDispatchId: undefined; readonly roomId?: string | undefined } = { sessionId: 'sess-1', workerDispatchId: undefined }): Rig {
   const fake = createFakeFacade(script)
   const logs: string[] = []
   const registrar = createToolRegistrar({ facade: fake.facade, log: (event) => { logs.push(event) }, now: () => 1_000 })
   const scope = captureScope()
-  registrar.register(scope.scope, BOT, { sessionId: 'sess-1', workerDispatchId: undefined })
+  registrar.register(scope.scope, BOT, binding)
   const callsTo = (module: string, method: string): Call[] => fake.calls.filter((call) => call.module === module && call.method === method)
   return {
     calls: fake.calls, definitions: scope.definitions, logs, callsTo,
@@ -145,6 +145,27 @@ describe('bot tools · item_* (I6 / I7)', () => {
     assert.match(failureText(await noTurn.call(TOOL('item_add'), { title: 't' })), /Pass room_id/u)
     const nowhere = rig((call) => call.module === 'turns' && call.method === 'list' ? [] : call.module === 'rooms' && call.method === 'list' ? [otherRoom] : base(call))
     assert.match(failureText(await nowhere.call(TOOL('item_add'), { title: 't' })), /Pass room_id/u)
+
+  it('design 003 N5: a scope bound to a room acts in that room — the bot delivering in two rooms at once needs no room_id and no guess', async () => {
+    const thirdRoom = { ...room, id: 'room-3', name: 'Third', memberIds: [BOT] }
+    const twoTurns = (call: Parameters<Script>[0]) => call.module === 'turns' && call.method === 'list'
+      ? [delivered, { ...delivered, operationId: 'turn:p9:bot-1', roomId: 'room-3', trigger: { kind: 'post', roomId: 'room-3', postId: 'p9' } }]
+      : call.module === 'rooms' && call.method === 'get' ? (call.args[0] === 'room-3' ? thirdRoom : base(call)) : call.module === 'rooms' && call.method === 'list' ? [room, otherRoom, thirdRoom] : base(call)
+    // Without a bound room the two turns name none: the model has to pass room_id (the earlier rule still holds).
+    const unbound = rig(twoTurns)
+    assert.match(failureText(await unbound.call(TOOL('item_add'), { title: 't' })), /Pass room_id/u)
+    // The scope of the bot's room-3 session lands in room 3.
+    const bound = rig(twoTurns, { sessionId: 'sess-3', workerDispatchId: undefined, roomId: 'room-3' })
+    assert.equal((await bound.call(TOOL('item_add'), { title: 't' })).ok, true)
+    assert.deepEqual(bound.callsTo('items', 'create')[0]?.args[0], { roomId: 'room-3', ownerBotId: BOT, title: 't', actor: { kind: 'bot', botId: BOT } })
+    // An explicit room_id still wins, and still has to be a room the bot sits in.
+    assert.equal((await bound.call(TOOL('item_add'), { title: 't', room_id: 'room-1' })).ok, true)
+    assert.equal((bound.callsTo('items', 'create')[1]?.args[0] as { roomId: string }).roomId, 'room-1')
+    // A bound room the bot is no longer a member of is not used: the single delivered turn names the room instead.
+    const left = rig((call) => call.module === 'rooms' && call.method === 'get' ? (call.args[0] === 'room-3' ? { ...thirdRoom, memberIds: ['bot-2'] } : base(call)) : base(call), { sessionId: 'sess-3', workerDispatchId: undefined, roomId: 'room-3' })
+    assert.equal((await left.call(TOOL('item_add'), { title: 't' })).ok, true)
+    assert.equal((left.callsTo('items', 'create')[0]?.args[0] as { roomId: string }).roomId, 'room-1')
+  })
     const oneRoom = rig((call) => call.module === 'turns' && call.method === 'list' ? [] : call.module === 'rooms' && call.method === 'list' ? [room] : base(call))
     assert.equal((await oneRoom.call(TOOL('item_add'), { title: 't' })).ok, true)
     assert.equal(oneRoom.callsTo('items', 'create')[0]?.args[0] && (oneRoom.callsTo('items', 'create')[0]!.args[0] as { roomId: string }).roomId, 'room-1')

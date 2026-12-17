@@ -364,7 +364,12 @@ export type CommandRecord = z.infer<typeof CommandRecordSchema>
 export const BackendRecordSchema = z.object({
   botId: id,
   kind: z.enum(BACKEND_KINDS),
-  /** The kind's session id (dsh-agent session / ACP session / Claude Code session_id); absent until the first delivery. */
+  /**
+   * The kind's session id per room (design 003 N2: one session per bot per room). A row written before rooms were
+   * bound reads as an empty list; its top-level `sessionId` is that earlier shape and is no longer read or written.
+   */
+  sessions: z.array(z.object({ roomId: id, sessionId: id })).default([]),
+  /** Earlier shape (one session per bot); kept so old rows parse, never read by the session code. */
   sessionId: id.optional(),
   /** External CLI subprocess pid (absent for dsh-agent and for kinds that exit per turn). */
   pid: z.number().int().positive().optional(),

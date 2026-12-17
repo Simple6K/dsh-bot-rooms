@@ -19,6 +19,7 @@ import z from '@deepseek-ai/schemastery'
 import { LOG_PREFIX, PACKAGE_NAME } from '../shared/protocol/constants.ts'
 import { CLI_ENV } from '../shared/protocol/cli.ts'
 import type { BackendKind } from '../shared/protocol/enums.ts'
+import { LIMITS } from '../shared/protocol/limits.ts'
 import { createApp, openAppStorage, type BotRoomsApp, type Log } from './app/index.ts'
 import { EventBus } from './api/eventBus.ts'
 import { registerFacadeRoutes } from './api/routes.ts'
@@ -26,6 +27,7 @@ import { createApiService } from './api/service.ts'
 import { registerApiRoutes } from './api/sse.ts'
 import { subscribeDomain, subscribeFacade, STORAGE_DOMAIN_NAME } from './api/subscribe.ts'
 import { createBackends, createEffectivePermission } from './backends/index.ts'
+import { withSessionEntry } from './backends/session-key.ts'
 import type { SpawnLike } from './backends/cli-acp/index.ts'
 import { createCliDispatcher, createCliIdentityRegistry, generateToken, registerCliRoutes, removeTokenFile, tokenFilePath, writeTokenFile } from './cli/index.ts'
 import { ToolRegisterError } from './ports.ts'
@@ -38,10 +40,16 @@ export const inject = ['storageDomain', 'webServer'] as const
 export interface Config {
   /** `false` → external CLI bots (cli-acp, claude-code, ccb-dev) have no backend: turns fail `BackendUnavailable`, the bot shows「后端不可用」. */
   readonly cliAcp: { readonly enabled: boolean }
+  /**
+   * Design 003 R0: how many bot sessions (one per bot per room) may be open at once. Past it the least recently
+   * used idle one is closed and resumes from its stored session next time; `0` = no limit.
+   */
+  readonly sessions: { readonly maxOpen: number }
 }
 
 export const Config: z<Config> = z.object({
   cliAcp: z.object({ enabled: z.boolean().default(true) }).default({ enabled: true }),
+  sessions: z.object({ maxOpen: z.number().min(0).default(LIMITS.sessionsOpenMax) }).default({ maxOpen: LIMITS.sessionsOpenMax }),
 })
 
 /** `bin/bot-rooms.mjs` next to `lib/` in a built checkout, next to `host/` when run from source. */
@@ -125,14 +133,32 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
     const cliIdentities = createCliIdentityRegistry()
     /** The bot's current binding; a stored session is reused only when its row has this kind (a rebound bot starts over). */
     const storedKind = (botId: string): string | undefined => app?.facade.bots.get(botId)?.agent.kind
-    const recordSession = (kind: BackendKind, botId: string, sessionId: string): void => {
-      void app?.storage.backends.replace(botId, { botId, kind, sessionId, workers: [] })
+    /**
+     * Design 003 N6: the bot's row keeps one session id per room. Two rooms of one bot may open at the same
+     * time, so the writes of one bot run in a chain: each `update` then sees the entry the one before wrote
+     * (the row is weak, a failed write is logged and the session simply opens fresh next time).
+     */
+    const sessionWrites = new Map<string, Promise<void>>()
+    const recordSession = (kind: BackendKind, botId: string, roomId: string | undefined, sessionId: string): void => {
+      // A session opened outside any room (only a bare adapter in a test) has no entry to keep.
+      if (roomId === undefined) return
+      const run = async (): Promise<void> => {
+        const table = app?.storage.backends
+        if (table === undefined) return
+        if (table.get(botId) === undefined) await table.replace(botId, { botId, kind, sessions: [], workers: [] })
+        await table.update(botId, (current) => withSessionEntry(current, kind, roomId, sessionId))
+      }
+      const previous = sessionWrites.get(botId) ?? Promise.resolve()
+      const next = previous.catch(() => undefined).then(run)
+      sessionWrites.set(botId, next)
+      void next
         .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
+        .finally(() => { if (sessionWrites.get(botId) === next) sessionWrites.delete(botId) })
     }
-    const knownSessionOf = (kind: BackendKind) => (botId: string): string | undefined => {
+    const knownSessionOf = (kind: BackendKind) => (botId: string, roomId: string | undefined): string | undefined => {
       const record = app?.storage.backends.get(botId)
       // The row's kind must be this backend's kind AND the bot's current binding.
-      return record !== undefined && record.kind === kind && storedKind(botId) === kind ? record.sessionId : undefined
+      return record !== undefined && record.kind === kind && storedKind(botId) === kind ? record.sessions.find((entry) => entry.roomId === roomId)?.sessionId : undefined
     }
 
     const backends = createBackends({
@@ -142,9 +168,13 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       readMemory: async (botId) => app?.facade.bots.readMemory(botId) ?? '',
       // Same rule as the external kinds: a bot rebound from an external kind must not hand its old CLI session id to the dsh agent loop.
       knownSession: knownSessionOf('dsh-agent'),
-      onSession: (botId, sessionId) => recordSession('dsh-agent', botId, sessionId),
+      onSession: (botId, roomId, sessionId) => recordSession('dsh-agent', botId, roomId, sessionId),
       // Design 002 B4: `backends.forgetBot` ends the bot's runtime, then drops its weak session row here.
       forgetSession: async (botId) => { await app?.storage.backends.delete(botId) },
+      // Design 003: a removed room's session id leaves the row; the bot's other rooms keep theirs.
+      forgetRoomSession: async (botId, roomId) => {
+        await app?.storage.backends.update(botId, (current) => ({ ...current, sessions: current.sessions.filter((entry) => entry.roomId !== roomId) })).catch(() => undefined)
+      },
       isAllowed: (botId, toolName) => app?.facade.approval.isAllowed(botId, toolName) ?? false,
       // B: room level → bot level → nothing; read from the records at every spawn (a setting edited between two turns applies to the next one).
       effectivePermission: createEffectivePermission({
@@ -175,7 +205,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
         env: cliEnv,
         cliPath: CLI_SCRIPT_PATH,
         knownSession: knownSessionOf('cli-acp'),
-        onSession: (botId, sessionId) => recordSession('cli-acp', botId, sessionId),
+        onSession: (botId, roomId, sessionId) => recordSession('cli-acp', botId, roomId, sessionId),
         issueToken: (identity) => cliIdentities.issue(identity),
         revokeToken: (token) => cliIdentities.revoke(token),
       },
@@ -186,17 +216,17 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
         env: cliEnv,
         cliPath: CLI_SCRIPT_PATH,
         // One backend serves two kinds: a stored session is reused only when both the row and the bot are that kind.
-        knownSession: (botId) => {
+        knownSession: (botId, roomId) => {
           const kind = storedKind(botId)
-          return kind === 'claude-code' || kind === 'ccb-dev' ? knownSessionOf(kind)(botId) : undefined
+          return kind === 'claude-code' || kind === 'ccb-dev' ? knownSessionOf(kind)(botId, roomId) : undefined
         },
-        onSession: (botId, sessionId) => {
+        onSession: (botId, roomId, sessionId) => {
           const kind = storedKind(botId)
           if (kind !== 'claude-code' && kind !== 'ccb-dev') {
             logger.error(`${LOG_PREFIX}backend.sessionKindMismatch`, { botId, kind: String(kind) })
             return
           }
-          recordSession(kind, botId, sessionId)
+          recordSession(kind, botId, roomId, sessionId)
         },
         issueToken: (identity) => cliIdentities.issue(identity),
         revokeToken: (token) => cliIdentities.revoke(token),
@@ -206,6 +236,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       log,
       // The dsh skills registry caches completed catalogs: an import must drop the bot's catalog.
       onBotEvent: (event, botId) => { if (event === 'skills.imported') backends.skills?.invalidate(botId) },
+      maxOpenSessions: config.sessions?.maxOpen ?? LIMITS.sessionsOpenMax,
     })
     const service = createApiService({
       app, atSeq: () => bus.latest, epoch: () => bus.epoch, log,

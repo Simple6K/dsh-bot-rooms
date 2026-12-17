@@ -64,7 +64,7 @@
 |---|---|---|---|
 | 房间数 | ≤ 50 | 假设 | 单人管理上限 |
 | 成员 / 房间 | ≤ 10 | 假设 | 与原型「至少 1 个」对齐 |
-| bot 总数 | ≤ 30 | 假设 | 每 bot 一个常驻会话 |
+| bot 总数 | ≤ 30 | 假设 | 每 bot 一个常驻会话（**设计 003 取代**：每 (bot, 房间) 一个会话，全局同时打开 ≤ 10，可配置） |
 | 消息 / 房间 | 10k 警告、50k 重评估、100k 触发 ADR-3 移除条件 | 假设 | 唯一口径；不自动删 |
 | 单帖正文 | ≤ 16 000 码元 | 假设 | 与 Orca 回复裁剪 16k 对齐（`orca/src/shared/bots/bot-group.ts:131-144`） |
 | 补课上下文 | ≤ 24 000 码元（JSON 序列化后） | 证实 | `BOT_GROUP_CONTEXT_MAX`（`bot-group.ts:186`） |
@@ -74,7 +74,7 @@
 | SOUL.md | ≤ 8 000 码元 | 决定 | 编辑页保存时校验，超出拒存 |
 | MEMORY 增量 | ≤ 4 000 码元 | 决定 | 超出截尾，尾部标记「已截断」 |
 | skills 列表 | ≤ 2 000 码元 | 决定 | 只注入名字 + 一句话描述 |
-| 并发回合 / bot | 1 | 决定 | Orca 每 bot 一会话、一 operationId |
+| 并发回合 / bot | 1 | 决定 | Orca 每 bot 一会话、一 operationId（**设计 003 取代**：每 (bot, 房间) 1 个并发回合，不同房间并行） |
 | 并发回合 / 房间 | ≤ 成员数（每 bot 1） | 推断 | 由上一行推出 |
 | 交接链深度 | ≤ 3（按根帖计） | 决定 | 超过不再交接，写系统帖 |
 | worker 并发 / bot | ≤ 3 | 假设 | 3 个 worktree + 3 个子进程 |
@@ -280,7 +280,7 @@ Bot / Room 字段（决定 11 / 12 / 13 的落点）：
 | | `designatedBotId?` | string? | `replyMode = bot` 时必填且必须是成员；否则 undefined |
 | | `defaultWorkingDir?` | string? | 可选房间默认路径。只作派 worker / 建会话的默认值；**不**写入任何成员的 `workingDirs`（I21） |
 
-目录取值顺序（建会话 cwd、派 worker 的 repo 省略时）：成员自己的 `workingDirs[0]` → 房间 `defaultWorkingDir` → 都没有则不设 cwd。两者都不是家目录（R6）。
+目录取值顺序（建会话 cwd、派 worker 的 repo 省略时）：成员自己的 `workingDirs[0]` → 房间 `defaultWorkingDir` → 都没有则不设 cwd。两者都不是家目录（R6）。**设计 003 取代**：房间 `defaultWorkingDir` 优先 → 成员自己的 `workingDirs[0]` → 不设 cwd。
 
 ### 2.5 🔒 不变量清单
 
@@ -338,7 +338,7 @@ G2 自查：☑ 职责一句话 ☑ 无跨模型共享可变结构 ☑ 无单场
 - R3：client 不 import host 代码。可 import L0 与 L1（L1 零 IO，R1 已保证）。
 - R4：L4 模块之间互不 import（`api` 不 import `tools`）。`backends/dsh-agent` 需要把工具注册进它创建的 agent scope：经 `host/ports` 的窄回调端口 `ToolRegistrar { register(scope, botId): void }`，`host/tools` 实现、`dsh-agent` 在 `create` / `resume` 后调用。两个 L4 模块之间没有 import；`tools` 不调 `ctx.agents`。
 - R5：服务获取链 ≤ 2 级。唯一命名越界点：`ctx.remote.session.openWorkspacePath`（client reveal）。移除条件：better-sidebar 暴露 `reveal()`。
-- R6：agent scope 不得直写家目录。bot 的 agent cwd 指向工作目录（成员自己的；没有则房间默认路径，2.4 取值顺序），不指向 `homeDir`；提示词明示「记忆只能用工具回写」。强隔离不做（已知限制）。
+- R6：agent scope 不得直写家目录。bot 的 agent cwd 指向工作目录（房间目录优先，否则成员自己的，设计 003 N1），不指向 `homeDir`；提示词明示「记忆只能用工具回写」。强隔离不做（已知限制）。
 - R7：`ctx.skills.registerProvider` 只在 `host/backends/skills-home` 出现。
 
 ### 3.2 🗺️ host 侧边界图
@@ -446,7 +446,7 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 | `Facade.turns.resolveApproval` | `resolveApproval(callId, outcome): Promise<void>` | callId 在 `Map<callId, resolve>` 中 | 抛 `UnknownApproval`；调用对应 resolver 一次，不移除则抛 `AlreadyResolved` |
 | `Facade.turns.subscribe` | `subscribe(listener(turnOpId, state)): () => void` | — | listener 抛错 → warn + 计数（不向 storage 抛） |
 | `Facade.turns.acquireSlot` | `acquireSlot(botId): boolean` | — | 已占用返回 false；启动重放与 handoff / wake 都经它串行 |
-| `BotBackend.open` | `open(bot, sink): Promise<BackendSession>` | bot 存在；agent 配置可解析。会话按 bot 一个，用于回合投递 | 抛 `BackendOpenError{kind, retryable}` |
+| `BotBackend.open` | `open(bot, sink): Promise<BackendSession>` | bot 存在；agent 配置可解析。会话按 (bot, 房间) 一个，用于回合投递（设计 003 N2） | 抛 `BackendOpenError{kind, retryable}` |
 | `BotBackend.openWorker` | `openWorker(bot, {worktreePath, task, sink}): Promise<WorkerSession>` | bot 存在；`worktreePath` 已由 `GitWorktree.prepare` 建好；worker < 3 / bot、< 8 全局。每个 worker 一个独立子会话 / 子进程，独立 sink | 抛 `BackendOpenError{kind, retryable}` |
 | `WorkerSession` | 仅 `cancel(cause): Promise<void>` | 已 open | 幂等。无 `deliver` / `probeReply`（worker 结果经 `worker_done` CLI 回报） |
 | `BotBackend.probeReply` | `probeReply(bot, operationId): Promise<{text} \| {none} \| {unreadable}>` | 会话日志 / 会话文件可读 | 可读且有完整回复 → `{text}`；可读且无回复 → `{none}`；读失败（锁、半写、格式错）→ `{unreadable}` + warn，**不**按「无回复」结算（F18） |
@@ -683,7 +683,7 @@ handoff-eval 命令（kind：续链内联 / 启动扫描 = system；浏览器「
 | 房间系统命令队列 | MPSC | backend sink（`onProgress` / `onApproval`）、每 bot 调度器（`turn-finished`）、`dispatch.progress`、启动扫描（`handoff-eval`）、`approval.decide`。**不含执行器自身**（I18） | 同一执行器（优先于用户命令） | 16 | 阻塞投递者，不丢弃；执行器永不向本队列 await |
 | 全局待投递计数 `turns.pending` | 多写单读，原子 add / sub；每回合恰好一次 add / 一次 sub（I17） | 各房间执行器——post：1.5 步直接 `add`；其它：经 `turns.reserve` 入口 `add`（执行器不另 add）；每 bot 调度器（释放） | `turns.reserve`（`preReserved` 时断言 ≥ botIds.length）/ `pushFifo` 断言 | 100 | `add` 后 > 100 → `sub` 回滚 → 抛 `GlobalTurnQueueFull`（post：不落帖；wake：F32；handoff：F31；重放：本轮跳过） |
 | 每 bot 待投递 FIFO | MPSC，全局 ≤ 100（由上一行计数守护） | 发帖执行器、handoff-eval 执行器、wake 执行器、F17 启动重放 | 1 个 bot 调度器 | 100（预占保证） | 入队在预占之后，正常不会满；计数断言失败 = 实现错误 → `InternalError` + 释放预占。重放入队时 opId 已 delivered / done → 丢弃 |
-| bot 回合槽位 | 单写 | `turns.acquireSlot` | backend 会话 | 1 / bot | FIFO 等待，执行器不阻塞 |
+| bot 回合槽位 | 单写 | `turns.acquireSlot` | backend 会话 | 1 / (bot, 房间)（设计 003 N3） | FIFO 等待，执行器不阻塞 |
 | posts 块记录 | 多写多读 | 执行器（`append` / `card-patch` / `approval-*` / `turn-finished` 命令）——唯一写者 | `/state`、`/resource` | — | 串行化点 = `KvTable.update`（存储域写链）；新块 `put` |
 | items mail 泵 | 单消费者 | items.append / 定时器 / `items.markOwed` | 泵 | 每轮 ≤ 50 条 | 留 owed |
 | domain 写链 | 单链 | 执行器、各写模块、泵 | storage-domain | 上游有界：在途写 ≤ 房间 50 + 泵 1 + 调度器 ≤ 30 | 写失败抛 `DomainError`；`unknown-state` 整域隔离（`domain.ts:287-313`）。怀疑：dsh 写链自身排队是否无界，需读 `domain.ts:344-350` |

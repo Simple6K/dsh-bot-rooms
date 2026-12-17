@@ -143,7 +143,7 @@ describe('rooms.remove (design 002 S5 / S2)', () => {
       assert.ok(heard.some(([operationId, state]) => operationId === first.turns[0]!.operationId && state === 'cancelled'), `the delivered turn was settled cancelled: ${JSON.stringify(heard)}`)
       assert.deepEqual(facade.approval.pending(), [], 'the approval wait table holds nothing of the room')
       assert.equal(app.turns.hasPending(alice), false)
-      assert.equal(app.turns.slotOf(alice), undefined)
+      assert.equal(app.turns.slotOf(alice, roomA), undefined)
       assert.equal(app.turns.pendingCount(), 0, 'the reserved turn gave its reservation back')
       assert.equal(facade.turns.list(roomA).length, 0)
       // Released: the queued turn-finished meets a purged record and lands nothing — no reply, no notice, no card.
@@ -313,8 +313,8 @@ describe('bots.remove (design 002 S5)', () => {
       await waitFor(() => facade.posts.page(roomA), (posts) => posts.length === 2, 'Alice replies')
       await storage.allowlist.create(alice, { botId: alice, tools: ['Bash'] })
       await storage.allowlist.create(bob, { botId: bob, tools: ['Write'] })
-      await storage.backends.replace(alice, { botId: alice, kind: 'dsh-agent', sessionId: 'sess-alice', workers: [] })
-      await storage.backends.replace(bob, { botId: bob, kind: 'dsh-agent', sessionId: 'sess-bob', workers: [] })
+      await storage.backends.replace(alice, { botId: alice, kind: 'dsh-agent', sessions: [], sessionId: 'sess-alice', workers: [] })
+      await storage.backends.replace(bob, { botId: bob, kind: 'dsh-agent', sessions: [], sessionId: 'sess-bob', workers: [] })
       const homeDir = facade.bots.get(alice)!.homeDir
       await facade.rooms.removeMember(roomA, alice)
 
@@ -429,7 +429,7 @@ describe('bots.remove (design 002 S5)', () => {
 
       assert.equal(h.backend.deliveries[0]!.signal.aborted, true)
       assert.equal(app.turns.hasPending(alice), false)
-      assert.equal(app.turns.slotOf(alice), undefined)
+      assert.equal(app.turns.slotOf(alice, roomA), undefined)
       assert.equal(app.turns.pendingCount(), 0)
       await waitFor(async () => (await facade.posts.page(roomA)).filter((post) => post.kind === 'system'), (notices) => notices.length === 1, 'one cancellation notice')
       await tick()
@@ -466,12 +466,12 @@ describe('startup orphan sweep (design 002 S6)', () => {
       await storage.dispatches.create('disp_b', dispatch('disp_b', roomB, bob))
       await storage.allowlist.create(alice, { botId: alice, tools: ['Bash'] })
       await storage.allowlist.create(bob, { botId: bob, tools: ['Write'] })
-      await storage.backends.replace(alice, { botId: alice, kind: 'dsh-agent', sessionId: 'sess-alice', workers: [] })
-      await storage.backends.replace(bob, { botId: bob, kind: 'dsh-agent', sessionId: 'sess-bob', workers: [] })
+      await storage.backends.replace(alice, { botId: alice, kind: 'dsh-agent', sessions: [], sessionId: 'sess-alice', workers: [] })
+      await storage.backends.replace(bob, { botId: bob, kind: 'dsh-agent', sessions: [], sessionId: 'sess-bob', workers: [] })
       // A removal that stopped right after its commit points, plus a late session row of a bot that never existed.
       await storage.rooms.delete(roomA)
       await storage.bots.delete(alice)
-      await storage.backends.replace('bot_never', { botId: 'bot_never', kind: 'dsh-agent', workers: [] })
+      await storage.backends.replace('bot_never', { botId: 'bot_never', kind: 'dsh-agent', sessions: [], workers: [] })
       await storage.allowlist.create('bot_never', { botId: 'bot_never', tools: [] })
       const beforeB = tablesOf(app, roomB)
 
@@ -579,7 +579,7 @@ describe('startup orphan sweep (design 002 S6)', () => {
     })
     await app.recover()
     const bob = await app.facade.bots.create({ name: 'Bob' })
-    await opened.backends.replace('bot_gone', { botId: 'bot_gone', kind: 'dsh-agent', workers: [] })
+    await opened.backends.replace('bot_gone', { botId: 'bot_gone', kind: 'dsh-agent', sessions: [], workers: [] })
     await opened.allowlist.create('bot_gone', { botId: 'bot_gone', tools: ['Bash'] })
     await opened.allowlist.create(bob.id, { botId: bob.id, tools: ['Write'] })
     const before = logs.length

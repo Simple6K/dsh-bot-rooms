@@ -23,7 +23,7 @@ import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
 import type { TurnsModule } from '../turns/index.ts'
 
 export interface RoomServices {
-  readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion' | 'cancelRoom' | 'purgeOrphans'>
+  readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion' | 'cancelRoom' | 'purgeOrphans' | 'forgetRoom' | 'forgetSession'>
   readonly handoff: Pick<HandoffFacade, 'plan' | 'commit'> & Pick<HandoffModule, 'purgeOrphans'>
   readonly items: Pick<ItemsModule, 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo' | 'purgeOrphans'>
   readonly approval: ApprovalModule
@@ -686,6 +686,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         await appendSystem(roomId, `${name} 已不在房间，回复模式改为仅回应 @`)
         log('room.replyModeDegraded', { roomId, botId })
       }
+      // Design 003 N7: the bot's session of this room closes with its membership (the row is already written; a failure here is logged, never a refusal).
+      await services_().turns.forgetSession(botId, roomId).catch((error: unknown) => { log('room.sessionCloseFailed', { roomId, botId, reason: String(error) }) })
       publish(roomId)
       return { degraded }
     },
@@ -726,6 +728,9 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       let chunks = 0
       try {
         await svc.turns.cancelRoom(roomId)
+        // Design 003 N7: the sessions of this room go with it — every member's session here closes and leaves its `backends` row.
+        await svc.turns.forgetRoom(roomId)
+        for (const botId of record.memberIds) await svc.turns.forgetSession(botId, roomId)
         await svc.dispatch.cancelRoom(roomId)
         // The approval wait table is process memory: the `turn-finished` / `approval-resolved` that would
         // take these rows now meets the gate or a purged record, so they are taken here (the resolvers were

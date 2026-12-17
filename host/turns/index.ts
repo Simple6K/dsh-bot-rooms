@@ -54,8 +54,12 @@ export interface TurnsDeps {
   readonly backendFor: (bot: BotBackendInput['bot']) => BotBackend | undefined
   /** `rooms.enqueue(cmd, 'system')`; never awaited from inside an executor (I18). */
   readonly enqueueSystem: (roomId: string, cmd: RoomCommand) => Promise<unknown>
+  /** Design 003: a session closed for good (`forgetSession` / `forgetRoom`) leaves the bot's `backends` row through this; absent → the startup sweep removes it. */
+  readonly onSessionClosed?: ((botId: string, roomId: string) => Promise<void>) | undefined
   /** F2 budget override (tests); default `LIMITS.turnRunMaxMs`. */
   readonly turnRunMaxMs?: number | undefined
+  /** Design 003 R0: sessions open at once, plugin-wide (the plugin config `sessions.maxOpen`); default `LIMITS.sessionsOpenMax`, 0 = no limit. */
+  readonly maxOpenSessions?: number | undefined
   readonly now?: (() => number) | undefined
   readonly sleep?: Sleeper | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
@@ -74,10 +78,10 @@ export interface TurnsModule extends TurnsFacade {
   snapshotOf(roomId: string, botId: string): string
   recordOf(operationId: string): TurnRecord | undefined
   pendingCount(): number
-  /** operationId of the bot's delivered turn, if any (BotLight / I2). */
-  slotOf(botId: string): string | undefined
-  /** Whether the bot has a queued or running turn (a backend idle dispose checks this first, design 4.3). */
-  hasPending(botId: string): boolean
+  /** operationId of the bot's delivered turn in the room, if any (BotLight / I2, per (bot, room) — design 003 N3). */
+  slotOf(botId: string, roomId: string): string | undefined
+  /** Whether the bot has a queued or running turn — in that room, or in any room when no room is given (a backend idle dispose checks this first, design 4.3). */
+  hasPending(botId: string, roomId?: string | undefined): boolean
   /**
    * 5.3 startup: rebuild the pending count, settle `reserved` turns that used up their attempts
    * (F17), replay the other `reserved` ones ≤ `replayConcurrencyMax` at a time, settle `delivered`
@@ -115,6 +119,14 @@ export interface TurnsModule extends TurnsFacade {
    * turns are settled (a dropped reservation would leak the global count, I17). Run after `cancelBot`.
    */
   forgetBot(botId: string): Promise<void>
+  /**
+   * Design 003 N7: the bot's session of one room is closed and dropped (the bot left the room, or the
+   * session cap chose it); a delivery still inside that session ends through the adapter. The stored
+   * session id stays. Nothing held → a no-op.
+   */
+  forgetSession(botId: string, roomId: string): Promise<void>
+  /** Design 003 R5: every session of the room, whatever bot holds it — run after `cancelRoom` when the room is removed. */
+  forgetRoom(roomId: string): Promise<void>
   /**
    * S2: the human answered / dismissed a turn question card. Throws UnknownQuestion; calls the
    * resolver exactly once with the picks (or the denial) and resumes the turn timer.
@@ -159,14 +171,33 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
   let pending = 0
   let disposed = false
+  /**
+   * Design 003 N2 / N3: a slot, a FIFO and a session belong to one bot in one room. The key is the
+   * pair joined with a separator no id contains, so a bot's entries are found by prefix.
+   */
+  const keyOf = (botId: string, roomId: string): string => `${botId}\u0000${roomId}`
+  const BOT_PREFIX = (botId: string): string => `${botId}\u0000`
   const slots = new Map<string, string>()
   const fifo = new Map<string, Turn[]>()
   const resolvers = new Map<string, ResolverEntry>()
   const questions = new Map<string, QuestionResolverEntry>()
   const listeners = new Set<(turnOpId: string, state: TurnState) => void>()
-  const sessions = new Map<string, { readonly session: BackendSession }>()
-  /** The `open` in flight per bot (see `openSession`): a second turn of the bot waits for it instead of starting another process. */
-  const opening = new Map<string, Promise<BackendSession>>()
+  interface CachedSession {
+    readonly session: BackendSession
+    readonly botId: string
+    readonly roomId: string
+    /** The cwd the session was opened on (design 003 F3): a room directory edited since reopens it. */
+    readonly cwd: string | undefined
+    /** When a turn last reused it: the least recently used idle session is what the cap closes first (design 003 R0). */
+    lastUsedAt: number
+  }
+  const sessions = new Map<string, CachedSession>()
+  /** The `open` in flight per (bot, room) (see `openSession`): a second turn there waits for it instead of starting another process. */
+  const opening = new Map<string, Promise<BackendSession | undefined>>()
+  /** Design 003 R0: how many sessions may be open at once; 0 = no limit. */
+  const maxOpen = deps.maxOpenSessions ?? LIMITS.sessionsOpenMax
+  /** Turns waiting for a session slot while every open session is busy; one is woken per release. */
+  const capacityWaiters: Array<() => void> = []
   const runtime = new Map<string, Runtime>()
   /** F17 startup replay: at most `replayConcurrencyMax` replayed turns are in flight at once. */
   let replayQueue: Turn[] = []
@@ -217,18 +248,20 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const roomName = deps.roomName(turn.roomId)
     const name = botName(turn.botId)
     const catchUp = turn.context ?? ''
+    // The roster the room rules list: every other member's full name (a removed member or room reads as none).
+    const members = (deps.roomMembers(turn.roomId) ?? []).filter((memberId) => memberId !== turn.botId).map(botName)
     switch (turn.trigger.kind) {
       case 'post': {
         const post = deps.postOf(turn.trigger.postId)
         if (post === undefined) throw new BotRoomsError('InternalError', `post ${turn.trigger.postId} of turn ${turn.operationId} is gone`)
-        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body: buildTurnBody({ roomName, botName: name, original: messageOf(post), catchUp, quoted: quotedOf(post) }) }
+        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body: buildTurnBody({ roomName, botName: name, original: messageOf(post), catchUp, quoted: quotedOf(post), members }) }
       }
       case 'handoff': {
         const post = deps.postOf(turn.trigger.fromPostId)
         if (post === undefined) throw new BotRoomsError('InternalError', `post ${turn.trigger.fromPostId} of turn ${turn.operationId} is gone`)
         const mail = deps.mailOf(turn.trigger.mailId)
         const body = buildTurnBody({
-          roomName, botName: name, original: messageOf(post), catchUp,
+          roomName, botName: name, original: messageOf(post), catchUp, members,
           handoff: { requesterName: mail === undefined ? name : botName(mail.fromBotId), handoffId: turn.trigger.mailId },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
@@ -237,7 +270,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const mail = deps.mailOf(turn.trigger.mailId)
         const original: RoomMessage = { id: turn.trigger.mailId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: '', createdAt: now(), turns: [] }
         const body = buildTurnBody({
-          roomName, botName: name, original, catchUp: '',
+          roomName, botName: name, original, catchUp: '', members,
           handoffRejected: { fromName: mail === undefined ? name : botName(mail.fromBotId), reason: mail?.reason },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp: '', body }
@@ -246,7 +279,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const wake = deps.wakeOf(turn.trigger.eventId)
         const original: RoomMessage = { id: turn.trigger.eventId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: wake?.note ?? '', createdAt: now(), turns: [] }
         const body = buildTurnBody({
-          roomName, botName: name, original, catchUp,
+          roomName, botName: name, original, catchUp, members,
           wake: wake ?? { itemTitle: turn.trigger.eventId, itemStatus: 'working', note: '' },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
@@ -260,6 +293,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const source = mail === undefined ? undefined : recordOf(mail.srcTurnOpId)
     return trigger.kind === 'handoff' ? (source?.depth ?? 0) + 1 : source?.depth ?? 0
   }
+
 
   /* ------------------------------------------------------------------ running time (F2 / C11) */
 
@@ -297,9 +331,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
   /* ------------------------------------------------------------------ backends */
 
-  /** The turn a sink request belongs to: the slot's, else the request's own turn when it is one of this bot's. */
-  function ownerOf(botId: string, turnOpId: string): TurnRecord | undefined {
-    const owner = slots.get(botId)
+  /** The turn a sink request belongs to: the (bot, room) session's slot, else the request's own turn when it is one of this bot's. */
+  function ownerOf(botId: string, roomId: string, turnOpId: string): TurnRecord | undefined {
+    const owner = slots.get(keyOf(botId, roomId))
     const ownerRecord = owner === undefined ? undefined : recordOf(owner)
     const named = turnOpId.length > 0 ? recordOf(turnOpId) : undefined
     const target = ownerRecord ?? (named !== undefined && named.botId === botId ? named : undefined)
@@ -308,13 +342,13 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     return target === undefined || TERMINAL.includes(target.state) ? undefined : target
   }
 
-  function sinkFor(botId: string): BackendSink {
+  function sinkFor(botId: string, roomId: string): BackendSink {
     return {
       onStatus: (state: BackendStatus) => {
         if (state.kind === 'error') log('backend.status', { botId, reason: state.reason })
       },
       onApproval: (request) => {
-        const target = ownerOf(botId, request.turnOpId)
+        const target = ownerOf(botId, roomId, request.turnOpId)
         // F8: no live turn owns the request → fail closed (`unavailable`), never a default allow.
         if (target === undefined) return Promise.resolve('unavailable' as const)
         // The card id is minted here (turn-scoped, so two agents that both say "call-1" never share a card);
@@ -344,7 +378,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       },
       onQuestion: (request) => {
         // S2: the same ownership rule as an approval — the slot is the truth, the request's turnOpId only counts when it is this bot's.
-        const target = ownerOf(botId, request.turnOpId)
+        const target = ownerOf(botId, roomId, request.turnOpId)
         // Fail closed: no live turn owns the question → the agent is denied, never answered by a default.
         if (target === undefined) return Promise.resolve({ kind: 'denied', message: 'no live turn of this bot can take the question' } as const)
         const callId = request.callId.length > 0 ? `${target.operationId}#${request.callId}` : newId('ask')
@@ -377,33 +411,95 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     }
   }
 
-  async function openSession(bot: BotBackendInput['bot'], roomId: string): Promise<BackendSession> {
-    const cached = sessions.get(bot.id)
-    if (cached !== undefined) return cached.session
-    // One `open` per bot at a time (design 002 review): a turn cancelled while its session was still opening
+  /** The cwd a (bot, room) session runs on (design 003 N1): the room's directory, else the bot's own first one. */
+  const cwdOf = (bot: BotBackendInput['bot'], roomId: string): string | undefined => deps.roomDefaultWorkingDir(roomId) ?? bot.workingDirs[0]
+
+  /**
+   * Design 003 R0: makes one open slot. Past the cap the least recently used idle session — no turn of its
+   * (bot, room) holds the slot — is closed (it resumes from its stored id next time); while every open
+   * session is busy the open waits, and is woken by the next release (`freeSlot`, a closed session).
+   */
+  async function makeRoomForSession(key: string, operationId: string): Promise<boolean> {
+    if (maxOpen <= 0) return true
+    for (;;) {
+      if (disposed) return false
+      // Judged before any eviction: a turn that ended while it waited (cancelled, room removed) takes nothing with it.
+      if (recordOf(operationId)?.state !== 'reserved') return false
+      // This open counts once: not yet registered on the first pass, in `opening` on the ones after an eviction.
+      if (sessions.size + opening.size + (opening.has(key) ? 0 : 1) <= maxOpen) return true
+      const victim = [...sessions]
+        .filter(([key]) => !slots.has(key))
+        .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)[0]
+      if (victim !== undefined) {
+        const [key, cached] = victim
+        sessions.delete(key)
+        log('backend.sessionEvicted', { botId: cached.botId, roomId: cached.roomId, open: sessions.size })
+        await closeThrough(cached, 'session cap')
+        continue
+      }
+      await new Promise<void>((resolve) => { capacityWaiters.push(resolve) })
+    }
+  }
+
+  /** One waiting open may proceed: a session closed, or a turn ended and its session became idle. */
+  function releaseCapacity(): void {
+    capacityWaiters.shift()?.()
+  }
+
+  /** A slot goes back with its owner check (design 002 D6); the cap's waiters hear of it (design 003 R0). */
+  const freeSlot = (key: string, operationId: string): void => {
+    if (slots.get(key) === operationId) slots.delete(key)
+    releaseCapacity()
+  }
+
+  /**
+   * The session of (bot, room) for the turn `operationId`. Undefined when the turn stopped being `reserved`
+   * while it waited for a session slot (cancelled, its room removed) or the plugin was disposed: nothing is
+   * opened for a turn that will not run, and the caller ends like a `markDelivered` that yielded.
+   */
+  async function openSession(bot: BotBackendInput['bot'], roomId: string, operationId: string): Promise<BackendSession | undefined> {
+    const key = keyOf(bot.id, roomId)
+    const cwd = cwdOf(bot, roomId)
+    const cached = sessions.get(key)
+    if (cached !== undefined && cached.cwd === cwd) {
+      cached.lastUsedAt = now()
+      return cached.session
+    }
+    // Design 003 F3: the room's directory (or the bot's own) changed since the session opened — it is dropped and
+    // opened again on the new cwd; the adapter restarts a session that cannot change directory in place.
+    if (cached !== undefined) sessions.delete(key)
+    // One `open` per (bot, room) at a time (design 002 review; another room of the same bot opens its own, design 003): a turn cancelled while its session was still opening
     // gives its slot back before the adapter returns, so the pump may hand the bot its next turn to an `open`
     // that is pending — two processes would be started and the first one orphaned. The next turn waits for
     // the open in flight and takes the session it produces.
-    const pending = opening.get(bot.id)
-    if (pending !== undefined) return pending
-    const run = openSessionOnce(bot, roomId)
-    opening.set(bot.id, run)
-    const done = (): void => { opening.delete(bot.id) }
+    const pending = opening.get(key)
+    if (pending !== undefined) {
+      const session = await pending
+      // The open in flight may have been abandoned (its own turn cancelled while it waited for a slot): this turn opens its own.
+      if (session !== undefined) return session
+    }
+    const run = openSessionOnce(bot, roomId, cwd, operationId)
+    opening.set(key, run)
+    const done = (): void => { opening.delete(key) }
     void run.then(done, done)
     return run
   }
 
-  async function openSessionOnce(bot: BotBackendInput['bot'], roomId: string): Promise<BackendSession> {
+  async function openSessionOnce(bot: BotBackendInput['bot'], roomId: string, cwd: string | undefined, operationId: string): Promise<BackendSession | undefined> {
     const backend = deps.backendFor(bot)
     if (backend === undefined) throw new BotRoomsError('BackendUnavailable', `no backend for agent kind '${bot.agent.kind}'`)
-    const input: BotBackendInput = { bot, cwd: bot.workingDirs[0] ?? deps.roomDefaultWorkingDir(roomId) }
+    if (!(await makeRoomForSession(keyOf(bot.id, roomId), operationId))) {
+      log('turn.openAbandoned', { operationId, botId: bot.id, roomId })
+      return undefined
+    }
+    const input: BotBackendInput = { bot, roomId, cwd }
     const delays = LIMITS.backendOpenRetryDelaysMs
     let attempt = 0
     for (;;) {
       try {
-        const session = await backend.open(input, sinkFor(bot.id))
-        sessions.set(bot.id, { session })
-        log('backend.open', { botId: bot.id, kind: bot.agent.kind })
+        const session = await backend.open(input, sinkFor(bot.id, roomId))
+        sessions.set(keyOf(bot.id, roomId), { session, botId: bot.id, roomId, cwd, lastUsedAt: now() })
+        log('backend.open', { botId: bot.id, roomId, kind: bot.agent.kind })
         return session
       } catch (error) {
         const retryable = error instanceof BackendOpenError && error.retryable
@@ -467,14 +563,16 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       await endUndelivered(turn, { kind: 'cancelled', reason: members === undefined ? 'room removed' : 'bot left the room' }, false)
       return
     }
-    let session: BackendSession
+    let session: BackendSession | undefined
     try {
-      session = await openSession(bot, turn.roomId)
+      session = await openSession(bot, turn.roomId, turn.operationId)
     } catch (error) {
       // F3 / F4: open failed after retries → the turn never ran; the attempt still counts (F1's bound), a human may retry.
       await endUndelivered(turn, { kind: 'failed', reason: `backend open failed: ${String(error)}` }, true)
       return
     }
+    // The turn ended while it waited for a session slot: `settle` freed its slot already, nothing runs.
+    if (session === undefined) return
     if (!(await markDelivered(turn))) return
     const controller = new AbortController()
     runtime.set(turn.operationId, { controller, deliveredAt: now(), pausedMs: 0, pausedSince: undefined, timer: undefined })
@@ -504,8 +602,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     // a second delivery of the same bot until the first has returned (stream-json's in-flight guard,
     // cli-acp's prompt), so the slot passes on only now that this delivery has really left.
     if (!disposed && (current === undefined || TERMINAL.includes(current.state))) {
-      if (slots.get(turn.botId) === turn.operationId) slots.delete(turn.botId)
-      pump(turn.botId)
+      const key = keyOf(turn.botId, turn.roomId)
+      freeSlot(key, turn.operationId)
+      pump(turn.botId, turn.roomId)
     }
     // An aborted turn of a disposing plugin has no executor to report to any more; neither has a turn
     // whose record `purgeOrphans` deleted meanwhile (it released the slot and the cards itself).
@@ -518,9 +617,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     })
   }
 
-  function pump(botId: string): void {
-    if (slots.has(botId)) return
-    const queue = fifo.get(botId)
+  function pump(botId: string, roomId: string): void {
+    const key = keyOf(botId, roomId)
+    if (slots.has(key)) return
+    const queue = fifo.get(key)
     if (queue === undefined) return
     while (queue.length > 0) {
       const turn = queue.shift()
@@ -528,7 +628,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       const record = recordOf(turn.operationId)
       // Second-dequeue protection (F17): a replayed or already finished turn is dropped, not re-delivered.
       if (record === undefined || record.state !== 'reserved') continue
-      slots.set(botId, turn.operationId)
+      slots.set(key, turn.operationId)
       void deliver(toTurn(record)).catch((error: unknown) => {
         if (disposed) return
         console.error(`bot-rooms.turns: delivery of ${turn.operationId} crashed: ${String(error)}`)
@@ -577,7 +677,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       if (state.timer !== undefined) clearTimeout(state.timer)
       runtime.delete(record.operationId)
     }
-    if (slots.get(record.botId) === record.operationId) slots.delete(record.botId)
+    freeSlot(keyOf(record.botId, record.roomId), record.operationId)
     answerCardsOf(record.operationId)
     if (record.state === 'reserved') releasePending(1)
   }
@@ -635,8 +735,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     // in-flight turn (or, with cli-acp, to the cancel of the first). Read after the write, so a
     // delivery that left meanwhile is the one that released the slot itself.
     if (runtime.has(operationId)) return
-    if (slots.get(record.botId) === operationId) slots.delete(record.botId)
-    pump(record.botId)
+    freeSlot(keyOf(record.botId, record.roomId), operationId)
+    pump(record.botId, record.roomId)
   }
 
   /**
@@ -687,12 +787,37 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     for (const record of live) await settle(record.operationId, { kind: 'cancelled', reason })
   }
 
+  /**
+   * Design 003: a cached session leaves through the adapter's `disposeRoom` (its process goes, the stored
+   * session id stays); an adapter without it, or a bot that is gone, gets the session's own cancel. Never throws.
+   */
+  async function closeThrough(cached: CachedSession, reason: string): Promise<void> {
+    const bot = deps.bots.get(cached.botId)
+    const backend = bot === undefined ? undefined : deps.backendFor(bot)
+    if (backend?.disposeRoom !== undefined) {
+      await backend.disposeRoom(cached.botId, cached.roomId).catch((error: unknown) => { log('backend.disposeRoomFailed', { botId: cached.botId, roomId: cached.roomId, reason: String(error) }) })
+      return
+    }
+    await cached.session.cancel(reason).catch((error: unknown) => { log('backend.cancelFailed', { botId: cached.botId, roomId: cached.roomId, reason: String(error) }) })
+  }
+
+  /** The stored half of a closed session: its entry leaves the bot's `backends` row (never throws; the sweep is the backstop). */
+  async function forgetStored(botId: string, roomId: string): Promise<void> {
+    await deps.onSessionClosed?.(botId, roomId).catch((error: unknown) => { log('backend.sessionForgetFailed', { botId, roomId, reason: String(error) }) })
+  }
+
   const module: TurnsModule = {
     snapshotOf,
     recordOf,
     pendingCount: () => pending,
-    slotOf: (botId) => slots.get(botId),
-    hasPending: (botId) => slots.has(botId) || (fifo.get(botId)?.length ?? 0) > 0,
+    slotOf: (botId, roomId) => slots.get(keyOf(botId, roomId)),
+    hasPending: (botId, roomId) => {
+      if (roomId !== undefined) return slots.has(keyOf(botId, roomId)) || (fifo.get(keyOf(botId, roomId))?.length ?? 0) > 0
+      // Without a room: any room of the bot (the keys are the pair, so a prefix scan is exact).
+      for (const key of slots.keys()) if (key.startsWith(BOT_PREFIX(botId))) return true
+      for (const [key, queue] of fifo) if (key.startsWith(BOT_PREFIX(botId)) && queue.length > 0) return true
+      return false
+    },
 
     async reserve(trigger, botIds, snapshots, opts: ReserveOptions | undefined) {
       const members = deps.roomMembers(trigger.roomId)
@@ -747,14 +872,16 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       }
       for (const turn of turns) {
         if (turn.state !== 'reserved') continue
-        let queue = fifo.get(turn.botId)
+        const key = keyOf(turn.botId, turn.roomId)
+        let queue = fifo.get(key)
         if (queue === undefined) {
           queue = []
-          fifo.set(turn.botId, queue)
+          fifo.set(key, queue)
         }
         queue.push(turn)
       }
-      for (const botId of new Set(turns.map((turn) => turn.botId))) pump(botId)
+      // One pump per (bot, room): a bot's rooms are delivered in parallel (design 003 N3).
+      for (const turn of turns) if (turn.state === 'reserved') pump(turn.botId, turn.roomId)
     },
 
     addPending(count) {
@@ -791,14 +918,16 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       entry.resolve(outcome)
     },
 
+
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
 
-    acquireSlot(botId) {
-      if (slots.has(botId)) return false
-      slots.set(botId, '')
+    acquireSlot(botId, roomId) {
+      const key = keyOf(botId, roomId)
+      if (slots.has(key)) return false
+      slots.set(key, '')
       return true
     },
 
@@ -879,15 +1008,38 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     },
 
     async forgetBot(botId) {
-      // The queue leaves the map first: a settle pumps the bot and would deliver the next queued turn.
-      const queued = fifo.get(botId) ?? []
+      // The queue leaves the map first: a settle pumps the (bot, room) and would deliver the next queued turn.
       dropQueued((turn) => turn.botId === botId)
-      for (const turn of queued) {
-        if (recordOf(turn.operationId)?.state === 'reserved') await settle(turn.operationId, { kind: 'cancelled', reason: 'bot removed' })
+      for (const turn of table.list()) {
+        if (turn.botId === botId && turn.state === 'reserved') await settle(turn.operationId, { kind: 'cancelled', reason: 'bot removed' })
       }
-      const cached = sessions.get(botId)
-      sessions.delete(botId)
-      if (cached !== undefined) await cached.session.cancel('bot removed').catch((error: unknown) => { log('backend.cancelFailed', { botId, reason: String(error) }) })
+      for (const [key, cached] of [...sessions]) {
+        if (!key.startsWith(BOT_PREFIX(botId))) continue
+        sessions.delete(key)
+        releaseCapacity()
+        await cached.session.cancel('bot removed').catch((error: unknown) => { log('backend.cancelFailed', { botId, roomId: cached.roomId, reason: String(error) }) })
+      }
+    },
+
+    async forgetSession(botId, roomId) {
+      const key = keyOf(botId, roomId)
+      const cached = sessions.get(key)
+      sessions.delete(key)
+      releaseCapacity()
+      if (cached !== undefined) await closeThrough(cached, 'session closed')
+      await forgetStored(botId, roomId)
+    },
+
+    async forgetRoom(roomId) {
+      const botIds: string[] = []
+      for (const [key, cached] of [...sessions]) {
+        if (cached.roomId !== roomId) continue
+        sessions.delete(key)
+        releaseCapacity()
+        botIds.push(cached.botId)
+        await closeThrough(cached, 'room removed')
+      }
+      for (const botId of botIds) await forgetStored(botId, roomId)
     },
 
     get: (operationId) => {
@@ -968,6 +1120,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       // CLI adapters postpone their idle dispose on exactly that flag.
       slots.clear()
       fifo.clear()
+      // Every waiting open wakes, sees the dispose, and ends without opening (design 003 R0).
+      for (const wake of capacityWaiters.splice(0)) wake()
       pending = 0
     },
   }

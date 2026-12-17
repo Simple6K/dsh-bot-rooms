@@ -69,11 +69,18 @@ export function stripInvisible(text: string): string {
  * `ToolContext.botId` 不可伪造). Without a minted token the env's own token (if any) stays, so a
  * test double can supply one.
  */
+/** The subprocess identity a token is bound to. `roomId` names the room of a turn session's child (design 003 N2), so a prompt it raises routes back to that room's session; it is what the token stands for, never an env entry. */
+export interface SpawnIdentity {
+  readonly botId: string
+  readonly dispatchId: string | undefined
+  readonly roomId?: string | undefined
+}
+
 export function spawnEnvOf(
   base: EnvSource | undefined,
   envNames: { readonly botId: string; readonly dispatchId: string; readonly token: string },
-  identity: { readonly botId: string; readonly dispatchId: string | undefined },
-  issueToken: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined,
+  identity: SpawnIdentity,
+  issueToken: ((identity: SpawnIdentity) => string) | undefined,
 ): { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined } {
   const token = issueToken?.(identity)
   const baseEnv = typeof base === 'function' ? base() : base ?? {}

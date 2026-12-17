@@ -84,7 +84,7 @@ async function buildRig(t: TestContext, soul: string, extra: Partial<ClaudeStrea
     readSoul: async () => soul,
     readMemory: async () => '',
     knownSession: (botId) => sessions.find((entry) => entry.botId === botId)?.sessionId,
-    onSession: (botId, sessionId) => { if (!sessions.some((entry) => entry.botId === botId && entry.sessionId === sessionId)) sessions.push({ botId, sessionId }) },
+    onSession: (botId, _roomId, sessionId) => { if (!sessions.some((entry) => entry.botId === botId && entry.sessionId === sessionId)) sessions.push({ botId, sessionId }) },
     issueToken: (identity) => host.issueToken(identity.botId),
     revokeToken: (token) => host.revokeToken(token),
     env: () => ({ [CLI_ENV.url]: host.origin }),

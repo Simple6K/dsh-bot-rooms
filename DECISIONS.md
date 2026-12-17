@@ -717,3 +717,26 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 
 - 触屏拖拽没有专门验证（`touch-action: none` 已设）。
 - 没做拖动中显示宽度数值、折叠动画、窄面板自动折叠（dsh 侧栏在 1024px 以下那样）。
+
+## W · 房间工作目录优先 + 每个房间一个会话 + 「设置」页签（2026-12-15，设计 003）
+
+设计与用户的决定见 `docs/arch/003-room-working-dir-and-sessions.md`。本节只记实现里定的、设计没写到的事。
+
+| # | 决定 | 依据 |
+|---|---|---|
+| W-1 | 会话键 `bot\u0000room`（`host/backends/session-key.ts`、`turns` 的 `keyOf`）；`BotBackendInput.roomId` 设为**可选**：turns 一律传，只有 worker 的输入与直接调适配器的测试不带 | 改键涉及约 15 个测试文件里几十处 `open({ bot, cwd })`；可选让它们原样成立，生产路径不受影响 |
+| W-2 | `backends` 表主键仍是 botId，行内加 `sessions: { roomId, sessionId }[]`（zod `.default([])`，旧行读成空表；顶层 `sessionId` 保留不读）。同一 bot 两个房间并发 open 时，行写入按 bot 串成链（`host/index.ts` `sessionWrites`） | 弱表 + 单文件、ADR-3 只加字段；主键不变所以清孤儿遍历与 `forgetSession` 不动 |
+| W-3 | 回合的 sink 按会话建（`sinkFor(botId, roomId)`），审批 / 提问的归属先查该 (bot, 房间) 的槽位 | 并行后一个 bot 可能在两个房间各有 delivered 回合，只按 botId 查槽位会查不到 |
+| W-4 | stream-json 子进程的 CLI token 多绑一个 `roomId`（`CliIdentity.roomId`、`SpawnIdentity.roomId`），`prompt` 动词据此把提问 / 权限请求路由回那个房间的会话；没带房间的旧 token 只在 bot 唯一有回合会话时命中 | 否则两个房间同时跑时无法判断是哪个子进程在问 |
+| W-5 | 工具上下文带 `roomId`（`ToolScopeBinding.roomId`）：`resolveRoom` 先用作用域的房间（bot 仍须是成员），再退回「唯一的 delivered 回合」 | 一个 bot 多房间并行时按回合猜房间会歧义 |
+| W-6 | 上限 `LIMITS.sessionsOpenMax = 10`，插件配置 `sessions.maxOpen` 覆盖（0 = 不限，`host/index.ts` `Config`）。计数 = 已打开 + 正在打开 + 这一个；超限关「最久没复用且槽位空闲」的会话，都在忙则排队，每次释放只唤醒一个等待者 | 第一版把正在打开的这个算了两遍，多关了一个（测试 `tests/turns/session-cap.test.ts` 抓到） |
+| W-7 | 房间目录中途改动：turns 发现缓存会话的 cwd 变了就重开；stream-json 本来每回合新进程；cli-acp 重启进程并重载会话；dsh-agent 不能带 cwd 续会话 → 新建（上下文丢一次） | 设计 003 F3 |
+| W-8 | `removeMember` 之后关该 (bot, 房间) 的会话并删行内条目；删房间后对每个成员做同样的事；启动清孤儿多一步「backend sessions」 | 设计 003 N6 / N7 |
+| W-9 | 界面：「成员」页签改名「设置」，分「工作目录」「成员」两段；目录选择器是 dsh 自带的 `uiWorkspace.pickDirectory`，守卫式 `ctx.get`（与 `revealPath` 同法），没有该服务时按钮不渲染；选中后先填进输入框，「设为默认」才落盘。Bot 设置的目录加「选择目录…」= 追加一行 | 不加依赖；两步保存让路径在落盘前可见 |
+| W-10 | 新建房间表单不加目录字段（砍掉，见设计 003 §9）；`shell.useRoomDefault` 文案键删除（改为 `members.followRoom`） | — |
+
+测试：`tests/turns/working-dir.test.ts`（N1 / F3）、`tests/turns/session-cap.test.ts`（R0）、`tests/turns/remove-room-bot.test.ts`（并行、同房间排队改口径）、`tests/app/room-sessions.test.ts`（N6 / N7）、`tests/dispatch/dispatch.test.ts`（N4）、`tests/tools/bot-tools.test.ts`（N5）、三个适配器各一条「两房间两会话、按房间关闭」（dsh-agent / cli-acp / stream-json）、`tests/storage/domain-spec.test.ts`（`sessions[]`）、`tests/client-infra/directory-picker.test.ts`。
+
+独立核对的两个缺陷（已修，各有回归测试）：① bot 换绑后端后，行里其他房间的旧类型会话 id 没清，会被新后端拿去续 → 行合并抽成 `withSessionEntry`（`host/backends/session-key.ts`），类型变了就整体重来（`tests/backends/session-key.test.ts`）；② 等名额的回合被取消后，名额空出来时仍会开一个会话并多关一个闲置的 → `makeRoomForSession` 每一轮先判回合是否仍 `reserved`，否则放弃（`turn.openAbandoned`），`dispose` 唤醒所有等待者（`tests/turns/session-cap.test.ts`）。
+
+W-11（2026-12-16，用户反馈「他怎么知道要艾特人」）：每轮开头的房间规则加两样——① 什么叫地址：`@` + 成员**完整名字**（一字不差）+ 空格或标点；引号、代码里的名字不算；② **可 @ 的成员名单**（房间里除自己以外成员的全名，如「@ccb, @大肥鱼一号」；只有自己时明说）。此前规则只说「写 @Name」，没给名单，模型只能从历史里猜——实测它把名字写进了「」引号、或写短了，没叫醒任何人。名单来自 `turns.input` 的 `roomMembers`，成员被移出后下一轮就不在名单里。测试：`tests/domain/turn-body.test.ts`、`tests/turns/turn-body-roster.test.ts`。

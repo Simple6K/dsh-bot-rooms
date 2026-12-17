@@ -22,13 +22,18 @@ export class ScriptedBackend implements BotBackend {
   script: ReplyScript = () => 'ok'
   readonly deliveries: Delivery[] = []
   readonly opens: string[] = []
+  /** Every `open` input in order: what the scheduler decided for cwd (design 003 N1) and the room. */
+  readonly openInputs: BotBackendInput[] = []
   readonly cancels: string[] = []
+  /** The latest sink per bot (a one-room test reads the bot's sink here); the sessions themselves are per (bot, room). */
   readonly sinks = new Map<string, BackendSink>()
   probe: ProbeReply = { kind: 'unreadable' }
   /** While set, every `open` rejects with it before a session exists (the F3 / F4 paths). */
   openError: Error | undefined
-  /** The bots whose delivery has not returned yet (one turn per bot, like every real adapter). */
+  /** The bots with a delivery that has not returned yet (any room). */
   readonly inflight = new Set<string>()
+  /** `bot\u0000room` of every delivery in flight: one turn per (bot, room), like every real adapter (design 003 N2). */
+  readonly inflightKeys = new Set<string>()
   /**
    * How long an aborted delivery keeps the bot in flight before it returns (ms). A real adapter does
    * not let go at the instant of the abort (stream-json clears its in-flight turn in a `finally`,
@@ -41,14 +46,17 @@ export class ScriptedBackend implements BotBackend {
   async open(input: BotBackendInput, sink: BackendSink): Promise<BackendSession> {
     if (this.openError !== undefined) throw this.openError
     this.opens.push(input.bot.id)
+    this.openInputs.push(input)
     if (this.openGate !== undefined) await this.openGate
     this.sinks.set(input.bot.id, sink)
+    // Design 003 N2: like the real adapters, a session is the bot's in one room; the in-flight guard is per session.
+    const key = `${input.bot.id}\u0000${input.roomId ?? ''}`
     return {
       deliver: async (turn, signal) => {
-        // The real adapters' in-flight guard (stream-json): a second turn of a bot that is still running is refused.
-        if (this.inflight.has(input.bot.id)) {
-          throw new TurnFailed(`another turn of bot ${input.bot.id} is already running`)
+        if (this.inflightKeys.has(key)) {
+          throw new TurnFailed(`another turn of bot ${input.bot.id} is already running in this room`)
         }
+        this.inflightKeys.add(key)
         this.inflight.add(input.bot.id)
         const delivery: Delivery = { botId: input.bot.id, input: turn, signal }
         this.deliveries.push(delivery)
@@ -62,7 +70,8 @@ export class ScriptedBackend implements BotBackend {
           return { text }
         } finally {
           if (signal.aborted && this.abortExitMs > 0) await new Promise((resolve) => { setTimeout(resolve, this.abortExitMs) })
-          this.inflight.delete(input.bot.id)
+          this.inflightKeys.delete(key)
+          if (![...this.inflightKeys].some((other) => other.startsWith(`${input.bot.id}\u0000`))) this.inflight.delete(input.bot.id)
         }
       },
       cancel: async (cause) => { this.cancels.push(cause) },
@@ -71,6 +80,12 @@ export class ScriptedBackend implements BotBackend {
 
   async openWorker(_input: BotBackendInput, _worker: WorkerInput): Promise<WorkerSession> {
     throw new BackendOpenError('config', false, 'the scripted backend runs no workers')
+  }
+
+  /** `bot\u0000room` of every session the host closed for good or for the cap (design 003 `disposeRoom`). */
+  readonly disposedRooms: string[] = []
+  async disposeRoom(botId: string, roomId: string): Promise<void> {
+    this.disposedRooms.push(`${botId}\u0000${roomId}`)
   }
 
   async probeReply(): Promise<ProbeReply> {
@@ -90,7 +105,7 @@ export interface AppHarness {
 
 const apps: BotRoomsApp[] = []
 
-export async function createAppHarness(options: { readonly log?: Log | undefined; readonly turnRunMaxMs?: number | undefined } = {}): Promise<AppHarness> {
+export async function createAppHarness(options: { readonly log?: Log | undefined; readonly turnRunMaxMs?: number | undefined; readonly maxOpenSessions?: number | undefined } = {}): Promise<AppHarness> {
   const storage = await createHarness()
   const backend = new ScriptedBackend()
   const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
@@ -103,7 +118,7 @@ export async function createAppHarness(options: { readonly log?: Log | undefined
     app = createApp(opened, {
       backendFor: () => backend, openWorker: undefined, worktree: undefined,
       forgetBot: async (botId) => { await opened.backends.delete(botId) },
-    }, { log, sleep: async () => {}, ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }) })
+    }, { log, sleep: async () => {}, ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }), ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }) })
     apps.push(app)
     await app.recover()
   }

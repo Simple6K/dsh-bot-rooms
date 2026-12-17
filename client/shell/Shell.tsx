@@ -171,6 +171,7 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
               {rightTab === 'members' ? <MembersTab ctx={props.ctx} t={props.t} /> : null}
               {rightTab === 'bot' && editorBotId !== undefined ? (
                 <BotEditor
+                  ctx={props.ctx}
                   botId={editorBotId}
                   t={props.t}
                   onRemove={(botId, botName) => { setRemoveTarget({ kind: 'bot', id: botId, name: botName }) }}

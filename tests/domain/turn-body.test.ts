@@ -24,6 +24,18 @@ test('room rules first, the catch-up wrapped as quoted history, then the human i
   assert.equal(after, 'Original human instruction (room message p1):\nShip the release today.')
 })
 
+test('the room rules list the other members by their full names and say what an address is; alone in a room says so', () => {
+  const withRoster = body({ members: ['Scout', '大肥鱼一号'] })
+  const room = withRoster.split('\n\n<quoted_room_history>\n')[0] ?? ''
+  assert.ok(room.includes("The members you can address, by their full names: @Scout, @大肥鱼一号."), 'the roster is in the rules, before the history')
+  assert.ok(room.includes("An address is @ followed by the member's full name exactly as written, then a space or punctuation; a name inside quotes or code is not an address."))
+  assert.equal(room.includes('@Forge'), false, 'the bot does not address itself')
+  const alone = body({ members: [] }).split('\n\n<quoted_room_history>\n')[0] ?? ''
+  assert.ok(alone.includes('You are the only member of this group: there is nobody to address.'))
+  const unlisted = body().split('\n\n<quoted_room_history>\n')[0] ?? ''
+  assert.equal(unlisted.includes('The members you can address'), false, 'no roster passed → none listed')
+})
+
 test('a hand-off turn leads with who mentioned the bot and says how to answer', () => {
   const text = body({ handoff: { requesterName: 'Scout' } })
   const instruction = text.slice(text.indexOf('</quoted_room_history>\n\n') + '</quoted_room_history>\n\n'.length)

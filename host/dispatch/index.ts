@@ -273,9 +273,11 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       if (bot === undefined) throw new BotRoomsError('BotNotFound', botId)
       const room = deps.storage.rooms.get(input.roomId)
       if (room === undefined) throw new BotRoomsError('RoomNotFound', input.roomId)
-      const repo = input.repo ?? room.defaultWorkingDir
+      // Design 003 N4: the room's working directory first, then the bot's own first directory.
+      const repo = input.repo ?? room.defaultWorkingDir ?? bot.workingDirs[0]
       if (repo === undefined) throw new BotRoomsError('NoDefaultWorkingDir', input.roomId)
-      if (input.repo !== undefined && !bot.workingDirs.includes(input.repo)) throw new BotRoomsError('NotYourRepo', input.repo)
+      // An explicit repo is the bot's to choose among its own directories and the room's.
+      if (input.repo !== undefined && input.repo !== room.defaultWorkingDir && !bot.workingDirs.includes(input.repo)) throw new BotRoomsError('NotYourRepo', input.repo)
       const live = table.list().filter((record) => record.state === 'running')
       const liveForBot = live.filter((record) => record.botId === botId).length + [...reservedSlots.values()].filter((owner) => owner === botId).length
       if (liveForBot >= LIMITS.workersPerBotMax) throw new BotRoomsError('TooManyWorkers', `${botId} >= ${LIMITS.workersPerBotMax}`)

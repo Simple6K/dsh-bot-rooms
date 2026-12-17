@@ -215,8 +215,8 @@ export interface TurnsFacade {
   resolveApproval(callId: string, outcome: ApprovalOutcome): Promise<void>
   /** Listener errors are warned and counted, never rethrown at storage (F30). */
   subscribe(listener: (turnOpId: string, state: TurnState) => void): () => void
-  /** false while the bot already runs a `delivered` turn (I2). */
-  acquireSlot(botId: string): boolean
+  /** false while the bot already runs a `delivered` turn in that room (I2 per (bot, room), design 003 N3). */
+  acquireSlot(botId: string, roomId: string): boolean
   /** Human retry (F1): allowed while `attempts < 3`; rebuilds the snapshot with `contextVersion+1`. Throws TurnNotFound / InternalError. */
   retry(operationId: string): Promise<void>
   /** Human cancel: aborts the delivered turn through the backend; throws TurnNotFound. */

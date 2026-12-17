@@ -437,3 +437,37 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 ### 用户验收结果（2026-12-15，桌面客户端，dsh 0.3.0-rc.1）
 
 用户 ⌘Q 重开应用后按清单操作，回报「没问题」：1 ✅ 2 ✅ 3 ✅ 4 ✅ 5 ✅ 6 ✅；第 8 步（键盘）可选未回报。
+
+## 设计 003 · 房间工作目录优先 + 每房间一会话 + 设置页签（2026-12-15）
+
+自动化（非真实）全部通过；真机部分待用户在桌面客户端验证。
+
+| 不变量 | 测试 |
+|---|---|
+| N1 房间目录优先 | `tests/turns/working-dir.test.ts` |
+| N2 / N3 每 (bot, 房间) 一个会话、并行、同房间排队 | `tests/turns/remove-room-bot.test.ts`、`tests/backends/dsh-agent-dispose-bot.test.ts`、`tests/cli-acp/cli-acp.test.ts`、`tests/backends/claude-stream-json.test.ts` |
+| N4 派工仓库范围 | `tests/dispatch/dispatch.test.ts` |
+| N5 工具按作用域房间 | `tests/tools/bot-tools.test.ts` |
+| N6 行内 `sessions[]` 与清孤儿 | `tests/storage/domain-spec.test.ts`、`tests/app/room-sessions.test.ts` |
+| N7 删房间 / 移出成员关会话 | `tests/app/room-sessions.test.ts` |
+| R0 上限 10（关闲置 / 都忙则等 / 0 不限） | `tests/turns/session-cap.test.ts` |
+| F3 目录变更重开 | `tests/turns/working-dir.test.ts` |
+| 目录选择器的守卫读取 | `tests/client-infra/directory-picker.test.ts` |
+
+### 待用户在真实客户端验证
+
+先 ⌘Q 完全退出应用再打开（这次改了后台一半，刷新页面不够）。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 👀 | 进一个房间，看右栏页签 | 原来的「成员」现在叫「设置」，里面分「工作目录」「成员」两段 |
+| 2 🖱️ | 「工作目录」段点「选择目录…」 | 弹出系统选文件夹窗口；选一个后路径填进输入框；点「设为默认」保存，顶部显示该路径 |
+| 3 👀 | 看「成员」段每一行 | 房间设了目录 → 显示「跟随房间目录」；没设 → 显示各 bot 自己的目录 |
+| 4 🗨️ | 在设了目录的房间里 @ 一个 CCB Dev 的 bot，让它报告当前目录（如「pwd」） | 它说的是房间的目录，不是 bot 自己的 |
+| 5 🗨️ | 同一个 bot 放进两个目录不同的房间，两边同时 @ 它 | 两边同时回答（不再排队）；各自报的目录是自己房间的 |
+| 6 👷 | 房间设了目录、bot 自己目录里没有它，让 bot 对当前目录派一个 worker | 派工成功（以前会被拒「不是你的仓库」） |
+| 7 🔄 | 把同一个 bot 在两个房间的对话各自问一句「我们刚才聊了什么」 | 互不知道对方房间的事（上下文不串了） |
+| 8 🖱️ | 左栏点一个 bot →「Bot 设置」→ 工作目录旁的「选择目录…」 | 弹窗选中后多出一行；「保存资料」后生效 |
+| 9 ⚙️ 可选 | 在 profile 配置里把插件 `sessions.maxOpen` 改成 2 或 0，重开应用 | 2：第 3 个房间的回合要等前两个有一个空闲；0：不限 |
+
+验收反馈（2026-12-16）：「成员里没了移除 bots 的选项」——按钮一直在（每个成员行名字右侧的「移出」），但它是无边框透明样式、紧贴名字，被看成了名字的一部分。已改为带边框的小按钮、悬停变红（`.br-member__remove`），一次性环境截图确认。

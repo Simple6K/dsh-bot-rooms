@@ -89,12 +89,12 @@ describe('S6 worker flow: dispatch → git worktree → cli-acp worker → CLI p
         limits: LIMITS,
         cliPath: BIN,
         env: () => childEnv,
-        knownSession: (botId) => {
+        knownSession: (botId, _roomId) => {
           const record = app?.storage.backends.get(botId)
-          return record?.kind === 'cli-acp' ? record.sessionId : undefined
+          return record?.kind === 'cli-acp' ? record.sessions[0]?.sessionId : undefined
         },
-        onSession: (botId, sessionId) => {
-          void app?.storage.backends.replace(botId, { botId, kind: 'cli-acp', sessionId, workers: [] })
+        onSession: (botId, _roomId, sessionId) => {
+          void app?.storage.backends.replace(botId, { botId, kind: 'cli-acp', sessions: [{ roomId: _roomId ?? 'room-1', sessionId }], workers: [] })
         },
       },
     })

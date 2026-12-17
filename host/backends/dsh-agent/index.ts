@@ -1,6 +1,6 @@
 /**
  * `BotBackend` adapter for dsh's own agent loop (design 3.5 column `dsh-agent`, ADR-4 / ADR-7, Q6).
- * One agent per bot: `ctx.agents.create` / `resume` (`packages/core/agent/src/index.ts:455,474`),
+ * One agent per bot per room (design 003 N2): `ctx.agents.create` / `resume` (`packages/core/agent/src/index.ts:455,474`),
  * persona as an agent-scoped `systemPrompt.section` (`packages/preset/persona/src/index.ts:55`),
  * memory injected before a turn (`agent.inject`, `runtime-types.ts:271`), delivery through
  * `agent.followup` (`runtime-types.ts:252`) + `whenIdle`, reply read from `session/event`
@@ -35,6 +35,7 @@ import {
   type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type SkillMount,
   type ToolRegistrar, type TurnInput, type TurnOutput, type WorkerSession,
 } from '../../ports.ts'
+import { sessionKey } from '../session-key.ts'
 
 export interface DshAgentBackendOptions {
   readonly ctx: Context
@@ -42,9 +43,9 @@ export interface DshAgentBackendOptions {
   readonly readSoul: (botId: string) => Promise<string>
   /** MEMORY.md of the bot, injected before a turn when it changed since the last one. */
   readonly readMemory: (botId: string) => Promise<string>
-  /** Session ids of earlier runs (`backends` table, weak); resume is attempted before create. */
-  readonly knownSession?: ((botId: string) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
+  /** Session ids of earlier runs per (bot, room) (`backends` table, weak); resume is attempted before create. */
+  readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
+  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
   readonly registrar?: ToolRegistrar | undefined
   /** Mounts the bot home `skills/` provider into the agent scope (`backends/skills-home`). */
@@ -82,6 +83,8 @@ interface AgentFailure {
 
 interface Live {
   readonly handle: AgentHandle
+  /** The directory the agent was created on (design 003 F3): a session cannot change it in place. */
+  readonly cwd: string | undefined
   sink: BackendSink
   /** operationId of the turn being delivered; approvals raised meanwhile belong to it. */
   turnOpId: string
@@ -192,12 +195,28 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
     return registry
   }
 
+  /**
+   * Design 003 N2: one agent per bot per room. The room comes from the input; a worker's input (no room)
+   * never reaches here.
+   */
   async function openSession(botId: string, input: BotBackendInput, sink: BackendSink): Promise<Live> {
-    const existing = live.get(botId)
-    if (existing !== undefined) return existing
+    const key = sessionKey(botId, input.roomId)
+    const existing = live.get(key)
+    // Design 003 F3: `registry.resume` takes no cwd (the stored session keeps its own), so a session whose
+    // directory changed restarts as a fresh agent — its context is lost once, its directory is right.
+    let restarted = false
+    if (existing !== undefined) {
+      if (existing.cwd === input.cwd) return existing
+      log('backend.reopenCwd', { botId, roomId: input.roomId })
+      restarted = true
+      await disposeSession(key, botId, 'working directory changed')
+    }
+    const roomId = input.roomId
     const registry = agentRegistry()
     const soul = await options.readSoul(botId)
     const memory = await options.readMemory(botId)
+    // The listeners below run inside the agent scope, which exists before the state does: they read it through this slot.
+    let stateRef: Live | undefined
     const setup = async (agentCtx: Context, agent: { readonly session: { readonly id: string } }): Promise<void> => {
       // The composition a host chat session gets: the preset's plugin tree (shell, file, …) joins the
       // agent scope first, so the bot works with the host's tools and not only `bot-rooms_*`.
@@ -211,7 +230,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       // `approval/request`(req, next) waterfall — docs/subsystems/approval.md:152-165
       ;(agentCtx as unknown as EventSource).on('approval/request', async (req: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>) => {
         if (options.isAllowed?.(botId, req.toolName) === true) return 'allowed-once' as ApprovalOutcome
-        const state = live.get(botId)
+        const state = stateRef
         if (state === undefined) return next()
         return await state.sink.onApproval({
           callId: req.callId ?? '', toolName: req.toolName, ...(req.reason === undefined ? {} : { reason: req.reason }), turnOpId: state.turnOpId,
@@ -220,7 +239,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       try {
         // `AgentSetup`(agentCtx, agent) — packages/core/agent/src/index.ts:55-58. The session id comes
         // from the backend's own binding, so a tool never trusts an argument for identity.
-        options.registrar?.register(agentCtx as unknown as object, botId, { sessionId: agent.session.id, workerDispatchId: undefined })
+        options.registrar?.register(agentCtx as unknown as object, botId, { sessionId: agent.session.id, workerDispatchId: undefined, roomId: input.roomId })
       } catch (error) {
         // R4 / 3.4 ToolRegistrar: a failing registration is a warning; the turn still runs (F1 shows the gap).
         log('tools.registerFailed', { botId, reason: String(error) })
@@ -230,7 +249,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       // `agent/error`(error) is agent-scoped (`packages/core/agent-loop/src/agent.ts:267`): the loop's
       // own failure, which a turn without a reply would otherwise hide behind a generic message.
       ;(agentCtx as unknown as EventSource).on('agent/error', (payload: { error?: unknown } | undefined) => {
-        const state = live.get(botId)
+        const state = stateRef
         if (state === undefined) return
         const error = payload?.error
         const code = typeof (error as { code?: unknown } | undefined)?.code === 'string' ? (error as { code: string }).code : ''
@@ -239,22 +258,42 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
     }
 
     const meta = input.cwd === undefined ? {} : { cwd: input.cwd }
-    const known = options.knownSession?.(botId)
+    const known = restarted ? undefined : options.knownSession?.(botId, roomId)
     let handle: AgentHandle
     try {
       handle = known === undefined
-        ? await registry.create({ sessionId: brandString<SessionId>(`bot-rooms-${botId}-${randomUUID()}`), meta, setup })
+        ? await registry.create({ sessionId: brandString<SessionId>(`bot-rooms-${botId}-${roomId ?? 'noroom'}-${randomUUID()}`), meta, setup })
         : await registry.resume({ resumeSessionId: brandString<SessionId>(known), setup })
       if (known === undefined || handle.agent.session.id !== known) {
-        options.onSession?.(botId, handle.agent.session.id)
+        options.onSession?.(botId, roomId, handle.agent.session.id)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       throw new BackendOpenError(/factory/iu.test(message) ? 'no-factory' : 'config', false, message)
     }
-    const state: Live = { handle, sink, turnOpId: '', output: '', lastMemory: memory }
-    live.set(botId, state)
+    const state: Live = { handle, cwd: input.cwd, sink, turnOpId: '', output: '', lastMemory: memory }
+    stateRef = state
+    live.set(key, state)
     return state
+  }
+
+  /** Ends one agent session (design 003 `disposeRoom`, and `disposeBot` per room): off the table first, aborted, then disposed. Never throws. */
+  async function disposeSession(key: string, botId: string, reason: string): Promise<void> {
+    try {
+      const state = live.get(key)
+      if (state === undefined) return
+      // Off the table first: a late event or approval of that session then finds no sink and falls through.
+      live.delete(key)
+      try {
+        // Aborted first, so a deliver awaiting `whenIdle` converges (it reports its own cancelled signal).
+        state.handle.agent.cancel({ kind: 'user', reason } as unknown as AgentCancelCause)
+      } catch (error) {
+        log('backend.cancelFailed', { botId, reason: String(error) })
+      }
+      await state.handle.dispose().catch((error: unknown) => { log('backend.agentDisposeFailed', { botId, reason: String(error) }) })
+    } catch (error) {
+      log('backend.disposeBotFailed', { botId, reason: String(error) })
+    }
   }
 
   const mountPreset = async (agentCtx: Context): Promise<string | undefined> => {
@@ -437,21 +476,18 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
           if (worker.botId !== botId) continue
           await worker.cancel('bot removed').catch((error: unknown) => { log('worker.disposeFailed', { dispatchId, reason: String(error) }) })
         }
-        const state = live.get(botId)
-        if (state === undefined) return
-        // Off the table first: a late event or approval of that session then finds no sink and falls through.
-        live.delete(botId)
-        try {
-          // Aborted first, so a deliver awaiting `whenIdle` converges (it reports its own cancelled signal).
-          state.handle.agent.cancel({ kind: 'user', reason: 'bot removed' } as unknown as AgentCancelCause)
-        } catch (error) {
-          log('backend.cancelFailed', { botId, reason: String(error) })
+        // Every room of the bot (design 003 N2): the agent of each goes.
+        for (const key of [...live.keys()]) {
+          if (key.startsWith(`${botId}\u0000`)) await disposeSession(key, botId, 'bot removed')
         }
-        await state.handle.dispose().catch((error: unknown) => { log('backend.agentDisposeFailed', { botId, reason: String(error) }) })
       } catch (error) {
         // The port promises "never throws": the orchestrator deleted the bot row first.
         log('backend.disposeBotFailed', { botId, reason: String(error) })
       }
+    },
+
+    async disposeRoom(botId, roomId) {
+      await disposeSession(sessionKey(botId, roomId), botId, 'room removed')
     },
   }
 }

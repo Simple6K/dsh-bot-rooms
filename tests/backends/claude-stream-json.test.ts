@@ -145,7 +145,7 @@ describe('claude-stream-json · turns', () => {
     const tokens: string[] = []
     const { backend } = makeBackend(spawn, {
       readMemory: async () => 'remembered fact', cliPath: '/opt/bot-rooms/bin/bot-rooms.mjs',
-      knownSession: () => undefined, onSession: (_botId, sessionId) => { sessions.push(sessionId) },
+      knownSession: () => undefined, onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) },
       issueToken: () => { const token = `tk-${String(tokens.length + 1).padStart(3, '0')}`; tokens.push(token); return token }, revokeToken: (token) => { assert.ok(tokens.includes(token)) },
     })
     t.after(() => backend.dispose())
@@ -200,7 +200,7 @@ describe('claude-stream-json · turns', () => {
   it('collects the root text blocks, reports tool calls as progress and ignores sub-agent frames and thinking', async (t: TestContext) => {
     const spawn = createNodeSpawn()
     const sessions: string[] = []
-    const { backend } = makeBackend(spawn, { knownSession: () => undefined, onSession: (_botId, sessionId) => { sessions.push(sessionId) } })
+    const { backend } = makeBackend(spawn, { knownSession: () => undefined, onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) } })
     t.after(() => backend.dispose())
     const sink = makeSink()
     const session = await backend.open({ bot: botFor(['--mode', 'tool']), cwd: '/tmp' }, sink)
@@ -330,7 +330,7 @@ describe('claude-stream-json · sessions, tokens, lifecycle', () => {
   it('falls back to a fresh session when the stored transcript is gone, and reports the new id', async (t: TestContext) => {
     const spawn = createNodeSpawn()
     const sessions: string[] = []
-    const { backend, logs } = makeBackend(spawn, { knownSession: () => 'sess-gone', onSession: (_botId, sessionId) => { sessions.push(sessionId) } })
+    const { backend, logs } = makeBackend(spawn, { knownSession: () => 'sess-gone', onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) } })
     t.after(() => backend.dispose())
     const session = await backend.open({ bot: botFor(['--mode', 'resume-miss']), cwd: '/tmp' }, makeSink())
     const output = await session.deliver(turn('op-1', 'x'), new AbortController().signal)
@@ -433,7 +433,7 @@ describe('claude-stream-json · sessions, tokens, lifecycle', () => {
     const { backend, logs } = makeBackend(spawn, {
       limits: { ...LIMITS, idleDisposeMs: 80, idleRecheckMs: 40 }, hasPending: () => pending,
       // The host's `backends` row: written by onSession, read back by knownSession.
-      knownSession: () => stored, onSession: (_botId, sessionId) => { stored = sessionId },
+      knownSession: () => stored, onSession: (_botId, _roomId, sessionId) => { stored = sessionId },
     })
     t.after(() => backend.dispose())
     const session = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, makeSink())
@@ -887,5 +887,46 @@ describe('claude-stream-json · workers', () => {
     assert.equal(spawn.calls[1]?.child.exitCode, null, 'another bot\'s worker keeps running')
     assert.equal(spawn.calls[1]?.terminates, 0)
     assert.deepEqual(theirs.statuses, [])
+  })
+})
+
+describe('claude-stream-json · one session per (bot, room) (design 003 N2)', () => {
+  it('two rooms of one bot deliver in parallel, each resuming its own room\'s stored session; the token of each child names its room', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const dirA = mkdtempSync(join(tmpdir(), 'br-stream-json-a-'))
+    const dirB = mkdtempSync(join(tmpdir(), 'br-stream-json-b-'))
+    t.after(() => { rmSync(dirA, { recursive: true, force: true }); rmSync(dirB, { recursive: true, force: true }) })
+    const asked: Array<[string, string | undefined]> = []
+    const identities: Array<string | undefined> = []
+    const { backend, logs } = makeBackend(spawn, {
+      knownSession: (botId, roomId) => { asked.push([botId, roomId]); return roomId === undefined ? undefined : `sess-${roomId}` },
+      onSession: () => undefined,
+      issueToken: (identity) => { identities.push(identity.roomId); return `tk-${String(identities.length).padStart(3, '0')}` },
+    })
+    t.after(() => backend.dispose())
+    const bot = botFor(['--mode', 'echo'])
+    const inA = await backend.open({ bot, roomId: 'room-a', cwd: dirA }, makeSink())
+    const inB = await backend.open({ bot, roomId: 'room-b', cwd: dirB }, makeSink())
+    assert.deepEqual(asked, [['bot-1', 'room-a'], ['bot-1', 'room-b']], 'the stored session is asked for per (bot, room)')
+
+    const [outA, outB] = await Promise.all([inA.deliver(turn('op-a', 'hello'), new AbortController().signal), inB.deliver(turn('op-b', 'hello'), new AbortController().signal)])
+
+    assert.equal(outA.text, 'Part one for hello')
+    assert.equal(outB.text, 'Part one for hello')
+    assert.equal(spawn.calls.length, 2, 'one child per (bot, room) — the two rooms ran at once')
+    const resumeByCwd = new Map(spawn.calls.map((call) => [call.spec.cwd, call.spec.argv[call.spec.argv.indexOf('--resume') + 1]]))
+    assert.deepEqual(resumeByCwd.get(dirA), 'sess-room-a', 'room A\'s child resumes room A\'s session')
+    assert.deepEqual(resumeByCwd.get(dirB), 'sess-room-b', 'room B\'s child resumes room B\'s session')
+    assert.deepEqual(identities.slice(0, 2).sort(), ['room-a', 'room-b'], 'each child\'s token is bound to its room (a prompt it raises routes back there)')
+
+    await backend.disposeRoom!(bot.id, 'room-a')
+
+    assert.ok(logs.some((entry) => entry.event === 'backend.closed' && entry.data.roomId === 'room-a'), 'room A\'s binding is closed')
+    assert.equal(logs.some((entry) => entry.event === 'backend.closed' && entry.data.roomId === 'room-b'), false, 'room B\'s binding stays')
+    // Room B still answers on its own session; room A re-opens from its stored session id.
+    const again = await inB.deliver(turn('op-b2', 'more'), new AbortController().signal)
+    assert.equal(again.text, 'Part one for more')
+    await backend.open({ bot, roomId: 'room-a', cwd: dirA }, makeSink())
+    assert.equal(asked.at(-1)?.[1], 'room-a')
   })
 })

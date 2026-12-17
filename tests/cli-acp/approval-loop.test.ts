@@ -41,12 +41,12 @@ async function build(storage: Storage, options: { readonly enabled?: boolean } =
       enabled: options.enabled,
       spawn,
       limits: LIMITS,
-      knownSession: (botId) => {
+      knownSession: (botId, _roomId) => {
         const record = app?.storage.backends.get(botId)
-        return record?.kind === 'cli-acp' ? record.sessionId : undefined
+        return record?.kind === 'cli-acp' ? record.sessions[0]?.sessionId : undefined
       },
-      onSession: (botId, sessionId) => {
-        void app?.storage.backends.replace(botId, { botId, kind: 'cli-acp', sessionId, workers: [] })
+      onSession: (botId, _roomId, sessionId) => {
+        void app?.storage.backends.replace(botId, { botId, kind: 'cli-acp', sessions: [{ roomId: _roomId ?? 'room-1', sessionId }], workers: [] })
       },
     },
   })
@@ -114,7 +114,7 @@ describe('approval card loop with a cli-acp bot', () => {
     assert.ok(logs.some((entry) => entry.event === 'backend.open' && entry.data.kind === 'cli-acp'))
     const stored = app.storage.backends.get(botId)
     assert.equal(stored?.kind, 'cli-acp')
-    assert.equal(typeof stored?.sessionId, 'string')
+    assert.equal(typeof stored?.sessions[0]?.sessionId, 'string')
 
     const seq = reply.seq
     const second = await facade.rooms.post({ roomId, authorId: 'human', text: '@Ada again', commandId: commandId() })

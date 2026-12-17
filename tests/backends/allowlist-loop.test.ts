@@ -41,11 +41,11 @@ async function setup(t: TestContext): Promise<{ readonly app: BotRoomsApp; reado
       spawn, limits: LIMITS,
       env: () => ({ [CLI_ENV.url]: host.origin }),
       issueToken: (identity) => host.issueToken(identity.botId), revokeToken: (token) => host.revokeToken(token),
-      knownSession: (botId) => {
+      knownSession: (botId, _roomId) => {
         const record = app?.storage.backends.get(botId)
-        return record?.kind === 'ccb-dev' ? record.sessionId : undefined
+        return record?.kind === 'ccb-dev' ? record.sessions[0]?.sessionId : undefined
       },
-      onSession: (botId, sessionId) => { void app?.storage.backends.replace(botId, { botId, kind: 'ccb-dev', sessionId, workers: [] }) },
+      onSession: (botId, _roomId, sessionId) => { void app?.storage.backends.replace(botId, { botId, kind: 'ccb-dev', sessions: [{ roomId: _roomId ?? 'room-1', sessionId }], workers: [] }) },
     },
   })
   app = createApp(await storage.open(), backends, { log, sleep: async () => undefined })

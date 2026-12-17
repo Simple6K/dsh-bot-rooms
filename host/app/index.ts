@@ -27,8 +27,8 @@ export type Log = (event: string, data: Record<string, unknown>) => void
 
 /** Turns-owned facts the adapters need but cannot import (turns is built after the backends). */
 export interface BackendHooks {
-  /** Whether the bot has a queued or running turn (cli-acp postpones an idle dispose while true). */
-  readonly hasPending: (botId: string) => boolean
+  /** Whether the bot has a queued or running turn — in that room when one is given, else in any room (the CLI adapters postpone an idle dispose while true). */
+  readonly hasPending: (botId: string, roomId?: string | undefined) => boolean
 }
 
 export interface BackendRegistry {
@@ -51,6 +51,10 @@ export interface BackendRegistry {
    * that can own anything of a bot's (`host/backends` `BackendsRegistry` is the full type).
    */
   forgetBot?(botId: string): Promise<void>
+  /** Design 003 N7: the bot's session of one room closes in every built adapter; never throws. */
+  disposeRoom?(botId: string, roomId: string): Promise<void>
+  /** Design 003: the room's session id leaves the bot's `backends` row; never throws. */
+  forgetRoomSession?(botId: string, roomId: string): Promise<void>
 }
 
 export interface AppOptions {
@@ -63,6 +67,8 @@ export interface AppOptions {
   readonly workerRunMaxMs?: number | undefined
   /** F2 turn budget override (tests); default `LIMITS.turnRunMaxMs`. */
   readonly turnRunMaxMs?: number | undefined
+  /** Design 003 R0: sessions open at once, plugin-wide (the plugin config `sessions.maxOpen`); default `LIMITS.sessionsOpenMax`, 0 = no limit. */
+  readonly maxOpenSessions?: number | undefined
   /** Facade event taps for the L4 adapters (`skills.imported` → `backends.skills.invalidate`). */
   readonly onBotEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
 }
@@ -166,15 +172,18 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     wakeOf: (eventId) => itemsRef?.wakeInfo(eventId),
     backendFor: backends.backendFor,
     enqueueSystem,
+    // Design 003: a closed session of (bot, room) leaves the bot's `backends` row too.
+    onSessionClosed: (botId, roomId) => backends.forgetRoomSession?.(botId, roomId) ?? Promise.resolve(),
     now,
     sleep: options.sleep,
     log,
     ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
+    ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),
   })
 
   const handoff = createHandoff({ storage, bots, rooms, turns, now, retry, log })
   handoffRef = handoff
-  backends.attach?.({ hasPending: (botId) => turns.hasPending(botId) })
+  backends.attach?.({ hasPending: (botId, roomId) => turns.hasPending(botId, roomId) })
 
   const dispatch = createDispatch({
     storage,
@@ -264,6 +273,20 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
       let purged = 0
       for (const roomId of storage.posts.roomIds()) {
         if (!roomIds.has(roomId)) purged += await posts.removeRoom(roomId)
+      }
+      return purged
+    })
+    // Design 003 N6: a session entry for a room that is gone, or that the bot is no longer a member of, is an orphan of a
+    // removal that stopped before its row update; the bot's other entries stay.
+    await step('backend sessions', async () => {
+      let purged = 0
+      for (const record of storage.backends.list()) {
+        if (!botIds.has(record.botId)) continue
+        const stale = record.sessions.filter((entry) => !roomIds.has(entry.roomId) || storage.rooms.get(entry.roomId)?.memberIds.includes(record.botId) !== true)
+        if (stale.length === 0) continue
+        const gone = new Set(stale.map((entry) => entry.roomId))
+        await storage.backends.update(record.botId, (current) => ({ ...current, sessions: current.sessions.filter((entry) => !gone.has(entry.roomId)) }))
+        purged += stale.length
       }
       return purged
     })

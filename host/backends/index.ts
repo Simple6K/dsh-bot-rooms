@@ -21,7 +21,7 @@ import { createClaudeStreamJsonBackend, type ClaudeStreamJsonLimits, type Prompt
 import { createCliAcpBackend, type CliAcpLimits, type EnvSource, type Log as CliAcpLog, type SpawnLike } from './cli-acp/index.ts'
 import { createDshAgentBackend, type DshAgentBackendOptions } from './dsh-agent/index.ts'
 import { createGitWorktree } from './git/index.ts'
-import { causeOf } from './process.ts'
+import { causeOf, type SpawnIdentity } from './process.ts'
 import { createSkillsHome, type SkillsHome } from './skills-home/index.ts'
 import type { BackendRegistry, Log } from '../app/index.ts'
 
@@ -36,14 +36,14 @@ export interface CliAcpOptions {
   readonly env?: EnvSource | undefined
   /** Absolute path of the `bot-rooms` script told to the agent in its prompt. */
   readonly cliPath?: string | undefined
-  /** Last ACP session id of the bot (`backends` table row of kind `cli-acp`). */
-  readonly knownSession?: ((botId: string) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
+  /** Last ACP session id of the bot in the room (`backends` table row of kind `cli-acp`; one session per bot per room, design 003). */
+  readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
+  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
   readonly limits?: Partial<CliAcpLimits> | undefined
   /** cwd of a bot without working dirs and without a room default; default: `$DSH_HOME/data/dsh-bot-rooms/cwd/<botId>` (decision 13). */
   readonly fallbackCwd?: ((bot: BotBackendInput['bot']) => string) | undefined
-  /** Per-spawn CLI tokens bound to the bot / dispatch (`host/cli` `CliIdentityRegistry`). */
-  readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
+  /** Per-spawn CLI tokens bound to the bot / dispatch / room (`host/cli` `CliIdentityRegistry`). */
+  readonly issueToken?: ((identity: SpawnIdentity) => string) | undefined
   readonly revokeToken?: ((token: string) => void) | undefined
   /** The room's allowlist; default `BackendsOptions.isAllowed` (the Facade's approval module). */
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
@@ -56,12 +56,12 @@ export interface ClaudeStreamJsonOptions {
   readonly spawn?: SpawnLike | undefined
   readonly env?: EnvSource | undefined
   readonly cliPath?: string | undefined
-  /** Last session id of the bot (`backends` table row whose kind is the bot's). */
-  readonly knownSession?: ((botId: string) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, sessionId: string) => void) | undefined
+  /** Last session id of the bot in the room (`backends` table row whose kind is the bot's; one session per bot per room, design 003). */
+  readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
+  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
   readonly limits?: Partial<ClaudeStreamJsonLimits> | undefined
   readonly fallbackCwd?: ((bot: BotBackendInput['bot']) => string) | undefined
-  readonly issueToken?: ((identity: { readonly botId: string; readonly dispatchId: string | undefined }) => string) | undefined
+  readonly issueToken?: ((identity: SpawnIdentity) => string) | undefined
   readonly revokeToken?: ((token: string) => void) | undefined
   /** S6: the room's allowlist (`facade.approval.isAllowed`), read by the backend itself before an approval card is raised; default from `BackendsOptions.isAllowed`. */
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
@@ -117,9 +117,14 @@ export interface BackendsOptions extends Omit<DshAgentBackendOptions, 'ctx' | 'l
    * the startup sweep removes (design 002 §5 / §6 "迟到 onSession 重写 backends 行").
    */
   readonly forgetSession?: ((botId: string) => Promise<void>) | undefined
+  /**
+   * Design 003: drops one room's session id from the bot's `backends` row (the room was removed); the
+   * bot's other rooms keep theirs. Absent → nothing is dropped (the startup sweep removes it later).
+   */
+  readonly forgetRoomSession?: ((botId: string, roomId: string) => Promise<void>) | undefined
 }
 
-/** What `createBackends` returns: the app's registry plus design 002 S4 `forgetBot`. */
+/** What `createBackends` returns: the app's registry plus design 002 S4 `forgetBot` and design 003 `disposeRoom`. */
 export interface BackendsRegistry extends BackendRegistry {
   /**
    * Design 002 S4 (`bot.remove`, step B4): every adapter that was built disposes the bot (sessions,
@@ -127,6 +132,13 @@ export interface BackendsRegistry extends BackendRegistry {
    * throwing is logged and the next one still runs; never throws.
    */
   forgetBot(botId: string): Promise<void>
+  /**
+   * Design 003 N7: the bot's session of one room is closed in every built adapter (the room was
+   * removed, the bot left it); the stored session id stays. Never throws.
+   */
+  disposeRoom(botId: string, roomId: string): Promise<void>
+  /** Design 003: the bot's session ids of one room leave its `backends` row; never throws. */
+  forgetRoomSession(botId: string, roomId: string): Promise<void>
 }
 
 export function createBackends(options: BackendsOptions): BackendsRegistry {
@@ -134,7 +146,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
   let dshAgent: BotBackend | undefined
   const cliEnabled = options.cliAcp?.enabled !== false
   const streamJsonEnabled = options.claudeStreamJson?.enabled !== false
-  let hasPending: (botId: string) => boolean = () => false
+  let hasPending: (botId: string, roomId?: string | undefined) => boolean = () => false
   let cliAcp: ReturnType<typeof createCliAcpBackend> | undefined
   let streamJson: ReturnType<typeof createClaudeStreamJsonBackend> | undefined
   const skills: SkillsHome | undefined = options.skillsHome === undefined
@@ -153,7 +165,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
       knownSession: options.cliAcp?.knownSession,
       onSession: options.cliAcp?.onSession,
       isAllowed: options.isAllowed,
-      hasPending: (botId) => hasPending(botId),
+      hasPending: (botId, roomId) => hasPending(botId, roomId),
       fallbackCwd: options.cliAcp?.fallbackCwd ?? defaultFallbackCwd,
       issueToken: options.cliAcp?.issueToken,
       revokeToken: options.cliAcp?.revokeToken,
@@ -172,7 +184,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
       readMemory: options.readMemory,
       knownSession: options.claudeStreamJson?.knownSession,
       onSession: options.claudeStreamJson?.onSession,
-      hasPending: (botId) => hasPending(botId),
+      hasPending: (botId, roomId) => hasPending(botId, roomId),
       fallbackCwd: options.claudeStreamJson?.fallbackCwd ?? defaultFallbackCwd,
       issueToken: options.claudeStreamJson?.issueToken,
       revokeToken: options.claudeStreamJson?.revokeToken,
@@ -245,6 +257,25 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
         await options.forgetSession(botId)
       } catch (error) {
         log('backend.sessionForgetFailed', { botId, reason: causeOf(error) })
+      }
+    },
+    async disposeRoom(botId, roomId) {
+      // The same rule as `forgetBot`: only a built adapter can hold the session; a throwing adapter does not stop the others.
+      for (const adapter of [dshAgent, cliAcp, streamJson]) {
+        if (adapter?.disposeRoom === undefined) continue
+        try {
+          await adapter.disposeRoom(botId, roomId)
+        } catch (error) {
+          log('backend.disposeRoomFailed', { botId, roomId, reason: causeOf(error) })
+        }
+      }
+    },
+    async forgetRoomSession(botId, roomId) {
+      if (options.forgetRoomSession === undefined) return
+      try {
+        await options.forgetRoomSession(botId, roomId)
+      } catch (error) {
+        log('backend.sessionForgetFailed', { botId, roomId, reason: causeOf(error) })
       }
     },
   }

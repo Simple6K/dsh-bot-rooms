@@ -23,6 +23,12 @@ export const LIMITS = {
   handoffDepthMax: 3,
   workersPerBotMax: 3,
   workersGlobalMax: 8,
+  /**
+   * Design 003 R0: sessions (one per bot per room) open at once, plugin-wide; past it the least recently
+   * used idle one is closed (it resumes from its stored id next time), and a turn waits only while every
+   * session is busy. The plugin config `sessions.maxOpen` overrides it; 0 there = no limit.
+   */
+  sessionsOpenMax: 10,
   itemsMax: 500,
   itemTitleMax: 200,
   itemDescriptionMax: 20_000,

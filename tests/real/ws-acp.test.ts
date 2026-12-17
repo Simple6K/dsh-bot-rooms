@@ -77,7 +77,7 @@ function buildRig(t: TestContext, known: ReadonlyMap<string, string>): Rig {
     readSoul: async () => 'You are Ada, a terse assistant.',
     readMemory: async () => '',
     knownSession: (botId) => known.get(botId),
-    onSession: (botId, sessionId) => { sessions.push({ botId, sessionId }) },
+    onSession: (botId, _roomId, sessionId) => { sessions.push({ botId, sessionId }) },
     limits: { handshakeTimeoutMs: 60_000, idleDisposeMs: 60_000, eofGraceMs: 3_000, terminateGraceMs: 3_000 },
     log: (event, data) => { logs.push(mask(`${event} ${JSON.stringify(data)}`)) },
   })

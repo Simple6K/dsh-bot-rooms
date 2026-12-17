@@ -58,7 +58,8 @@ export function createToolRegistrar(deps: ToolRegistrarDeps): ToolRegistrarModul
   const shell = deps.shell ?? createShellRunner()
   const workers = new Map<string, WorkerBinding>()
 
-  const base = (botId: string, binding: ToolScopeBinding | undefined): BotToolContext => ({ botId, facade: deps.facade, sessionId: binding?.sessionId, now, log })
+  // Design 003 N5: a turn scope carries its room; a worker scope has none.
+  const base = (botId: string, binding: ToolScopeBinding | undefined): BotToolContext => ({ botId, facade: deps.facade, sessionId: binding?.sessionId, ...(binding?.roomId === undefined ? {} : { roomId: binding.roomId }), now, log })
 
   return {
     botToolNames: BOT_TOOL_NAMES,

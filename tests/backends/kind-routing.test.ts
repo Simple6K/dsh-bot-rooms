@@ -129,7 +129,7 @@ describe('backend registry · agent kind routing (I1)', () => {
     const opened = await storage.open()
     const sessions = new Map<string, { readonly kind: string; readonly sessionId: string }>()
     const storedKind = (botId: string): string | undefined => opened.bots.get(botId)?.agent.kind
-    const knownSessionOf = (kind: string) => (botId: string): string | undefined => {
+    const knownSessionOf = (kind: string) => (botId: string, _roomId?: string): string | undefined => {
       const record = sessions.get(botId)
       return record !== undefined && record.kind === kind && storedKind(botId) === kind ? record.sessionId : undefined
     }
@@ -137,10 +137,10 @@ describe('backend registry · agent kind routing (I1)', () => {
     const options: BackendsOptions = {
       ctx: { on: () => () => undefined, get: () => undefined } as never,
       readSoul: async () => '', readMemory: async () => '',
-      cliAcp: { knownSession: knownSessionOf('cli-acp'), onSession: (botId, sessionId) => { sessions.set(botId, { kind: 'cli-acp', sessionId }) } },
+      cliAcp: { knownSession: knownSessionOf('cli-acp'), onSession: (botId, _roomId, sessionId) => { sessions.set(botId, { kind: 'cli-acp', sessionId }) } },
       claudeStreamJson: {
-        knownSession: (botId) => { const kind = storedKind(botId); return kind === 'claude-code' || kind === 'ccb-dev' ? knownSessionOf(kind)(botId) : undefined },
-        onSession: (botId, sessionId) => { const kind = storedKind(botId); if (kind === 'claude-code' || kind === 'ccb-dev') sessions.set(botId, { kind, sessionId }) },
+        knownSession: (botId, roomId) => { const kind = storedKind(botId); return kind === 'claude-code' || kind === 'ccb-dev' ? knownSessionOf(kind)(botId, roomId) : undefined },
+        onSession: (botId, _roomId, sessionId) => { const kind = storedKind(botId); if (kind === 'claude-code' || kind === 'ccb-dev') sessions.set(botId, { kind, sessionId }) },
       },
     }
     const backends = createBackends(options)
@@ -163,10 +163,10 @@ describe('backend registry · agent kind routing (I1)', () => {
     assert.notEqual(adapters.get('dsh-agent'), adapters.get('cli-acp'))
     // Rebinding a bot to another kind must not hand over the other kind's session.
     const ccb = ids[2]!
-    options.claudeStreamJson?.onSession?.(ccb, 'sess-ccb')
-    assert.equal(options.claudeStreamJson?.knownSession?.(ccb), 'sess-ccb', 'ccb-dev reads its own session')
-    assert.equal(options.cliAcp?.knownSession?.(ccb), undefined, 'the ACP backend never sees a stream-json session')
+    options.claudeStreamJson?.onSession?.(ccb, 'room-1', 'sess-ccb')
+    assert.equal(options.claudeStreamJson?.knownSession?.(ccb, 'room-1'), 'sess-ccb', 'ccb-dev reads its own session')
+    assert.equal(options.cliAcp?.knownSession?.(ccb, 'room-1'), undefined, 'the ACP backend never sees a stream-json session')
     await app.facade.bots.update(ccb, { agent: { kind: 'claude-code', command: 'claude', args: [] } })
-    assert.equal(options.claudeStreamJson?.knownSession?.(ccb), undefined, 'after rebinding to claude-code the ccb-dev session is not reused')
+    assert.equal(options.claudeStreamJson?.knownSession?.(ccb, 'room-1'), undefined, 'after rebinding to claude-code the ccb-dev session is not reused')
   })
 })

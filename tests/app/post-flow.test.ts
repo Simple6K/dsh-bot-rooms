@@ -39,7 +39,7 @@ describe('post flow (S2)', () => {
       const turn = facade.turns.get(result.turns[0]!.operationId)!
       assert.equal(turn.state, 'done')
       assert.equal(h.app().turns.pendingCount(), 0)
-      assert.equal(h.app().turns.slotOf(bots[0]!.id), undefined)
+      assert.equal(h.app().turns.slotOf(bots[0]!.id, room.id), undefined)
     } finally {
       await h.cleanup()
     }

@@ -21,7 +21,7 @@ const botOf = (kind: Bot['agent']['kind'], id = 'bot_1'): Bot => ({
 })
 const sink: BackendSink = { onStatus: () => undefined, onApproval: () => new Promise<never>(() => undefined), onProgress: async () => undefined }
 const turn = { operationId: 'op-1', trigger: { kind: 'post' as const, postId: 'p1', roomId: 'room-1' }, body: 'hi', catchUp: '' }
-const row = (botId: string): BackendRecord => ({ botId, kind: 'cli-acp', sessionId: `sess-${botId}`, workers: [] })
+const row = (botId: string): BackendRecord => ({ botId, kind: 'cli-acp', sessions: [], sessionId: `sess-${botId}`, workers: [] })
 
 /** `createBackends` over the storage double, with the `forgetSession` wiring of `host/index.ts. */
 async function build(t: TestContext, spawn: ReturnType<typeof createNodeSpawn>) {
