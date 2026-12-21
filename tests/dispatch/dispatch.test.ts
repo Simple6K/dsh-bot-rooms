@@ -96,6 +96,18 @@ describe('host/dispatch', () => {
     // The room's directory is a valid explicit repo even when it is not among the bot's own.
     const explicit = await app.facade.dispatch.start(botId, { roomId, repo: '/repos/default', task: 'the room directory, named' })
     assert.equal(explicit.repo, '/repos/default')
+    // Relaxed 2026-12-18: a repository below the room's directory, or below one of the bot's own, is allowed;
+    // a sibling that merely shares the prefix, a path outside every root, and a `..` escape are not.
+    await app.facade.rooms.setDefaultWorkingDir(roomId, '/repos/default/')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: '/repos/default2/x', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: '/repos/default/../../etc', task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    // (Ada already runs three workers — the per-bot pool — so the positive cases go through other bots.)
+    const belowRoom = await app.facade.dispatch.start(bare.id, { roomId, repo: '/repos/default/sub/repo', task: 'below the room directory' })
+    assert.equal(belowRoom.repo, '/repos/default/sub/repo')
+    const grace = await app.facade.bots.create({ name: 'Grace', workingDirs: ['/repos/alpha/'] })
+    await app.facade.rooms.addMember(roomId, grace.id)
+    const belowOwn = await app.facade.dispatch.start(grace.id, { roomId, repo: '/repos/alpha/nested', task: 'below the bot own directory' })
+    assert.equal(belowOwn.repo, '/repos/alpha/nested')
     assert.equal(dispatch.branch, `bot-rooms/${dispatch.id}`)
   })
 

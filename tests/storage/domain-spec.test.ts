@@ -65,6 +65,30 @@ test('optional record keys read back as the domain\'s required-undefined keys', 
   assert.equal(post.card, undefined)
 })
 
+test('design 004 · clearPoint: a room row written before it parses without it (no default, ADR-3); with it the domain carries it unchanged; a bad point is refused', () => {
+  const oldRow = { id: 'r1', name: 'Room', memberIds: ['b1'], replyMode: 'mentions' }
+  const parsed = RoomRecordSchema.parse(oldRow)
+  assert.deepEqual(parsed, oldRow, 'no key is invented for a row that never had a clear point')
+  assert.equal('clearPoint' in parsed, false)
+  const mapped = toRoom(parsed)
+  assert.equal(mapped.clearPoint, undefined)
+  assert.equal('clearPoint' in mapped, false, 'toRoom passes the record through: an absent point stays absent (optional like memberPermissions)')
+
+  const withPoint = { ...oldRow, clearPoint: { seq: 12, at: 1_700_000_000_000 } }
+  assert.deepEqual(RoomRecordSchema.parse(withPoint), withPoint)
+  assert.deepEqual(toRoom(RoomRecordSchema.parse(withPoint)).clearPoint, { seq: 12, at: 1_700_000_000_000 })
+  // An empty room clears at 0: the point is the room's lastSeq, which is 0 before any post.
+  assert.deepEqual(RoomRecordSchema.parse({ ...oldRow, clearPoint: { seq: 0, at: 1 } }).clearPoint, { seq: 0, at: 1 })
+  assert.equal(RoomRecordSchema.safeParse({ ...oldRow, clearPoint: { seq: -1, at: 1 } }).success, false, 'seq is non-negative (I1 starts at 1, an empty room is 0)')
+  assert.equal(RoomRecordSchema.safeParse({ ...oldRow, clearPoint: { seq: 1.5, at: 1 } }).success, false, 'seq is an integer')
+  assert.equal(RoomRecordSchema.safeParse({ ...oldRow, clearPoint: { seq: '7', at: 1 } }).success, false)
+  assert.equal(RoomRecordSchema.safeParse({ ...oldRow, clearPoint: { seq: 7 } }).success, false, 'at is required')
+  assert.equal(RoomRecordSchema.safeParse({ ...oldRow, clearPoint: { seq: 7, at: -1 } }).success, false, 'at is ms, non-negative')
+  assert.equal(RoomRecordSchema.safeParse({ ...oldRow, clearPoint: null }).success, false, 'absent, never null: clearing is `delete` / no key')
+  // A point is a plain value: unknown keys inside it are stripped like everywhere else in a record.
+  assert.deepEqual(RoomRecordSchema.parse({ ...oldRow, clearPoint: { seq: 7, at: 1, extra: true } }).clearPoint, { seq: 7, at: 1 })
+})
+
 test('post chunk records validate their posts and cards keep their type-specific shape', () => {
   const chunk = PostChunkRecordSchema.parse({
     roomId: 'r1', chunk: 0,

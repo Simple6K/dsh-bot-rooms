@@ -320,7 +320,7 @@ describe('bot tools · dispatch', () => {
       const r = rig((call) => call.module === 'dispatch' && call.method === 'start' ? Promise.reject(new BotRoomsError(code, detail)) : base(call))
       assert.match(failureText(await r.call(TOOL('dispatch'), { task: 't', ...args })), pattern)
     }
-    await refuse('NotYourRepo', '/repo', { repo: '/repo' }, /must be one of your working directories/u)
+    await refuse('NotYourRepo', '/repo', { repo: '/repo' }, /room's working directory or inside it, or one of your working directories/u)
     await refuse('TooManyWorkers', 'bot-1 >= 3', {}, /Too many workers.*bot-1 >= 3/u)
     await refuse('NoDefaultWorkingDir', 'room-1', {}, /No repo was given/u)
     await refuse('WorktreeFailed', 'fatal: branch exists', {}, /git worktree failed: fatal: branch exists/u)

@@ -18,6 +18,9 @@ export type BotRoomsLocaleKey =
   | 'shell.todo' | 'shell.postCount' | 'shell.storageUnavailable' | 'shell.designated' | 'tab.bot'
   | 'shell.deleteRoom' | 'confirm.deleteRoomTitle' | 'confirm.deleteRoomBody' | 'confirm.deleteBotTitle' | 'confirm.deleteBotBody' | 'confirm.delete'
   | 'editor.deleteBot' | 'toast.roomRemoved' | 'toast.botRemoved'
+  | 'confirm.clearHistoryTitle' | 'confirm.clearHistoryBody' | 'confirm.clear' | 'toast.historyCleared'
+  | 'settings.history' | 'settings.clearHistory' | 'members.clearHistoryHint'
+  | 'stream.fold' | 'stream.foldPending' | 'stream.foldMore' | 'stream.cleared' | 'stream.clearedAt' | 'stream.collapse' | 'stream.quoteOwn'
   | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent' | 'toast.dispatchCancelled'
   | 'toast.handoffRetrySent' | 'toast.resendSent'
   | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
@@ -115,6 +118,20 @@ export const DICTIONARY = {
     'editor.deleteBot': '删除 Bot',
     'toast.roomRemoved': '已删除房间 {name}',
     'toast.botRemoved': '已删除 Bot {name}',
+    'confirm.clearHistoryTitle': '清空房间「{name}」的聊天记录？',
+    'confirm.clearHistoryBody': '消息不会被删除，分割线之前的会折叠成一行；本房间的 Bot 将忘记这段对话，正在运行的回合会先取消。不能撤销。',
+    'confirm.clear': '清空',
+    'toast.historyCleared': '已清空 {name} 的聊天记录',
+    'settings.history': '聊天记录',
+    'settings.clearHistory': '清空聊天记录',
+    'members.clearHistoryHint': '之前的消息会折叠在分割线之上（不删除），本房间的 Bot 将忘记这段对话。不能撤销。',
+    'stream.fold': '以上 {count} 条，点击展开',
+    'stream.foldPending': '以上 {count} 条（含 {pending} 张待处理卡片），点击展开',
+    'stream.foldMore': '（展开后还需加载更早的消息）',
+    'stream.cleared': '聊天记录已清空',
+    'stream.clearedAt': '聊天记录已清空 · {time}',
+    'stream.collapse': '收起',
+    'stream.quoteOwn': '引用你自己的消息（不会叫醒任何人）',
     'toast.botCreated': '已创建 Bot {name}',
     'toast.roomCreated': '已创建房间 {name}',
     'toast.tooLong': '正文超过 16 000 字，未发送',
@@ -356,6 +373,20 @@ export const DICTIONARY = {
     'editor.deleteBot': 'Delete bot',
     'toast.roomRemoved': 'Room {name} deleted',
     'toast.botRemoved': 'Bot {name} deleted',
+    'confirm.clearHistoryTitle': 'Clear the chat history of room "{name}"?',
+    'confirm.clearHistoryBody': 'Messages are not deleted: the ones before the divider fold into a single row. The bots of this room forget this part of the conversation, and running turns are cancelled first. This cannot be undone.',
+    'confirm.clear': 'Clear',
+    'toast.historyCleared': 'Chat history of {name} cleared',
+    'settings.history': 'Chat history',
+    'settings.clearHistory': 'Clear chat history',
+    'members.clearHistoryHint': 'Earlier messages fold above a divider (nothing is deleted); the bots of this room forget this part of the conversation. Cannot be undone.',
+    'stream.fold': '{count} earlier posts — click to unfold',
+    'stream.foldPending': '{count} earlier posts ({pending} pending cards) — click to unfold',
+    'stream.foldMore': ' (older messages still need loading after unfolding)',
+    'stream.cleared': 'Chat history cleared',
+    'stream.clearedAt': 'Chat history cleared · {time}',
+    'stream.collapse': 'Collapse',
+    'stream.quoteOwn': 'Quote your own message (wakes nobody)',
     'toast.botCreated': 'Bot {name} created',
     'toast.roomCreated': 'Room {name} created',
     'toast.tooLong': 'Text over 16 000 characters; not sent',

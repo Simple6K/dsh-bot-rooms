@@ -124,3 +124,36 @@ describe('the session cap (design 003 R0)', () => {
     }
   })
 })
+
+describe('the capacity wait has its own bound (#8)', () => {
+  it('a turn waiting for a slot fails after the turn budget when no session frees, with a retryable failure; the room keeps working', async () => {
+    const h = await createAppHarness({ maxOpenSessions: 1, turnRunMaxMs: 60 })
+    try {
+      const { botId, name, roomIds } = await setup(h, 2)
+      const [a, b] = roomIds as [string, string]
+      const gate = Promise.withResolvers<void>()
+      h.backend.script = (() => gate.promise.then(() => 'late')) as typeof h.backend.script
+      // Like a real adapter (design 002 D.4-⑥): an aborted delivery stays inside the adapter for a while, so
+      // room A's timed-out turn keeps its slot — the one case where nothing frees for the waiting turn.
+      h.backend.abortExitMs = 400
+      await post(h, a, name)
+      await waitFor(() => h.backend.deliveries.length, (n) => n === 1, 'room A busy')
+      const waiting = await h.app().facade.rooms.post({ roomId: b, authorId: 'human', text: mention(name, 'waiting'), commandId: commandId() })
+      const operationId = waiting.turns[0]!.operationId
+      await waitFor(() => h.app().facade.turns.get(operationId)?.state, (state) => state === 'failed', 'the waiting turn fails on its own')
+      assert.match(h.app().turns.recordOf(operationId)?.error ?? '', /no session slot freed within 60 ms/u)
+      assert.equal(h.backend.opens.length, 1, 'it never opened a session')
+      void gate
+      await waitFor(() => h.app().facade.posts.page(b), (posts) => posts.some((post) => post.kind === 'system' && post.text.includes('回合失败')), 'the failure notice lands')
+      assert.equal(h.app().turns.hasPending(botId, b), false, 'its slot and reservation are free')
+      // Room A's own timer ends its turn (the delivery leaves the adapter after abortExitMs); its failure is the ordinary timeout.
+      await waitFor(() => h.app().facade.turns.list(a).map((turn) => turn.state), (states) => states.every((state) => state === 'failed'), 'room A times out on its own')
+      h.backend.abortExitMs = 0
+      h.backend.script = () => 'ok'
+      await post(h, b, name)
+      await waitFor(() => h.app().facade.turns.list(b).map((turn) => turn.state), (states) => states.length === 2 && states[1] === 'done', 'the next turn in room B runs')
+    } finally {
+      await h.cleanup()
+    }
+  })
+})

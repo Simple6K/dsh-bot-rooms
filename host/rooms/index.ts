@@ -10,7 +10,7 @@ import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ReplyMode } from '../../shared/protocol/enums.ts'
 import { MemberPermissionSchema } from '../../shared/protocol/permission.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { askText, audience, isQuotable, operationIdFor, replyRefOf, type MemberInfo, type Post, type ReplyRef, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
+import { askText, audience, isOwnMessage, isQuotable, isQuotableNotice, operationIdFor, replyRefOf, type MemberInfo, type Post, type ReplyRef, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
 import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
 import type { DispatchModule } from '../dispatch/index.ts'
@@ -242,9 +242,10 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
    * `notice` marks the system posts that offer a retry button (F31); the kind, not the prose, selects it.
    * Design 002 review B: a room whose row is gone never gets another post chunk (D2) — `undefined` then.
    */
-  async function appendSystem(roomId: string, text: string, notice?: SystemNotice): Promise<Post | undefined> {
+  async function appendSystem(roomId: string, text: string, notice?: SystemNotice, turnOpId?: string): Promise<Post | undefined> {
     if (table.get(roomId) === undefined) return undefined
-    return deps.posts.append(roomId, { id: newId('p'), roomId, author: { kind: 'system' }, kind: 'system', text, createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: undefined, ...(notice === undefined ? {} : { notice }) })
+    // A turn notice carries its turn so the client and the host can address the bot for a quote.
+    return deps.posts.append(roomId, { id: newId('p'), roomId, author: { kind: 'system' }, kind: 'system', text, createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId, ...(notice === undefined ? {} : { notice }) })
   }
 
   async function handle(cmd: RoomCommand): Promise<unknown> {
@@ -376,16 +377,24 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   }
 
   /**
-   * The quote a post carries (`replyToPostId`): a snapshot of a bot message of the same room, or a
-   * refusal that says which rule it broke. Checked before anything is reserved (step 0 of 4.1).
+   * The quote a post carries (`replyToPostId`): a snapshot of a bot post of the same room (a message
+   * or a card), or of a turn notice — addressed to the bot whose turn it was —, or a refusal that
+   * says which rule it broke. Checked before anything is reserved (step 0 of 4.1).
    */
   const quoteOf = (postId: string | undefined, roomId: string): ReplyRef | undefined => {
     if (postId === undefined) return undefined
     const quoted = deps.posts.get(postId)
     if (quoted === undefined) throw new BotRoomsError('PostNotFound', postId)
     if (quoted.roomId !== roomId) throw new BotRoomsError('invalidRequest', `${postId} is a post of another room`)
-    if (!isQuotable(quoted)) throw new BotRoomsError('invalidRequest', `${postId} is not a bot message`)
-    return replyRefOf(quoted)
+    if (isQuotable(quoted)) return replyRefOf(quoted)
+    // The human's own earlier message: quoted as data, wakes nobody (the @ in the text still does).
+    if (isOwnMessage(quoted)) return replyRefOf(quoted)
+    if (isQuotableNotice(quoted)) {
+      const turn = services_().turns.get(quoted.turnOpId)
+      const bot = turn === undefined ? undefined : deps.bots.get(turn.botId)
+      if (bot !== undefined) return replyRefOf(quoted, { id: bot.id, name: bot.name })
+    }
+    throw new BotRoomsError('invalidRequest', `${postId} is not a message, a card or a turn notice`)
   }
 
   /** Steps 1 → 1.5 → 2 → 3 → 4 of design 4.1 (ADR-6): nothing lands before step 2. */
@@ -507,6 +516,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     await appendSystem(
       cmd.roomId,
       cancelled ? `${name} 的回合已取消（${reason}）` : timeout ? `${name} 的回合已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟内未回复），可点「重试」` : `${name} 回合失败：${reason}`,
+      undefined,
+      cmd.turnOpId,
     )
   }
 
@@ -540,7 +551,11 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     await svc.handoff.commit(turnOpId, plan.targets.map((target) => target.botId))
     await pushReservedHandoffTargets(turn, plan, reply.id)
     const names = plan.targets.map((target) => deps.bots.get(target.botId)?.name ?? target.botId)
-    await appendSystem(turn.roomId, `已交接给 ${names.join('、')}`)
+    // A hand-off to exactly one bot names its target's turn, so quoting 「已交接给 X」 reaches X (2026-12-18).
+    const single = plan.targets.length === 1 && plan.mails.length === 1
+      ? operationIdFor({ kind: 'handoff', roomId: turn.roomId, mailId: plan.mails[0]!.mailId, fromPostId: reply.id }, plan.targets[0]!.botId)
+      : undefined
+    await appendSystem(turn.roomId, `已交接给 ${names.join('、')}`, undefined, single)
   }
 
   /**
@@ -729,8 +744,11 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       try {
         await svc.turns.cancelRoom(roomId)
         // Design 003 N7: the sessions of this room go with it — every member's session here closes and leaves its `backends` row.
-        await svc.turns.forgetRoom(roomId)
-        for (const botId of record.memberIds) await svc.turns.forgetSession(botId, roomId)
+        // After the commit point a session id that will not go is logged, not thrown (R3–R5 must still run): the
+        // in-memory closes never throw; the row writes (forgetRoom's and forgetSession's) can (#7); the startup sweep
+        // drops the entries of a room that is gone (`backend sessions` step).
+        await svc.turns.forgetRoom(roomId).catch((error: unknown) => { log('room.sessionCloseFailed', { roomId, reason: String(error) }) })
+        for (const botId of record.memberIds) await svc.turns.forgetSession(botId, roomId).catch((error: unknown) => { log('room.sessionCloseFailed', { roomId, botId, reason: String(error) }) })
         await svc.dispatch.cancelRoom(roomId)
         // The approval wait table is process memory: the `turn-finished` / `approval-resolved` that would
         // take these rows now meets the gate or a purged record, so they are taken here (the resolvers were
@@ -760,6 +778,37 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         if (viewing === roomId) viewing = undefined
       }
       log('room.purged', { roomId, chunks })
+    },
+
+    /**
+     * Design 004 C1–C6 (K3), in this order — the cancel-before-close half is `remove`'s R3 / R3.5 and
+     * `removeMember`'s: C1 `requireRoom` → C2 every live turn of the room is settled `cancelled('history cleared')` →
+     * C3 the room's sessions close and leave the `backends` rows → C3.5 every running worker of the room is
+     * cancelled (its approval cards follow; the dispatch records stay) → C5 the clear point, the commit point
+     * (`seq` is read inside the write chain: the executor still lands posts between C2 and C5) → C6 log + publish.
+     * Nothing is deleted (N1 / N4): no purge, no `posts.removeRoom`, no `approval.take`, none of R6 — the room,
+     * its posts, items, dispatches, `replyOf` and the wait tables all stay (a cleared `replyOf` would make a later
+     * `handoffEval` throw InternalError). A failure before C5 rejects the command with the room unchanged (F9 / F10).
+     */
+    async clearHistory(roomId) {
+      const record = requireRoom(roomId)
+      const svc = services_()
+      await svc.turns.cancelRoom(roomId, 'history cleared')
+      await svc.turns.forgetRoom(roomId)
+      // #7: a stored session id that will not go is a failure of the clear itself — before the commit point, so the
+      // room is unchanged and the person can retry (F9). Swallowing it would let the next open resume the old context.
+      for (const botId of record.memberIds) await svc.turns.forgetSession(botId, roomId)
+      // The dispatch records stay (F7 / §10-9), so their reason must name the clear, not a removal.
+      await svc.dispatch.cancelRoom(roomId, 'history cleared')
+      // F1 at the commit too: a `remove` that landed while C2–C3.5 ran (every step awaits) took the row, and the
+      // write below would fail as InternalError 500 — the client treats RoomNotFound like C1's (silently, `dropRoom`).
+      requireRoom(roomId)
+      const cleared = await withStorageRetry(() => table.update(roomId, (current) => ({
+        ...current, clearPoint: { seq: deps.storage.posts.lastSeq(roomId), at: now() },
+      })), retry)
+      // The point is what the write returned (a retried write re-reads `lastSeq`); its type stays optional.
+      log('room.historyCleared', { roomId, seq: cleared.clearPoint?.seq ?? 0 })
+      publish(roomId)
     },
 
     summaries: () => [...index.values()],

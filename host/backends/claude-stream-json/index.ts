@@ -1168,7 +1168,9 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           if (!isRecord(frame)) return countBad('a frame is not a JSON object')
           // Only a frame we could read clears the streak (same rule as cli-acp's F6a).
           state.badConsecutive = 0
-          if (frame.type === 'system' && frame.subtype === 'init' && isRootFrame(frame)) {
+          // Design 004 §4.2 (K4): an init frame that lands after the abort belongs to a child the host is tearing down
+          // (a CLI that handles SIGTERM flushes on its way out) — its id must not become the stored one the next turn resumes.
+          if (frame.type === 'system' && frame.subtype === 'init' && isRootFrame(frame) && !controller.signal.aborted) {
             const sessionId = frame.session_id
             if (typeof sessionId === 'string' && sessionId.length > 0) {
               target.lastSawInit = true

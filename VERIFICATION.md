@@ -471,3 +471,57 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 9 ⚙️ 可选 | 在 profile 配置里把插件 `sessions.maxOpen` 改成 2 或 0，重开应用 | 2：第 3 个房间的回合要等前两个有一个空闲；0：不限 |
 
 验收反馈（2026-12-16）：「成员里没了移除 bots 的选项」——按钮一直在（每个成员行名字右侧的「移出」），但它是无边框透明样式、紧贴名字，被看成了名字的一部分。已改为带边框的小按钮、悬停变红（`.br-member__remove`），一次性环境截图确认。
+
+## 设计 004 · 清空房间聊天记录（2026-12-17）
+
+设计 `docs/arch/004-room-history-clear.md`，实现决定与残余竞态见 `DECISIONS.md` Y。主机侧与客户端 store / 折叠函数由自动化覆盖；**界面这一半（分割线、折叠行、确认层）还没有在真实客户端上看过**。非真实全量 701 / 701，约 10 s；`pnpm typecheck` 0 错；`pnpm build` 通过；独立验证 PASS（并发两次清空、发帖与清空同刻竞争 6 轮、空房间清空、wake 回合不受重试守卫影响，均通过）。
+
+一次性环境（`DSH_HOME=/tmp/…`，2026-12-17）实点过：清空后只剩「以上 6 条，点击展开」+「聊天记录已清空 · 时间」；新消息落在线下；点折叠行展开 7 条；刷新后仍默认折叠；清空前失败回合的「重试」按钮消失、API `turn.retry` 返回 400 `invalidRequest`；确认层焦点在「取消」。已知小瑕疵：`handoff-incomplete` 通知帖若恰好在清空点之后落地，界面仍会显示「重试交接」，点击后被主机拒绝并提示（`Stream.tsx` `retryable(post)` 按通知帖序号判断，主机按交接来源帖判断）。
+
+### 自动化覆盖了什么
+
+| 不变量 / 失败路径 | 测试 | 覆盖 |
+|---|---|---|
+| N1 清空不删任何记录；seq 连续 | `tests/app/clear-history.test.ts` | 清空前后 `posts.all` 长度、items / dispatches / turns 行数不变；新帖 seq = 清空点 + 1；再次清空点前移；未知房间 `RoomNotFound` |
+| N2 补课只含清空点之后的行（K5） | `tests/app/clear-history.test.ts`（门控本身由此证明；`tests/domain/catch-up.test.ts` 的新用例只是示意，`lines` 看不到清空点，不会因门控而失败） | 点后新帖的回合 `context` 不含点前的帖与回复；引用点前 bot 回复 → 正文带被引全文、补课仍只含点后；点后没有自己回复的 bot 拿到点后全部行（seen -1） |
+| N3 每个成员的 (bot, 房间) 会话已关、行内条目已删、下一轮 open 不带旧 session id——包括仍在 `backend.open` 里的那个（K4 / F6） | `tests/app/clear-history.test.ts`、`tests/turns/clear-guard.test.ts`、`tests/backends/claude-stream-json.test.ts` | 每成员会话 `disposeRoom`、`backends` 行 `sessions[]` 条目消失；`forgetRoom` 撞上在途 open：迟到的会话经适配器关闭、不缓存、行内条目再删一次；已结算的回合不投递、槽位空；仍 reserved 的回合以新代数重开并投递（永不卡在 `slots`）；`maxOpenSessions 1` 被唤醒的等待者再被唤醒一次；abort 之后才吐的 `system/init` 帧不写回行 |
+| N4 按 id 找帖的路径照常 | `tests/app/clear-history.test.ts` + 既有测试不动 | `replyOf` 仍在：点前 done 回合的待决 `handoff-eval` 在清空后运行不抛 InternalError；审批 / 提问 / 派工卡 patch、引用、交接的既有用例全过 |
+| N5 折叠只是渲染 | `tests/client-infra/fold.test.ts` | 折叠 / 展开返回同一列表引用 / pending 计数（审批 `pending`、提问 `open`）/ 无清空点 / 点在已加载窗口之下不画线（F16）/ worker 进度卡带走它的审批卡、孤儿审批回到顶层并计入 M / 空房 seq 0 |
+| C1–C6 编排（K3） | `tests/app/clear-history.test.ts`、`tests/turns/clear-guard.test.ts` | delivered 回合 → `cancelled` 且 reason `history cleared`（记录与「已取消」帖）；running 的 worker 被取消、其审批卡 `cancelled`、派工记录仍在；`cancelRoom` 不传 reason 仍是 `room removed` |
+| K2 命令 `room.clearHistory` → void，F22 幂等，F1 404 | `tests/api/clear-history.test.ts`、`tests/protocol/commands-dto.test.ts`、`tests/client-infra/store-controller.test.ts`、`tests/client-infra/clear-history.test.ts` | void 且房间与帖子仍在、同 commandId 重放不再清一次、404 `RoomNotFound`、畸形 400；命令 schema 只收一个非空 `roomId`、与 `room.remove` 区分；客户端新铸 commandId、清空点经 `kind=room` 重取到达、404 静默丢房、其它拒绝抛出；`runClearHistory` 成功 toast / 404 不 toast / 拒绝 toast |
+| F13 清空前的回合 / 交接不可重试 | `tests/app/clear-history.test.ts`、`tests/api/clear-history.test.ts` | failed、cancelled、交接目标、交接结果四种触发的 `turn.retry` → `invalidRequest`；API 的 `handoff.retry` 同拒；点后的照常 |
+| K6 / K7 客户端缓存清空点与展开记号 | `tests/client-infra/store-reducer.test.ts`、`tests/client-infra/locale.test.ts` | 每个带点的 `RoomDto` 记进 `expandedClears`（折叠）、同 seq 同引用并保留 expanded、新 seq 重新折叠；`dropRoom` 删掉、别的房间保留；切回已清空房间而 `room` 为 undefined 时仍按缓存的 seq 折叠；`expandClearPost` 只在目标在折叠区时展开；zh / en 文案齐全（折叠 / 忘记 / 不能撤销） |
+| S1 字段全链路（K1） | `tests/storage/domain-spec.test.ts`、`tests/protocol/commands-dto.test.ts`、`tests/api/routes.test.ts` | 旧行无 `clearPoint` 可解析（无默认）；`RoomDto.clearPoint` 可选、非负整数 seq + ms；`RoomSummaryDto` 永不带；`/state` 与 `/resource?kind=room` 带点、帖子仍在、左栏 summary 不带 |
+
+### 待用户在真实客户端验证
+
+先 ⌘Q 完全退出应用再打开（这次后台与界面两半都改了，刷新页面不够）。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 🧹 | 进一个有若干帖子的房间 → 右栏「设置」页签拉到底 | 末尾多一段「聊天记录」：红色小按钮「清空聊天记录」+ 一句说明（折叠不删除、Bot 忘记、不能撤销） |
+| 2 ⚠️ | 点「清空聊天记录」 | 与「删除房间」同款的确认层盖住整个面板：标题「清空房间「<房间名>」的聊天记录？」、正文说明、红色「清空」与「取消」；焦点在「取消」；Esc 关闭 |
+| 3 ➖ | 点「清空」 | 确认层关闭，成功 toast「已清空 <房间名> 的聊天记录」；消息流只剩一行「以上 N 条，点击展开」（N = 清空前的帖数）和它下面一条分割线「聊天记录已清空 · 时间」；顶部的「加载更早」按钮不见；房间、成员、设置都在 |
+| 4 👆 | 点「以上 N 条，点击展开」 | 旧帖原样回来（分割线在它们和新帖之间）；「加载更早」按钮回来；折叠区有待处理的审批 / 提问卡时折叠行写「含 M 张待处理卡片」 |
+| 5 🔁 | 再点一次「清空聊天记录」→「清空」 | 新的分割线出现在刚才那条的下方，上一条分割线与它之前的全部帖子一起折进折叠行，N 变大 |
+| 6 🤖 | 清空前先跟 bot 聊一个具体话题（如「记住暗号是 pineapple」）；清空后 @ 它问「刚才的暗号是什么」 | 它不知道（本房间的会话已重置）；别的房间里同一个 bot 的对话不受影响；工单 / MEMORY 里存过的东西不受影响 |
+| 7 👷 | 让 bot 派一个 worker，趁进度卡还在跑时清空 | worker 被取消，进度卡落终态（在折叠区里，展开可见）；派工记录仍在；没有卡一直挂着 |
+| 8 🛑 | 清空前让一个回合失败（如 @ 一个没配好的 bot）以留下「重试」按钮；清空后看那条帖 | 折叠区里那条帖不再有「重试」/「重试交接」按钮（失败标记还在）；清空**之后**的失败回合照常可以重试 |
+| 9 📋 | 清空后看右栏「工单」页签 | 工单列表与状态不变；工单关联的提问卡在折叠区里，展开后仍可作答 |
+| 10 💬 | 清空后展开折叠区，对一条清空**之前**的 bot 回复点「❝ 引用」并发送；等 bot 回答后 ⌘R 刷新（折叠回来）；点刚才那条带引用的帖子上的引用块 | 引用成立，bot 的回答看得到被引全文（补课虽只含点后的行）；点引用块 → 折叠自动展开并滚到那条旧回复、闪烁 |
+| 11 🔄 | 折叠状态下 ⌘R 刷新页面，重新进入房间 | 分割线与折叠行都在（清空点持久）；切到别的房间再切回来，旧帖不会先闪现再折回去 |
+| 12 🖥️ 可选 | 一个帖子很多（> 200）的房间清空 | 折叠行 N 是清空前的总帖数（不是 200），并带「（展开后还需加载更早的消息）」；展开后点「加载更早」翻进来的旧帖在分割线之上 |
+| 13 🪟 可选 | 经 dsh 侧栏的 better-sidebar 打开「设置」页签 →「清空聊天记录」 | 页签内出自己的确认层（侧栏没有主面板的 Shell）；确认、取消、房间被删时自动关闭都同上 |
+
+验收反馈追加（2026-12-18，设计 004 第 7 步过程中）：
+- 派工仓库白名单放宽为目录树（DECISIONS W-12）：房间目录 `/…/机器人聚集地` 下的 `dsh-bot-rooms` 可派。
+- 可引用 bot 卡片与回合通知、「引用」按钮移到消息下方（DECISIONS Q 补）。待真机：hover 一条 bot 消息，按钮在下方；失败的回合通知行出现「引用」，点后输入框的引用条显示该通知摘要、不 @ 直接发送能叫醒那个 bot；被终止的 worker 卡下方有「引用」。注意：改之前产生的失败通知不可引。
+
+### 审计后两处代码修复（#7 #8，2026-12-21，DECISIONS Z）
+
+| 修复 | 测试 | 独立验证 |
+|---|---|---|
+| #7 清空时删会话 id 的写失败不再被吞（三层吞错全去掉；夹具改走真实注册表） | `tests/app/clear-history-storage.test.ts`：写失败 → 重试预算次 → 503、无清空点；`room.remove` 提交点后同类失败 → 继续 R3–R5、重启后清孤儿收；成员无行不算失败 | 第一轮 FAIL（注册表层吞错让修复成死代码、`remove` 的 `forgetRoom` 无保护）→ 修后第二轮 PASS；变异：注册表再加吞错 → 失败 |
+| #8 等会话名额以 `turnRunMaxMs` 为上限 | `tests/turns/session-cap.test.ts`「the capacity wait has its own bound」 | PASS；对抗探针：两个等待者、释放落在第一个的结算窗口内 → 第二个被唤醒、无双重投放、无残留唤醒 |
+
+非真实全量 711 / 711。这两处是后台改动，桌面客户端要 ⌘Q 重开才生效。

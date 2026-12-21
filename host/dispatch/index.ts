@@ -22,7 +22,7 @@ import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ApprovalOutcome } from '../../shared/protocol/enums.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { validateWorkerDone, type OpenWork, type WorkerDoneInput } from '../../shared/domain/index.ts'
+import { repoAllowed, validateWorkerDone, type OpenWork, type WorkerDoneInput } from '../../shared/domain/index.ts'
 import type { BotsFacade, DispatchFacade, ItemEventInput } from '../facade.ts'
 import { newId } from '../ids.ts'
 import type { ApprovalRequest, BotBackendInput, GitWorktree, ProgressStep, WorkerInput, WorkerSession } from '../ports.ts'
@@ -59,7 +59,7 @@ export interface DispatchModule extends DispatchFacade {
    * the card `terminated`, the worker cancelled); the records stay for R5 to delete. A cancel that
    * lost the race to a report is logged, never thrown.
    */
-  cancelRoom(roomId: string): Promise<void>
+  cancelRoom(roomId: string, reason?: string): Promise<void>
   /** Design 002 B3: the same for every `running` dispatch of the bot. */
   cancelBot(botId: string): Promise<void>
   /**
@@ -277,7 +277,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       const repo = input.repo ?? room.defaultWorkingDir ?? bot.workingDirs[0]
       if (repo === undefined) throw new BotRoomsError('NoDefaultWorkingDir', input.roomId)
       // An explicit repo is the bot's to choose among its own directories and the room's.
-      if (input.repo !== undefined && input.repo !== room.defaultWorkingDir && !bot.workingDirs.includes(input.repo)) throw new BotRoomsError('NotYourRepo', input.repo)
+      // An explicit repo must be the room's directory or below it, or one of the bot's own directories or below it (N4, relaxed 2026-12-18).
+      if (input.repo !== undefined && !repoAllowed(input.repo, room.defaultWorkingDir, bot.workingDirs)) throw new BotRoomsError('NotYourRepo', input.repo)
       const live = table.list().filter((record) => record.state === 'running')
       const liveForBot = live.filter((record) => record.botId === botId).length + [...reservedSlots.values()].filter((owner) => owner === botId).length
       if (liveForBot >= LIMITS.workersPerBotMax) throw new BotRoomsError('TooManyWorkers', `${botId} >= ${LIMITS.workersPerBotMax}`)
@@ -445,8 +446,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       if (session !== undefined) await session.cancel('cancelled by the human').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
     },
 
-    async cancelRoom(roomId) {
-      await cancelRunning((record) => record.roomId === roomId, 'room removed')
+    async cancelRoom(roomId, reason = 'room removed') {
+      await cancelRunning((record) => record.roomId === roomId, reason)
     },
 
     async cancelBot(botId) {

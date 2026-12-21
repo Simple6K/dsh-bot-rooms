@@ -263,6 +263,15 @@
 .br-msg__md > div > :first-child { margin-top: 0; }
 .br-msg__md > div > :last-child { margin-bottom: 0; }
 .br-sys { text-align: center; font-size: 11px; color: var(--br-text4); padding: 2px 0; }
+/* Design 004 §4.5: the fold row (one ghost button for every post at or below the clear point) and the clear divider
+   (a rule on both sides of the sentence; without the time the sentence stands alone, same shape). */
+.br-fold { text-align: center; }
+.br-fold .br-btn { color: var(--br-text3); }
+.br-fold .br-btn:hover:not(:disabled) { color: var(--br-text); }
+.br-divider { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--br-text4); white-space: nowrap; }
+.br-divider::before, .br-divider::after { content: ''; flex: 1; border-top: 1px solid var(--br-line2); }
+.br-divider .br-btn { color: var(--br-text3); padding: 0 6px; font-size: 11px; }
+.br-divider .br-btn:hover:not(:disabled) { color: var(--br-text); }
 .br-thinking { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 0; }
 .br-ava--sm { width: 18px; height: 18px; font-size: 10px; }
 /* HoverCard content portals under body, so it carries literal colors instead of --br-* variables. */
@@ -351,7 +360,11 @@
 .br-card__approvals .br-card { max-width: none; background: var(--br-bg); }
 
 /* 「引用」: a bot reply's quote button sits at the end of its meta line and shows on hover or keyboard focus. */
-.br-msg__quote { opacity: 0; margin-left: auto; transition: opacity 0.12s; }
+.br-msg__quote { opacity: 0; transition: opacity 0.12s; }
+/* The quote row under a message or a card (user request 2026-12-18): right-aligned, its own line. */
+.br-msg__foot { display: flex; justify-content: flex-end; margin-top: 4px; }
+.br-msg__foot--inline { display: inline-flex; margin: 0 0 0 8px; vertical-align: middle; }
+.br-msg--card .br-msg__foot { margin-top: 6px; }
 .br-msg:hover .br-msg__quote, .br-msg__quote:focus-visible { opacity: 1; }
 /* The quote block on a post (who + one-line excerpt; a click jumps back) and the composer's quote bar share one look. */
 .br-quote, .br-quotebar { display: flex; gap: 6px; align-items: center; max-width: 100%; padding: 3px 8px 3px 10px; font-size: 11px; text-align: left; color: var(--br-text3); background: var(--br-layer2); border: 0; border-left: 2px solid var(--br-accent); border-radius: 0 var(--br-rs) var(--br-rs) 0; }

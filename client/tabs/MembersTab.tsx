@@ -5,12 +5,16 @@
  * (「跟随房间目录」, display-only, never written into the bot), else the member's own `workingDirs`.
  * Clicking a path reveals it in the system file manager through `revealPath` (F25). Members are added /
  * removed here; removing the designated member degrades the room's reply mode on the host (decision 11).
+ * Design 004: the last section clears the room's chat history (a clear point, nothing deleted) behind the
+ * confirm layer the Shell owns; the body only asks for it.
  */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
+import { runClearHistory, type ClearHistoryTarget } from '../panel/clearHistory.ts'
+import { ConfirmDialog } from '../panel/ConfirmDialog.tsx'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { agentNameOf, isExternalAgentKind } from '../panel/agentDraft.ts'
 import { useToast } from '../panel/toast.tsx'
@@ -19,13 +23,45 @@ import { hasDirectoryPicker, pickDirectory, revealPath } from './registration.ts
 
 export const MEMBERS_TAB_CLASS = 'br-tab br-tab--members'
 
-export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
+export function MembersTab(props: {
+  readonly ctx: Context
+  readonly t: BotRoomsTranslate
+  /**
+   * Design 004 K8: the main panel's Shell owns the confirm layer (it covers the whole panel). The better-sidebar
+   * tab has no Shell; without a handler the body asks through a layer of its own (`.br-tab` is its positioning context).
+   */
+  readonly onClearHistory?: ((roomId: string, name: string) => void) | undefined
+}): ReactNode {
   const roomId = useClientState((state) => state.currentRoomId)
   const room = useClientState((state) => state.room)
   const bots = useClientState((state) => state.bots)
+  const rooms = useClientState((state) => state.rooms)
   const store = useClientStore()
   const { notify } = useToast()
   const [defaultPath, setDefaultPath] = useState('')
+  const [ownClear, setOwnClear] = useState<ClearHistoryTarget | undefined>(undefined)
+  const [clearBusy, setClearBusy] = useState(false)
+  // The layer of the sidebar variant closes with its room (deleted elsewhere meanwhile, design 002's rule).
+  const ownClearGone = ownClear !== undefined && !rooms.some((entry) => entry.id === ownClear.id)
+  useEffect(() => {
+    if (ownClearGone) {
+      setOwnClear(undefined)
+      setClearBusy(false)
+    }
+  }, [ownClearGone])
+  const askClear = (id: string, name: string): void => {
+    if (props.onClearHistory !== undefined) props.onClearHistory(id, name)
+    else setOwnClear({ id, name })
+  }
+  const confirmOwnClear = (): void => {
+    if (ownClear === undefined) return
+    const current = ownClear
+    setClearBusy(true)
+    void runClearHistory(store, notify, current, props.t).finally(() => {
+      setOwnClear(undefined)
+      setClearBusy(false)
+    })
+  }
   const roomDefault = room?.defaultWorkingDir
   const memberIds = room !== undefined && room.id === roomId ? room.memberIds : []
   const canPick = hasDirectoryPicker(props.ctx)
@@ -120,9 +156,33 @@ export function MembersTab(props: { readonly ctx: Context; readonly t: BotRoomsT
                 </div>
               ) : <div className="br-dim">{props.t('members.full')}</div>}
             </div>
+            {/* Design 004 §4.5 「入口」: the last section; the red button only opens the confirm layer. */}
+            <div className="br-set" data-bot-rooms-setting="history">
+              <div className="br-set__title">{props.t('settings.history')}</div>
+              <div className="br-form__row">
+                <button
+                  type="button"
+                  className="br-btn br-btn--sm br-btn--danger"
+                  data-bot-rooms-clear-history={roomId}
+                  onClick={() => { askClear(roomId, room.name) }}
+                >{props.t('settings.clearHistory')}</button>
+              </div>
+              <div className="br-dim">{props.t('members.clearHistoryHint')}</div>
+            </div>
           </>
         )}
       </div>
+      {ownClear !== undefined ? (
+        <ConfirmDialog
+          title={props.t('confirm.clearHistoryTitle', { name: ownClear.name })}
+          body={props.t('confirm.clearHistoryBody')}
+          confirmLabel={props.t('confirm.clear')}
+          cancelLabel={props.t('form.cancel')}
+          busy={clearBusy}
+          onConfirm={confirmOwnClear}
+          onCancel={() => { setOwnClear(undefined) }}
+        />
+      ) : null}
     </section>
   )
 }

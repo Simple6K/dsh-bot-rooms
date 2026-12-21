@@ -66,6 +66,12 @@ export interface Room {
   readonly defaultWorkingDir: string | undefined
   /** Per member bot id, only the members with an explicit (non-inherit) setting; absent when none. */
   readonly memberPermissions?: Readonly<Record<string, MemberPermission>> | undefined
+  /**
+   * Design 004 K1: the room's history clear point. `seq` = the room's `lastSeq` when the clear was committed
+   * (0 for an empty room), `at` = the commit time in ms. Nothing is deleted: the client folds `seq <= clearPoint.seq`
+   * and the catch-up only reads what comes after it. Only the latest one is kept; absent = never cleared.
+   */
+  readonly clearPoint?: { readonly seq: number; readonly at: number } | undefined
 }
 
 /** Roster slice the mention functions need; `members` are the room's member bots. */
@@ -141,7 +147,9 @@ export interface RoomMessage {
  */
 export interface ReplyRef {
   readonly postId: string
-  readonly botId: string
+  /** Absent when the human quotes their own earlier message (2026-12-18): quoted as data, wakes nobody. */
+  readonly botId?: string | undefined
+  /** The quoted bot's name; '' for the human's own message (the client says 「你」). */
   readonly name: string
   readonly excerpt: string
 }

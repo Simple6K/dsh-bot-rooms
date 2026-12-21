@@ -21,6 +21,25 @@ test('a new member sees the whole window', () => {
   ])
 })
 
+test('design 004 N2 (illustrative): a bot with no reply after the clear point gets every line of the gated window', () => {
+  // Illustration only — this case cannot fail on the gating itself: `lines` never sees the clear point. The gate
+  // is `history.recent`'s (the composition root's) and is proven by tests/app/clear-history.test.ts; what this
+  // pins is the domain consequence: handed a window that starts past the point (Ada's pre-clear reply is not in
+  // it), `seen` is -1 for her and every line of the window is hers.
+  const messages = [
+    human(5, 'after the clear'),
+    human(6, 'after two', [turn('turn:p6:bob', 'bob', 'Bob')])
+  ]
+  const completed = new Map([['turn:p6:bob', 'bob here']])
+  assert.deepEqual(lines(messages, 'ada', completed), [
+    { author: { kind: 'human' }, text: 'after the clear' },
+    { author: { kind: 'human' }, text: 'after two' },
+    { author: { kind: 'bot', botId: 'bob', name: 'Bob' }, text: 'bob here' }
+  ])
+  // Bob owns the last reply in the window: the post he answered is not news to him, and nothing followed it.
+  assert.deepEqual(lines(messages, 'bob', completed), [])
+})
+
 test('lines start after the bot\'s own last turn; that post is not news but what followed it is', () => {
   const messages = [
     human(1, 'first'),

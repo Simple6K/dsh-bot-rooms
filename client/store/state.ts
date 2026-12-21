@@ -36,12 +36,24 @@ export interface ClientState {
   readonly quotes: ReadonlyMap<string, ReplyRefDto>
   /** Worker dispatches of the selected room (BotLight `workerRunning`); empty without a room. */
   readonly dispatches: readonly DispatchDto[]
+  /**
+   * Design 004 K6 / K7: the latest clear point seen per room (`seq`) and whether the person unfolded it.
+   * Recorded from every `RoomDto` that carries a `clearPoint`; the fallback for the frames in which
+   * `room` is undefined (`selectRoom` resets it, `/state` has not landed yet) so the stream still folds.
+   */
+  readonly expandedClears: ReadonlyMap<string, ExpandedClear>
   /** `${kind}:${id | roomId}` entries whose resource must be refetched through `/resource`. */
   readonly dirty: ReadonlySet<string>
   /** Wire events received while no snapshot covers them (bounded to the ring size). */
   readonly pending: readonly SseEventDto[]
   readonly lastPingAt: number | undefined
   readonly error: string | undefined
+}
+
+/** Design 004 K7: one room's cached clear point. A new `seq` (the room was cleared again) resets `expanded` to false. */
+export interface ExpandedClear {
+  readonly seq: number
+  readonly expanded: boolean
 }
 
 /**
@@ -72,6 +84,7 @@ export const initialClientState: ClientState = Object.freeze({
   items: new Map(),
   turns: new Map(),
   quotes: new Map(),
+  expandedClears: new Map(),
   dispatches: NO_DISPATCHES,
   dirty: new Set(),
   pending: [],

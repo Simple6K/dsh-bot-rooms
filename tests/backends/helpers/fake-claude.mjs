@@ -4,7 +4,8 @@
  * (`system/init` → `assistant` → `result`) according to `--mode`. `--record <path>` writes the
  * argv it saw and the stdin lines so a test can assert on them. Never calls a model.
  *
- * Modes: echo (default) · tool · fail · crash · crash-after-init · bad:<n> · hang · control ·
+ * Modes: echo (default) · tool · fail · crash · crash-after-init · bad:<n> · hang · late-init (init + result only after SIGTERM,
+ * a graceful CLI flushing on the host's abort) · control ·
  * resume-miss (fails like the real CLI when `--resume` names a session that has no transcript) ·
  * leak-token (prints the env token to stderr and exits 2) · leak-token-split (the same, written to stderr in two
  * pieces 60 ms apart so the token straddles a chunk boundary) · leak-text (succeeds, with the env token inside the reply
@@ -142,6 +143,17 @@ rl.on('close', () => {
   if (mode === 'hang') {
     init()
     assistant([{ type: 'text', text: 'still working' }])
+    setInterval(() => undefined, 1_000)
+    return
+  }
+  if (mode === 'late-init') {
+    // Design 004 §4.2 (K4): a CLI slow to boot that handles SIGTERM gracefully — it prints its `system/init`
+    // and a result only once the host's terminate lands, i.e. strictly after the abort, then exits.
+    process.on('SIGTERM', () => {
+      init()
+      result({ result: 'late' })
+      setTimeout(() => process.exit(0), 100)
+    })
     setInterval(() => undefined, 1_000)
     return
   }

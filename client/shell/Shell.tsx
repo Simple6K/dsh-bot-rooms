@@ -3,7 +3,7 @@
  * with the creation form of the active tab), centre (room header, stream, composer), right column (the
  * two tab bodies, ADR-2, plus the bot editor). Both side panes are dragged by a separator between the
  * columns and collapse to an edge strip (`./widths.ts`). Toasts and the connection banner sit on top;
- * the delete confirm layer (design 002) covers everything while it is open.
+ * the delete confirm layer (design 002) and the clear-history one (design 004 K8) cover everything while open.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { ConnectionIndicator, StateDot, type ConnectionIndicatorState, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -13,6 +13,7 @@ import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { BotEditor } from '../editor/BotEditor.tsx'
+import { runClearHistory, type ClearHistoryTarget } from '../panel/clearHistory.ts'
 import { agentNameOf, isExternalAgentKind } from '../panel/agentDraft.ts'
 import { Composer } from '../panel/Composer.tsx'
 import { ConfirmDialog } from '../panel/ConfirmDialog.tsx'
@@ -58,6 +59,9 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
   const [editorBotId, setEditorBotId] = useState<string | undefined>(undefined)
   const [removeTarget, setRemoveTarget] = useState<RemoveTarget | undefined>(undefined)
   const [removeBusy, setRemoveBusy] = useState(false)
+  // Design 004 K8: the second confirm layer (clear a room's chat history), next to the delete one.
+  const [clearTarget, setClearTarget] = useState<ClearHistoryTarget | undefined>(undefined)
+  const [clearBusy, setClearBusy] = useState(false)
   // The widths the person chose (0 = collapsed); they survive a reload and a narrow frame.
   const [widths, setWidths] = useState<PaneWidths>(() => loadWidths(browserStorage()))
   const [dragging, setDragging] = useState<PaneSide | undefined>(undefined)
@@ -101,6 +105,7 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
   const targetGone = target === undefined ? false
     : target.kind === 'room' ? !rooms.some((room) => room.id === target.id) : !bots.some((bot) => bot.id === target.id)
   const editorBotGone = editorBotId !== undefined && !bots.some((bot) => bot.id === editorBotId)
+  const clearTargetGone = clearTarget !== undefined && !rooms.some((room) => room.id === clearTarget.id)
   useEffect(() => {
     // Design 002: the `removed` event (or an "already deleted" answer) drops the record from the store;
     // the pages that showed it — the bot editor tab, an open confirm layer — close with it.
@@ -112,7 +117,11 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
       setRemoveTarget(undefined)
       setRemoveBusy(false)
     }
-  }, [editorBotGone, targetGone])
+    if (clearTargetGone) {
+      setClearTarget(undefined)
+      setClearBusy(false)
+    }
+  }, [editorBotGone, targetGone, clearTargetGone])
   const pickTab = (tab: RightTab): void => {
     setRightTab(tab)
     // A page of the right column is asked for while that column is folded away: it opens.
@@ -125,6 +134,15 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
     void runRemove(store, notify, current, props.t).finally(() => {
       setRemoveTarget(undefined)
       setRemoveBusy(false)
+    })
+  }
+  const confirmClear = (): void => {
+    if (clearTarget === undefined) return
+    const current = clearTarget
+    setClearBusy(true)
+    void runClearHistory(store, notify, current, props.t).finally(() => {
+      setClearTarget(undefined)
+      setClearBusy(false)
     })
   }
   return (
@@ -178,7 +196,7 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
             </div>
             <div className="br-pane">
               {rightTab === 'items' ? <ItemsTab ctx={props.ctx} t={props.t} /> : null}
-              {rightTab === 'members' ? <MembersTab ctx={props.ctx} t={props.t} /> : null}
+              {rightTab === 'members' ? <MembersTab ctx={props.ctx} t={props.t} onClearHistory={(id, name) => { setClearTarget({ id, name }) }} /> : null}
               {rightTab === 'bot' && editorBotId !== undefined ? (
                 <BotEditor
                   ctx={props.ctx}
@@ -200,6 +218,18 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
           busy={removeBusy}
           onConfirm={confirmRemove}
           onCancel={() => { setRemoveTarget(undefined) }}
+        />
+      ) : null}
+      {/* Design 004 K8: the clear-history layer; 「取消」 has the focus (ConfirmDialog), so a reflexive Enter never clears. */}
+      {clearTarget !== undefined ? (
+        <ConfirmDialog
+          title={props.t('confirm.clearHistoryTitle', { name: clearTarget.name })}
+          body={props.t('confirm.clearHistoryBody')}
+          confirmLabel={props.t('confirm.clear')}
+          cancelLabel={props.t('form.cancel')}
+          busy={clearBusy}
+          onConfirm={confirmClear}
+          onCancel={() => { setClearTarget(undefined) }}
         />
       ) : null}
     </div>

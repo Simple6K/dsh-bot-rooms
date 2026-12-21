@@ -60,6 +60,11 @@ export const RoomDtoSchema = z.object({
   defaultWorkingDir: z.string().optional(),
   /** Per member bot id, only the members with an explicit (non-inherit) setting; a member not listed inherits. */
   memberPermissions: MemberPermissionMapSchema.optional(),
+  /**
+   * Design 004 K1 / K6: the room's history clear point (`seq` = `lastSeq` at the commit, `at` = ms); absent = never
+   * cleared. Only on `RoomDto` (the selected room), never on `RoomSummaryDto`: the stream folds `seq <= clearPoint.seq`.
+   */
+  clearPoint: z.object({ seq: z.number().int().nonnegative(), at: ms }).optional(),
 })
 export type RoomDto = z.infer<typeof RoomDtoSchema>
 
@@ -131,7 +136,8 @@ export type SystemNoticeDto = z.infer<typeof SystemNoticeDtoSchema>
 /** The bot reply a human post quotes (same shape as domain `ReplyRef`): a snapshot, readable without the quoted post. */
 export const ReplyRefDtoSchema = z.object({
   postId: id,
-  botId: id,
+  /** Absent when the human quotes their own earlier message (2026-12-18). */
+  botId: id.optional(),
   name: z.string(),
   excerpt: z.string(),
 })

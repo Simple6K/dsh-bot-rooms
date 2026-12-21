@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ITEM_OPEN_STATUSES } from '../../shared/protocol/enums.ts'
 import type { ItemLinkDto, ItemDto, QuestionCardDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsLocaleKey, BotRoomsTranslate } from '../locale.ts'
-import { useClientState } from '../store/react.tsx'
+import { useClientState, useClientStore } from '../store/react.tsx'
 import { NO_POSTS } from '../store/state.ts'
 import { useToast } from '../panel/toast.tsx'
 import { scrollToPost } from '../stream/scroll.ts'
@@ -42,11 +42,14 @@ export function ItemsTab(props: { readonly ctx: Context; readonly t: BotRoomsTra
   const roomId = useClientState((state) => state.currentRoomId)
   const items = useClientState((state) => state.items)
   const room = useClientState((state) => state.room)
+  const store = useClientStore()
   const { notify } = useToast()
   // Derived in render from the store's stable references (a selector must never build a new array).
   const roomItems = (roomId === undefined ? [] : items.get(roomId) ?? []).slice().sort((a, b) => b.updatedAt - a.updatedAt)
   const open = roomItems.filter((item) => (ITEM_OPEN_STATUSES as readonly string[]).includes(item.status)).length
   const answerInStream = async (postId: string): Promise<void> => {
+    // Design 004 §4.5 「跳转配合」: a question card folded above the clear point is unfolded first; the scroll's rounds wait for it.
+    if (roomId !== undefined) store.expandClearPost(roomId, postId)
     if (!(await scrollToPost(postId))) notify(props.t('items.postNotLoaded'), 'info')
   }
   return (

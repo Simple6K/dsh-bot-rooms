@@ -7,7 +7,19 @@ import type { SseEventDto } from '../../shared/protocol/events.ts'
 import type {
   DispatchDto, ItemDto, PostDto, ReplyRefDto, ResourcePage, RoomDto, RoomSummaryDto, StateDto, TurnBoardEntryDto, TurnDto,
 } from '../../shared/protocol/dto.ts'
-import { dirtyKey, initialClientState, NO_DISPATCHES, type ClientState } from './state.ts'
+import { dirtyKey, initialClientState, NO_DISPATCHES, type ClientState, type ExpandedClear } from './state.ts'
+
+/**
+ * Design 004 §4.4 / K7: every `RoomDto` that carries a `clearPoint` records `{ seq, expanded: false }` for its
+ * room; the same `seq` as the cached one keeps the same reference (and the person's `expanded` flag), a new
+ * seq (cleared again) is folded again. A room without a clear point leaves the map alone — the entry of an
+ * earlier clear point is never dropped by a DTO, only by `dropRoom` (a clear cannot be undone host-side).
+ */
+function recordClearPoint(cached: ReadonlyMap<string, ExpandedClear>, room: RoomDto | undefined): ReadonlyMap<string, ExpandedClear> {
+  const seq = room?.clearPoint?.seq
+  if (room === undefined || seq === undefined || cached.get(room.id)?.seq === seq) return cached
+  return new Map(cached).set(room.id, { seq, expanded: false })
+}
 
 function upsert<T>(list: readonly T[], item: T, key: (entry: T) => string): readonly T[] {
   const index = list.findIndex((entry) => key(entry) === key(item))
@@ -61,6 +73,8 @@ export function applySnapshot(state: ClientState, snapshot: StateDto, roomId?: s
     posts,
     items,
     turns,
+    // Design 004 K6: the snapshot's RoomDto carries the clear point; `/state` is also the reconnect fallback (F17).
+    expandedClears: recordClearPoint(state.expandedClears, snapshot.room),
     // The selected room's dispatches replace the previous room's; a snapshot without them (no room) keeps the list.
     ...(roomId !== undefined && snapshot.dispatches !== undefined ? { dispatches: snapshot.dispatches } : {}),
     pending: [],
@@ -199,11 +213,12 @@ export function dropRoom(state: ClientState, roomId: string): ClientState {
   const posts = withoutKey(state.posts, roomId)
   const items = withoutKey(state.items, roomId)
   const quotes = withoutKey(state.quotes, roomId)
+  const expandedClears = withoutKey(state.expandedClears, roomId)
   const ownTurns = [...state.turns].filter(([, entry]) => entry.roomId === roomId).map(([operationId]) => operationId)
   const turns = ownTurns.length === 0 ? state.turns : withoutKeys(state.turns, ownTurns)
   const rooms = state.rooms.some((room) => room.id === roomId) ? state.rooms.filter((room) => room.id !== roomId) : state.rooms
   const dirty = withoutDirty(state.dirty, dirtyKeysOfRoom(state, roomId))
-  if (!current && rooms === state.rooms && posts === state.posts && items === state.items && quotes === state.quotes && turns === state.turns && dirty === state.dirty) return state
+  if (!current && rooms === state.rooms && posts === state.posts && items === state.items && quotes === state.quotes && expandedClears === state.expandedClears && turns === state.turns && dirty === state.dirty) return state
   return {
     ...state,
     rooms,
@@ -211,6 +226,7 @@ export function dropRoom(state: ClientState, roomId: string): ClientState {
     items,
     turns,
     quotes,
+    expandedClears,
     dirty,
     ...(current ? { currentRoomId: undefined, room: undefined, dispatches: NO_DISPATCHES } : {}),
   }
@@ -323,7 +339,8 @@ export function applyResource(state: ClientState, page: ResourcePage): ClientSta
     case 'room': {
       dirty.delete(dirtyKey('room', page.room.id))
       const rooms = upsert(state.rooms, summaryOf(page.room, state.rooms.find((room) => room.id === page.room.id)), (room) => room.id)
-      return { ...state, dirty, rooms, room: state.currentRoomId === page.room.id ? page.room : state.room }
+      // Design 004 K6: the clear point arrives with the `kind='room'` refetch the rooms-row write dirtied (C5 → C6).
+      return { ...state, dirty, rooms, room: state.currentRoomId === page.room.id ? page.room : state.room, expandedClears: recordClearPoint(state.expandedClears, page.room) }
     }
     case 'dispatch': {
       dirty.delete(dirtyKey('dispatch', page.dispatch.id))
@@ -353,6 +370,39 @@ export function clearQuote(state: ClientState, roomId: string): ClientState {
   const quotes = new Map(state.quotes)
   quotes.delete(roomId)
   return { ...state, quotes }
+}
+
+/**
+ * Design 004 K7 「点击展开」: the fold of `roomId`'s cached clear point is unfolded. Without a cached clear
+ * point, or already unfolded, the state is returned as is (no churn for `useSyncExternalStore`).
+ */
+export function expandClear(state: ClientState, roomId: string): ClientState {
+  const cached = state.expandedClears.get(roomId)
+  if (cached === undefined || cached.expanded) return state
+  return { ...state, expandedClears: new Map(state.expandedClears).set(roomId, { seq: cached.seq, expanded: true }) }
+}
+
+/**
+ * 「收起」 (user feedback 2026-12-17: an unfolded history had no way back): the fold of `roomId`'s cached clear
+ * point folds again. Without a cached clear point, or already folded, the state is returned as is. The entry is a
+ * new object so the `expandedClears.get(roomId)` selector re-renders.
+ */
+export function collapseClear(state: ClientState, roomId: string): ClientState {
+  const cached = state.expandedClears.get(roomId)
+  if (cached === undefined || !cached.expanded) return state
+  return { ...state, expandedClears: new Map(state.expandedClears).set(roomId, { seq: cached.seq, expanded: false }) }
+}
+
+/**
+ * Design 004 §4.5 「跳转配合」 for `QuoteBlock.jump` / ItemsTab 「在消息流作答」: unfolds the fold only when the
+ * target post lies in it (`seq <=` the cached clear point's seq). A target that is not loaded cannot be
+ * judged (the caller's `scrollToPost` toasts as before); a target after the clear point needs no unfold.
+ */
+export function expandClearPost(state: ClientState, roomId: string, postId: string): ClientState {
+  const cached = state.expandedClears.get(roomId)
+  const post = cached === undefined ? undefined : state.posts.get(roomId)?.find((entry) => entry.id === postId)
+  if (cached === undefined || post === undefined || post.seq > cached.seq) return state
+  return expandClear(state, roomId)
 }
 
 /** Approval cards still waiting for a human in `roomId` (design 4.3 "审批卡"); the cards live on posts. */

@@ -139,8 +139,12 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
   const history: HistoryReader = {
     recent(roomId, limit) {
       const turns = storage.turns.list()
+      // Design 004 N2 / K5: the catch-up is gated at the room's clear point — only posts past it enter, so a
+      // bot's own pre-clear turns leave the window and `seen` is naturally -1 (every post-clear line is news).
+      // Read outside any write chain (F12): a turn reserved between C3 and C5 keeps the old, ungated window.
+      const clearPoint = storage.rooms.get(roomId)?.clearPoint
       return storage.posts.all(roomId)
-        .filter((post) => post.author.kind !== 'bot')
+        .filter((post) => post.author.kind !== 'bot' && (clearPoint === undefined || post.seq > clearPoint.seq))
         .slice(-limit)
         .map((post): RoomMessage => ({
           id: post.id, roomId: post.roomId, seq: post.seq, author: post.author, text: post.text, createdAt: post.createdAt, replyTo: post.replyTo,
@@ -165,6 +169,8 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     roomMembers: (roomId) => storage.rooms.get(roomId)?.memberIds,
     roomName: (roomId) => storage.rooms.get(roomId)?.name ?? roomId,
     roomDefaultWorkingDir: (roomId) => storage.rooms.get(roomId)?.defaultWorkingDir,
+    // Design 004 F13: read outside any write chain, at the moment a retry is judged.
+    roomClearPoint: (roomId) => storage.rooms.get(roomId)?.clearPoint,
     history,
     postOf: (postId) => posts.get(postId),
     // Late-bound: handoff / items are built after turns (they need `turns` and `rooms`).

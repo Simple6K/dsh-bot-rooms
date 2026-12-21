@@ -2,7 +2,8 @@
  * Wires the two tab bodies to the shared store. The better-sidebar tab renders outside the main
  * panel's React tree, so each body carries its own `StoreProvider` (ADR-2: one store, two entries)
  * and its own `ToastProvider`: without it `useToast()` there falls to the context's no-op default
- * and a refusal, a saved path or a failed reveal in the right-column tab is silent.
+ * and a refusal, a saved path or a failed reveal in the right-column tab is silent. No `onClearHistory`
+ * is handed to the members body: without the Shell's layer it asks through its own (design 004 K8).
  */
 import type { ReactNode } from 'react'
 import type { BotRoomsTranslate } from '../locale.ts'

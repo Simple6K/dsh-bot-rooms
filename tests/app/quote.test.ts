@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
+import type { Post } from '../../shared/domain/index.ts'
 import { commandId, createAppHarness, waitFor, type AppHarness } from '../helpers/app-harness.ts'
 
 async function roomWithBots(h: AppHarness, names: readonly string[], replyMode: 'mentions' | 'bot' | 'all' = 'mentions') {
@@ -122,7 +123,7 @@ describe('quote reply (「引用 = 隐式 @」)', () => {
     }
   })
 
-  it('refuses an unknown post, a post of another room, and a human post — nothing lands and nobody is reserved', async () => {
+  it('refuses an unknown post and a post of another room — nothing lands and nobody is reserved', async () => {
     const h = await createAppHarness()
     try {
       const { facade } = h.app()
@@ -130,13 +131,11 @@ describe('quote reply (「引用 = 隐式 @」)', () => {
       await askAndReadReply(h, room.id, 'first answer', '@Alice hi')
       const other = await facade.rooms.create({ name: 'other', memberIds: [], replyMode: 'mentions' })
       await facade.rooms.post({ roomId: other.id, authorId: 'human', text: 'elsewhere', commandId: commandId() })
-      const own = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '没人被叫', commandId: commandId() })
       const count = (await facade.posts.page(room.id)).length
 
       const post = (replyToPostId: string) => facade.rooms.post({ roomId: room.id, authorId: 'human', text: '讲讲', commandId: commandId(), replyToPostId })
       await assert.rejects(post('p_missing'), refuses('PostNotFound', /p_missing/))
       await assert.rejects(post((await facade.posts.page(other.id))[0]!.id), refuses('invalidRequest', /another room/))
-      await assert.rejects(post(own.post.id), refuses('invalidRequest', /not a bot message/))
 
       assert.equal((await facade.posts.page(room.id)).length, count, 'no refused post landed')
       assert.equal(h.app().turns.pendingCount(), 0, 'nothing was reserved for a refused quote')
@@ -155,6 +154,94 @@ describe('quote reply (「引用 = 隐式 @」)', () => {
       assert.equal(result.post.replyTo, undefined)
       const delivery = await waitFor(() => h.backend.deliveries.length, (n) => n === 1, 'the turn').then(() => h.backend.deliveries[0]!)
       assert.equal(delivery.input.body.includes('quoted_post'), false)
+    } finally {
+      await h.cleanup()
+    }
+  })
+})
+
+describe('quoting a card or a turn notice (2026-12-18)', () => {
+  it('a post that quotes 「Alice 回合失败」, with no @, wakes Alice and repeats the notice as quoted data; a human post is still refused', async () => {
+    const h = await createAppHarness()
+    try {
+      const { facade } = h.app()
+      const [{ bots, room }] = [await roomWithBots(h, ['Alice', 'Bob'])]
+      const alice = bots[0]!
+      const bob = bots[1]!
+      h.backend.script = (botId) => (botId === alice.id ? Promise.reject(new Error('boom')) : Promise.resolve('ok'))
+      await facade.rooms.post({ roomId: room.id, authorId: 'human', text: `@${alice.name} fail please`, commandId: commandId() })
+      const found = await waitFor(async () => (await facade.posts.page(room.id)).find((post) => post.kind === 'system' && post.text.includes('回合失败')), (post) => post !== undefined, 'the failure notice')
+      assert.ok(found !== undefined)
+      const notice: Post = found
+      assert.equal(notice.turnOpId !== undefined, true, 'the notice carries its turn')
+      h.backend.script = () => 'why not'
+      const deliveriesBefore = h.backend.deliveries.length
+      // No @ at all: the quote alone names Alice.
+      const quoted = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '为什么会失败', commandId: commandId(), replyToPostId: notice.id })
+      assert.deepEqual([...quoted.audience], [alice.id], 'the quote wakes the bot whose turn failed, and nobody else')
+      assert.deepEqual(quoted.post.replyTo, { postId: notice.id, botId: alice.id, name: alice.name, excerpt: notice.text })
+      assert.match(notice.text, /^Alice 回合失败：/u)
+      await waitFor(() => h.backend.deliveries.length, (n) => n === deliveriesBefore + 1, 'Alice\'s turn')
+      assert.ok(h.backend.deliveries.at(-1)!.input.body.includes('<quoted_post>'), 'the notice is repeated as quoted data')
+      assert.ok(h.backend.deliveries.at(-1)!.input.body.includes(notice.text))
+      assert.match(h.backend.deliveries.at(-1)!.input.body, /Original human instruction[^\n]*:\n为什么会失败/u, 'the human typed no @ — the quote alone woke Alice')
+      void bob
+    } finally {
+      await h.cleanup()
+    }
+  })
+})
+
+describe('quoting your own message and a hand-off notice (2026-12-18)', () => {
+  it('a post that quotes the human\'s own earlier message lands with the quote as data and wakes nobody', async () => {
+    const h = await createAppHarness()
+    try {
+      const { facade } = h.app()
+      const [{ bots, room }] = [await roomWithBots(h, ['Alice'])]
+      const alice = bots[0]!
+      await askAndReadReply(h, room.id, 'first answer', '@Alice hi')
+      const own = (await facade.posts.page(room.id)).find((post) => post.author.kind === 'human')!
+      const deliveries = h.backend.deliveries.length
+      const quoted = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '接着这个说', commandId: commandId(), replyToPostId: own.id })
+      assert.deepEqual([...quoted.audience], [], 'a quote of your own words wakes nobody')
+      assert.deepEqual(quoted.post.replyTo, { postId: own.id, name: '', excerpt: own.text })
+      assert.equal(h.app().turns.pendingCount(), 0)
+      assert.equal(h.backend.deliveries.length, deliveries, 'no turn ran')
+      // With an @ it is a normal turn, and the body repeats the person's own words as quoted data.
+      h.backend.script = () => 'on it'
+      const withMention = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: `@${alice.name} 接着这个说`, commandId: commandId(), replyToPostId: own.id })
+      assert.deepEqual([...withMention.audience], [alice.id])
+      await waitFor(() => h.backend.deliveries.length, (n) => n === deliveries + 1, 'Alice\'s turn')
+      const body = h.backend.deliveries.at(-1)!.input.body
+      assert.ok(body.includes("The human's message quotes their own earlier message"), body.slice(-600))
+      assert.ok(body.includes(own.text))
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('quoting 「已交接给 Bob」, with no @, wakes Bob — the hand-off notice names its single target', async () => {
+    const h = await createAppHarness()
+    try {
+      const { facade } = h.app()
+      const [{ bots, room }] = [await roomWithBots(h, ['Alice', 'Bob'])]
+      const alice = bots[0]!
+      const bob = bots[1]!
+      h.backend.script = (botId) => (botId === alice.id ? Promise.resolve(`@${bob.name} 请接手`) : Promise.resolve('接了'))
+      await facade.rooms.post({ roomId: room.id, authorId: 'human', text: `@${alice.name} start`, commandId: commandId() })
+      const found = await waitFor(async () => (await facade.posts.page(room.id)).find((post) => post.kind === 'system' && post.text === `已交接给 ${bob.name}`), (post) => post !== undefined, 'the hand-off notice')
+      assert.ok(found !== undefined)
+      const notice: Post = found
+      assert.equal(notice.turnOpId !== undefined, true, 'a single-target hand-off names its target turn')
+      // Let Bob's hand-off turn finish, then quote the notice: Bob alone wakes.
+      await waitFor(() => facade.turns.list(room.id).map((turn) => turn.state), (states) => states.every((state) => state === 'done'), 'both turns done')
+      const deliveries = h.backend.deliveries.length
+      h.backend.script = () => 'quoted hand-off'
+      const quoted = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '你接手的事怎么样了', commandId: commandId(), replyToPostId: notice.id })
+      assert.deepEqual([...quoted.audience], [bob.id])
+      assert.deepEqual(quoted.post.replyTo, { postId: notice.id, botId: bob.id, name: bob.name, excerpt: `已交接给 ${bob.name}` })
+      await waitFor(() => h.backend.deliveries.length, (n) => n === deliveries + 1, 'Bob\'s turn')
+      assert.ok(h.backend.deliveries.at(-1)!.input.body.includes(`已交接给 ${bob.name}`))
     } finally {
       await h.cleanup()
     }

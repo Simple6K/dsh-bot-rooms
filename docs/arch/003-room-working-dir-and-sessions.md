@@ -63,7 +63,7 @@
 | N1 | 回合 cwd = `room.defaultWorkingDir ?? bot.workingDirs[0] ?? 无` | `host/turns/index.ts:399` 单测 |
 | N2 | 会话缓存、in-flight open、后端 map 都按 `SessionKey`；同一 bot 两个房间的回合不会拿到对方的会话 | turns / backends 单测（两房间两 open） |
 | N3 | 每 (bot, 房间) 同时最多 1 个 delivered 回合（I2 从「每 bot」收窄到「每会话」）；槽位与 FIFO 按 (bot, 房间)；后端的 in-flight 守卫按会话（stream-json 的 `inflight.has(botId)` 改键） | `turns` 调度测试改键：「同一 bot 两房间各自 FIFO、互不阻塞」 |
-| N4 | 派工仓库 = `input.repo ?? room.defaultWorkingDir ?? bot.workingDirs[0]`；显式仓库必须 ∈ `bot.workingDirs ∪ { room.defaultWorkingDir }` | dispatch 单测 |
+| N4 | 派工仓库 = `input.repo ?? room.defaultWorkingDir ?? bot.workingDirs[0]`；显式仓库必须是房间目录**或其子目录**，或 bot 自己的某个目录**或其子目录**（2026-12-18 放宽：原为精确匹配，房间目录就是工作区根，里面的仓库理应可派；`..` 段与仅前缀相同的兄弟目录不算） | dispatch 单测 |
 | N5 | 工具上下文的房间 = 会话键的 roomId（显式 `room_id` 仍须是成员房间）；不再扫 delivered 回合 | tools 单测 |
 | N6 | `backends` 行仍是弱表、主键仍是 botId；行内 `sessions[]` 每项 `{ roomId, sessionId }` | storage 单测 |
 | N7 | 删除房间 / 把 bot 移出房间 → 该 (bot, 房间) 会话关闭 | app 测试 |
@@ -104,6 +104,7 @@
 R0 open 前：已打开会话数 < maxOpen（或 maxOpen = 0）→ 开
    否则：有「无 delivered 回合」的会话 → 关最久没活动的那一个（它的 sessionId 已落盘，下次恢复）→ 开
         都在忙 → 这个回合留在 (bot, 房间) 的 FIFO 里等；任一会话关闭 / 回合结算时重新 pump；
+                等待本身以 turnRunMaxMs 为上限（#8，2026-12-21：回合计时器投递后才起算，覆盖不到这里）；到点回合 failed、可重试；
                 等待由现有回合计时器兜底（turnRunMaxMs 30 分钟 → 超时失败，走现有路径）
 ```
 
@@ -163,7 +164,7 @@ R6 投递、结算、释放槽位（不变）
 | F3 | 会话已有但 cwd 变了（房间目录中途改了 / bot 被移出又加进） | `open` 时 `live.cwd !== input.cwd` | stream-json：下一回合新进程自然用新 cwd；**cli-acp**：关掉旧会话，按 `knownSession` 重开（`session/load` 带新 cwd，失败则 `session/new`）；**dsh-agent**：`registry.resume` 不接 meta → 释放旧 agent，新建会话（上下文丢一次） | 自动 |
 | F4 | 删房间时该房间的会话正在打开（迟到 open，同 D.4-⑥） | `disposeRoom` 执行期间 open 返回 | 打开的会话挂到 map；行项已被删；靠闲置关闭或删 bot 收掉；下次启动清孤儿删行项 | 现有模式 |
 | F5 | `backends` 行写失败 | 日志 `sessionRecordFailed` | 弱表：丢了就重开（不变） | 现有 |
-| F6 | 同时打开的会话达到 `sessions.maxOpen` | open 前计数 | 按 §4.0 R0：关最久没活动的闲置会话（恢复无感：会话 id 落盘）；都在忙 → 排队，等会话释放；超时走现有回合计时器 | 自动 |
+| F6 | 同时打开的会话达到 `sessions.maxOpen` | open 前计数 | 按 §4.0 R0：关最久没活动的闲置会话（恢复无感：会话 id 落盘）；都在忙 → 排队，等会话释放；**等待有自己的上限 `turnRunMaxMs`**（#8，2026-12-21；原文「超时走现有回合计时器」不对——计时器投递后才起算），到点回合 failed「no session slot freed within …」，走普通失败路径、可重试 | 自动 / 用户重试 |
 | F7 | `removeMember` 后该 (bot, 房间) 会话仍在 | 成员写链提交点之后 | 关闭该会话（S5） | 自动 |
 | F8 | 升级：旧行只有顶层 `sessionId`，不知道属于哪个房间 | 读到无 `sessions[]` | 不映射；该 bot 在每个房间的首轮开新会话；顶层字段不再读写 | 一次性 |
 

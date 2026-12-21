@@ -32,7 +32,7 @@ const MESSAGES: Partial<Record<ErrorCode, (detail: string) => string>> = {
   AlreadyReported: () => 'This worker already reported; worker_done takes effect once per dispatch.',
   InvalidOutcome: () => 'outcome must be succeeded or failed.',
   TooManyWorkers: (detail) => `Too many workers are running (${detail}); wait for one to finish.`,
-  NotYourRepo: (detail) => `repo must be one of your working directories (${detail}); omit it to use the room default.`,
+  NotYourRepo: (detail) => `repo must be the room's working directory or inside it, or one of your working directories or inside one (${detail}); omit it to use the room default.`,
   NoDefaultWorkingDir: () => 'No repo was given and the room has no default working directory; pass repo.',
   WorktreeFailed: (detail) => `git worktree failed: ${detail}`,
   BackendUnavailable: (detail) => `This bot cannot run workers: ${detail}`,

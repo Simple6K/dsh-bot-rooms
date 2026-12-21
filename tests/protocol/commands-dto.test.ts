@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CommandDtoSchema, CommandResponseSchema } from '../../shared/protocol/commands.ts'
-import { BotDtoSchema, CardDtoSchema, PostDtoSchema, RoomDtoSchema, StateDtoSchema } from '../../shared/protocol/dto.ts'
+import { BotDtoSchema, CardDtoSchema, PostDtoSchema, RoomDtoSchema, RoomSummaryDtoSchema, StateDtoSchema } from '../../shared/protocol/dto.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 
 const commandId = 'cmd-0123456789'
@@ -52,6 +52,34 @@ test('room.remove / bot.remove (design 002) take exactly one non-empty id', () =
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'bot.remove' }).success, false)
   // `room.remove` and `room.removeMember` are two commands, never confused by the discriminator.
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.removeMember', roomId: 'r1', botId: 'b1' }).success, true)
+})
+
+test('room.clearHistory (design 004) takes exactly one non-empty roomId and stays distinct from room.remove', () => {
+  assert.deepEqual(CommandDtoSchema.parse({ commandId, type: 'room.clearHistory', roomId: 'r1' }), { commandId, type: 'room.clearHistory', roomId: 'r1' })
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.clearHistory', roomId: '' }).success, false)
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.clearHistory', botId: 'b1' }).success, false, 'room.clearHistory names a room')
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.clearHistory' }).success, false)
+  assert.equal(CommandDtoSchema.safeParse({ commandId: 'short', type: 'room.clearHistory', roomId: 'r1' }).success, false)
+  // The two commands are separate discriminators; an unknown variant is refused (an old host answers invalidRequest for the new one).
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.clearHistory', roomId: 'r1' }).success, true)
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.clear', roomId: 'r1' }).success, false)
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'room.clearHistory', roomId: 'r1', botId: 'b1' }).success, true, 'unknown keys are stripped, not refused (envelope objects are not strict)')
+})
+
+test('RoomDto.clearPoint (design 004) is optional, a non-negative integer seq + ms at; RoomSummaryDto never carries it', () => {
+  const room = { id: 'r1', name: 'room', memberIds: ['b1'], replyMode: 'mentions' }
+  const parsed = RoomDtoSchema.parse(room)
+  assert.equal('clearPoint' in parsed, false, 'a room that was never cleared sends no key')
+  assert.deepEqual(RoomDtoSchema.parse({ ...room, clearPoint: { seq: 12, at: 1_700_000_000_000 } }).clearPoint, { seq: 12, at: 1_700_000_000_000 })
+  assert.equal(RoomDtoSchema.safeParse({ ...room, clearPoint: { seq: 12 } }).success, false, 'at is required')
+  assert.equal(RoomDtoSchema.safeParse({ ...room, clearPoint: { seq: -1, at: 1 } }).success, false)
+  assert.equal(RoomDtoSchema.safeParse({ ...room, clearPoint: { seq: 1.5, at: 1 } }).success, false)
+  assert.equal(RoomDtoSchema.safeParse({ ...room, clearPoint: { seq: 12, at: -1 } }).success, false)
+  assert.equal(RoomDtoSchema.safeParse({ ...room, clearPoint: null }).success, false)
+  // An old client's zod strips the unknown key: it sees no divider and folds nothing (design 004 §6).
+  assert.equal('clearPoint' in RoomDtoSchema.parse({ ...room, clearPoint: { seq: 12, at: 1 } }), true)
+  // K6: the point is only on RoomDto — the left rail's summary schema has no such key at all.
+  assert.equal('clearPoint' in RoomSummaryDtoSchema.shape, false)
 })
 
 test('approval.decide accepts only allow / reject', () => {

@@ -75,8 +75,8 @@ export function Composer(props: { readonly roomId: string; readonly t: BotRoomsT
     <form className="br-composer" onSubmit={(event) => { void submit(event) }} data-bot-rooms-composer={roomId}>
       {quote !== undefined ? (
         <div className="br-quotebar" data-bot-rooms-quote-draft={quote.postId}>
-          <span className="br-quotebar__text" title={props.t('stream.quoteOf', { name: quote.name })}>
-            <span aria-hidden="true">❝</span> <b>{quote.name}</b> {quote.excerpt}
+          <span className="br-quotebar__text" title={quote.name === '' ? props.t('stream.quoteOwn') : props.t('stream.quoteOf', { name: quote.name })}>
+            <span aria-hidden="true">❝</span> <b>{quote.name === '' ? props.t('stream.you') : quote.name}</b> {quote.excerpt}
           </span>
           <button type="button" className="br-btn br-btn--ghost br-btn--sm" aria-label={props.t('stream.quoteCancel')} title={props.t('stream.quoteCancel')} onClick={() => store.clearQuote(roomId)}>✕</button>
         </div>

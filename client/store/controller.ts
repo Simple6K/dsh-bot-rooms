@@ -13,7 +13,7 @@ import type { Transport } from '../transport/index.ts'
 import { TransportError } from '../transport/http.ts'
 import type { SseMessage } from '../transport/sse.ts'
 import {
-  applyEvent, applyResource, applySnapshot, beginSnapshot, clearQuote, dropBot, dropRoom, initialClientState, selectRoom,
+  applyEvent, applyResource, applySnapshot, beginSnapshot, clearQuote, collapseClear, dropBot, dropRoom, expandClear, expandClearPost, initialClientState, selectRoom,
   setConnection, setQuote,
 } from './reducer.ts'
 import type { ClientState } from './state.ts'
@@ -177,6 +177,35 @@ export class ClientStore {
     await this.remove({ type: 'bot.remove', botId }, 'BotNotFound', (state) => dropBot(state, botId))
   }
 
+  /**
+   * Design 004 K2 `room.clearHistory` (the confirm layer's red button). Nothing is patched locally: the room
+   * stays, and its `RoomDto` with the new clear point arrives through the `kind='room'` refetch the rooms-row
+   * write dirtied (C5 → C6). A `RoomNotFound` answer means the room was deleted elsewhere (F1): dropped like
+   * `removeRoom`, nothing reported; any other refusal (503, F9 / F10) is thrown for the confirm layer to toast.
+   */
+  async clearHistory(roomId: string): Promise<void> {
+    await this.remove({ type: 'room.clearHistory', roomId }, 'RoomNotFound', (state) => dropRoom(state, roomId))
+  }
+
+  /** Design 004 K7 「点击展开」: unfolds the fold of `roomId`'s cached clear point (a no-op without one). */
+  expandClear(roomId: string): void {
+    this.update((state) => expandClear(state, roomId))
+  }
+
+  /**
+   * Design 004 §4.5 「跳转配合」: a quote jump / ItemsTab 「在消息流作答」 to `postId` unfolds the fold first
+   * when the target sits in it; the caller's `scrollToPost` (50 × 20 ms) waits for the re-render.
+   */
+  expandClearPost(roomId: string, postId: string): void {
+    this.update((state) => expandClearPost(state, roomId, postId))
+  }
+
+  /** 「收起」: an unfolded history folds again (the entry reference changes, so the stream re-renders). */
+  collapseClear(roomId: string): void {
+    this.update((state) => collapseClear(state, roomId))
+  }
+
+  /** The shared path of `removeRoom` / `removeBot` / `clearHistory`: send once, swallow the "already gone" code by dropping the cache. */
   private async remove(input: CommandInput, goneCode: ErrorCode, drop: (state: ClientState) => ClientState): Promise<void> {
     try {
       await this.send(input)

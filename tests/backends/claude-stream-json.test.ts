@@ -278,6 +278,26 @@ describe('claude-stream-json · turns', () => {
     await until(() => spawn.calls[0]?.child.exitCode ?? spawn.calls[0]?.child.signalCode, (status) => status !== null, 'the child to exit')
   })
 
+  it('design 004 §4.2 (K4): an init frame the CLI prints only after the abort (a graceful SIGTERM handler flushing late) is read but never reported through onSession — the host is closing that session, the next turn must not resume it', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const sessions: string[] = []
+    const { backend, logs } = makeBackend(spawn, { knownSession: () => undefined, onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) } })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'late-init']), cwd: '/tmp' }, makeSink())
+    const controller = new AbortController()
+    const running = session.deliver(turn('op-1', 'x'), controller.signal)
+    await until(() => spawn.calls.length, (count) => count === 1, 'the spawn')
+    // The child is up with its SIGTERM handler installed (node's own boot) and has printed nothing.
+    await sleep(300)
+    controller.abort('history cleared')
+    await assert.rejects(running, (error: unknown) => error instanceof TurnCancelled && error.cause === 'history cleared')
+    assert.ok((spawn.calls[0]?.terminates ?? 0) >= 1, 'the child is terminated')
+    // The frames did arrive — after the abort — and the read loop saw them: the test is not vacuous.
+    await until(() => logs.some((entry) => entry.event === 'backend.result'), (seen) => seen, 'the result frame the CLI flushed after the abort')
+    await until(() => spawn.calls[0]?.child.exitCode ?? spawn.calls[0]?.child.signalCode, (status) => status !== null, 'the child to exit')
+    assert.deepEqual(sessions, [], 'the late init frame never became the stored session id')
+  })
+
   it('cancel() on the session aborts the in-flight turn', async (t: TestContext) => {
     const spawn = createNodeSpawn()
     const { backend } = makeBackend(spawn)

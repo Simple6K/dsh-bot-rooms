@@ -46,6 +46,8 @@ export interface TurnsDeps {
   readonly roomMembers: (roomId: string) => readonly string[] | undefined
   readonly roomName: (roomId: string) => string
   readonly roomDefaultWorkingDir: (roomId: string) => string | undefined
+  /** Design 004 F13: the room's clear point (`seq` only); undefined when the room was never cleared or is gone. */
+  readonly roomClearPoint: (roomId: string) => { readonly seq: number } | undefined
   readonly history: HistoryReader
   readonly postOf: (postId: string) => Post | undefined
   readonly mailOf: (mailId: string) => MailInfo | undefined
@@ -94,9 +96,10 @@ export interface TurnsModule extends TurnsFacade {
   /**
    * Design 002 R3: every live turn of the room ends `cancelled` here, delivered ones too (the room's
    * `turn-finished` is dropped by the gate once the room row is gone, so this module settles itself).
-   * Terminal turns are left alone.
+   * Terminal turns are left alone. The reason names the cause (design 004 K3: `'history cleared'` for
+   * a history clear, the default for a removed room); it is the turns' `error` and the 「已取消」 notice's.
    */
-  cancelRoom(roomId: string): Promise<void>
+  cancelRoom(roomId: string, reason?: string): Promise<void>
   /** Design 002 B3: the same for every live turn of the bot; the rooms still exist, so their executors land the 「已取消」 notice. */
   cancelBot(botId: string): Promise<void>
   /**
@@ -117,21 +120,31 @@ export interface TurnsModule extends TurnsFacade {
   /**
    * Design 002 B3 / R4: the bot is gone — its cached session is cancelled and dropped, its queued
    * turns are settled (a dropped reservation would leak the global count, I17). Run after `cancelBot`.
+   * An `open` still in flight for the bot is forgotten too (design 004 §4.2): the session it produces
+   * is closed on arrival, never cached.
    */
   forgetBot(botId: string): Promise<void>
   /**
    * Design 003 N7: the bot's session of one room is closed and dropped (the bot left the room, or the
    * session cap chose it); a delivery still inside that session ends through the adapter. The stored
-   * session id stays. Nothing held → a no-op.
+   * session id stays. Nothing held → a no-op. An `open` still in flight for the (bot, room) is
+   * forgotten too (design 004 §4.2): the session it produces is closed on arrival, never cached.
    */
   forgetSession(botId: string, roomId: string): Promise<void>
-  /** Design 003 R5: every session of the room, whatever bot holds it — run after `cancelRoom` when the room is removed. */
+  /** Design 003 R5: every session of the room, whatever bot holds it — run after `cancelRoom` when the room is removed. The in-flight opens of the room are forgotten too (design 004 §4.2). */
   forgetRoom(roomId: string): Promise<void>
   /**
    * S2: the human answered / dismissed a turn question card. Throws UnknownQuestion; calls the
    * resolver exactly once with the picks (or the denial) and resumes the turn timer.
    */
   resolveQuestion(callId: string, outcome: QuestionOutcome): Promise<void>
+  /**
+   * Design 004 F13: a turn that was triggered before the room's clear point is never retried — `retry`
+   * refuses it, and so does the API's `handoff.retry` (which re-posts the turn's `handoff-eval`); a
+   * `cancelled` turn is refused like a `failed` one. Throws `invalidRequest`; a trigger without a post
+   * (a wake) or whose posts are gone is not refused.
+   */
+  refuseRetryBeforeClear(operationId: string): void
 }
 
 interface Runtime {
@@ -194,6 +207,14 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const sessions = new Map<string, CachedSession>()
   /** The `open` in flight per (bot, room) (see `openSession`): a second turn there waits for it instead of starting another process. */
   const opening = new Map<string, Promise<BackendSession | undefined>>()
+  /**
+   * Design 004 §4.2 (K4): the forget generation per (bot, room). `forgetSession` / `forgetRoom` add one;
+   * an open that started under an earlier generation is a late open — its session is closed on arrival.
+   * A count rather than a flag: there is never a mark left behind that nobody consumes.
+   */
+  const forgotten = new Map<string, number>()
+  const forgetGeneration = (key: string): number => forgotten.get(key) ?? 0
+  const forget = (key: string): void => { forgotten.set(key, forgetGeneration(key) + 1) }
   /** Design 003 R0: how many sessions may be open at once; 0 = no limit. */
   const maxOpen = deps.maxOpenSessions ?? LIMITS.sessionsOpenMax
   /** Turns waiting for a session slot while every open session is busy; one is woken per release. */
@@ -294,6 +315,38 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     return trigger.kind === 'handoff' ? (source?.depth ?? 0) + 1 : source?.depth ?? 0
   }
 
+  /**
+   * Design 004 F13: the seq of the post a turn was triggered through — the post itself, the reply a hand-off
+   * was requested from (`fromPostId`), or the original turn of a `handoff_result` mail. Undefined for a wake
+   * (no post) and when the post or the source turn is gone: nothing names a cleared line then.
+   */
+  function triggerSeqOf(trigger: TurnTrigger): number | undefined {
+    switch (trigger.kind) {
+      case 'post':
+        return deps.postOf(trigger.postId)?.seq
+      case 'handoff':
+        return deps.postOf(trigger.fromPostId)?.seq
+      case 'handoff_result': {
+        const mail = deps.mailOf(trigger.mailId)
+        const source = mail === undefined ? undefined : recordOf(mail.srcTurnOpId)
+        return source === undefined ? undefined : triggerSeqOf(source.trigger)
+      }
+      default:
+        return undefined
+    }
+  }
+
+  /** Design 004 F13: judged on the room's current clear point, so a second clear moves the line for the same turn. */
+  function refuseRetryBeforeClear(operationId: string): void {
+    const record = recordOf(operationId)
+    if (record === undefined) return
+    const clearPoint = deps.roomClearPoint(record.roomId)
+    if (clearPoint === undefined) return
+    const seq = triggerSeqOf(record.trigger)
+    if (seq !== undefined && seq <= clearPoint.seq) {
+      throw new BotRoomsError('invalidRequest', `${operationId} was triggered before the room history was cleared`)
+    }
+  }
 
   /* ------------------------------------------------------------------ running time (F2 / C11) */
 
@@ -421,6 +474,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
    */
   async function makeRoomForSession(key: string, operationId: string): Promise<boolean> {
     if (maxOpen <= 0) return true
+    const waitStartedAt = now()
     for (;;) {
       if (disposed) return false
       // Judged before any eviction: a turn that ended while it waited (cancelled, room removed) takes nothing with it.
@@ -437,7 +491,25 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         await closeThrough(cached, 'session cap')
         continue
       }
-      await new Promise<void>((resolve) => { capacityWaiters.push(resolve) })
+      // #8: the wait has its own bound. The turn timer only starts at delivery, so a turn waiting here relied on
+      // the busy sessions ending; a delivery that never leaves its adapter would wait for ever. The budget is the
+      // turn's own (`turnRunMaxMs`); the turn then fails like an open that could not get a session, and is retryable.
+      const remaining = turnRunMaxMs - (now() - waitStartedAt)
+      if (remaining <= 0) {
+        log('backend.sessionWaitTimeout', { operationId, open: sessions.size, waitMs: turnRunMaxMs })
+        throw new BackendOpenError('config', false, `no session slot freed within ${String(turnRunMaxMs)} ms (${String(sessions.size)} open, all busy)`)
+      }
+      await new Promise<void>((resolve) => {
+        const wake = (): void => {
+          clearTimeout(timer)
+          // Woken by the timer: leave the queue, or the next release would be spent on this no-op (#8 review).
+          const at = capacityWaiters.indexOf(wake)
+          if (at >= 0) capacityWaiters.splice(at, 1)
+          resolve()
+        }
+        const timer = setTimeout(wake, remaining)
+        capacityWaiters.push(wake)
+      })
     }
   }
 
@@ -481,35 +553,72 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const run = openSessionOnce(bot, roomId, cwd, operationId)
     opening.set(key, run)
     const done = (): void => { opening.delete(key) }
-    void run.then(done, done)
+    const released = (): void => {
+      done()
+      // Design 004 §4.2 (K4): an open that ends without a session stops counting only now (`makeRoomForSession`
+      // counted it through `opening` all along) — so its capacity is handed back here, not from inside the open:
+      // a waiter woken while the open still counted found the slot taken and waited again, and nothing else
+      // would wake it (the late session the forget guard closed was never in `sessions`, so no `freeSlot` /
+      // `forgetSession` release follows it). The same holds for a turn that gave up while it waited for a slot,
+      // and for one whose wait timed out (#8): the open rejects, nothing was cached, the count drops here.
+      releaseCapacity()
+    }
+    void run.then((session) => {
+      if (session === undefined) released()
+      else done()
+    }, released)
     return run
   }
 
   async function openSessionOnce(bot: BotBackendInput['bot'], roomId: string, cwd: string | undefined, operationId: string): Promise<BackendSession | undefined> {
     const backend = deps.backendFor(bot)
     if (backend === undefined) throw new BotRoomsError('BackendUnavailable', `no backend for agent kind '${bot.agent.kind}'`)
-    if (!(await makeRoomForSession(keyOf(bot.id, roomId), operationId))) {
+    const key = keyOf(bot.id, roomId)
+    if (!(await makeRoomForSession(key, operationId))) {
       log('turn.openAbandoned', { operationId, botId: bot.id, roomId })
       return undefined
     }
     const input: BotBackendInput = { bot, roomId, cwd }
-    const delays = LIMITS.backendOpenRetryDelaysMs
-    let attempt = 0
     for (;;) {
-      try {
-        const session = await backend.open(input, sinkFor(bot.id, roomId))
-        sessions.set(keyOf(bot.id, roomId), { session, botId: bot.id, roomId, cwd, lastUsedAt: now() })
+      // The generation this open starts under: a forget during it makes the result a late open (below).
+      const generation = forgetGeneration(key)
+      const delays = LIMITS.backendOpenRetryDelaysMs
+      let attempt = 0
+      let session: BackendSession | undefined
+      for (;;) {
+        try {
+          session = await backend.open(input, sinkFor(bot.id, roomId))
+          break
+        } catch (error) {
+          const retryable = error instanceof BackendOpenError && error.retryable
+          if (!retryable || attempt >= delays.length) {
+            log('backend.failed', { botId: bot.id, attempt, reason: String(error) })
+            throw error
+          }
+          await sleep(delays[attempt] ?? delays[delays.length - 1] ?? 0)
+          attempt += 1
+          // Design 004 §4.2: forgotten while the retry waited — the next attempt would be a late open too, so the guard below decides instead.
+          if (forgetGeneration(key) !== generation) break
+        }
+      }
+      if (session !== undefined && forgetGeneration(key) === generation) {
+        sessions.set(key, { session, botId: bot.id, roomId, cwd, lastUsedAt: now() })
         log('backend.open', { botId: bot.id, roomId, kind: bot.agent.kind })
         return session
-      } catch (error) {
-        const retryable = error instanceof BackendOpenError && error.retryable
-        if (!retryable || attempt >= delays.length) {
-          log('backend.failed', { botId: bot.id, attempt, reason: String(error) })
-          throw error
-        }
-        await sleep(delays[attempt] ?? delays[delays.length - 1] ?? 0)
-        attempt += 1
       }
+      // Design 004 §4.2 (K4 / F6): the (bot, room) was forgotten while this open was in flight. C3 of a history
+      // clear (or `remove` / `removeMember`) could only close the cached sessions; this one appeared since.
+      // Cached, it would `--resume` the context the human asked to forget, for the whole life of the session.
+      log('backend.openForgotten', { botId: bot.id, roomId, opened: session !== undefined })
+      if (session !== undefined) await closeThrough({ session, botId: bot.id, roomId, cwd, lastUsedAt: now() }, 'session forgotten')
+      // dsh-agent / cli-acp write their session id inside `open`: the entry the forget ran before is removed again (a no-op for stream-json).
+      await forgetStored(bot.id, roomId)
+      // Not `reserved` any more (cancelled by C2 meanwhile): nothing is delivered, the caller returns like a
+      // `markDelivered` that yielded and the next turn waiting on this open opens its own session. The open's
+      // capacity goes back in `openSession` once this promise settles and it stops counting.
+      if (disposed || recordOf(operationId)?.state !== 'reserved') return undefined
+      // Still `reserved` (reserved after C2): `pump` already put this turn in `slots`, and nobody else would
+      // settle or free it — so it opens again under the new generation and is delivered as usual.
     }
   }
 
@@ -801,9 +910,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     await cached.session.cancel(reason).catch((error: unknown) => { log('backend.cancelFailed', { botId: cached.botId, roomId: cached.roomId, reason: String(error) }) })
   }
 
-  /** The stored half of a closed session: its entry leaves the bot's `backends` row (never throws; the sweep is the backstop). */
+  /**
+   * The stored half of a closed session (#7): bounded storage retries, then the error propagates — the callers
+   * that need the entry gone (`clearHistory`, before its commit point) reject, the ones with a backstop log it.
+   */
   async function forgetStored(botId: string, roomId: string): Promise<void> {
-    await deps.onSessionClosed?.(botId, roomId).catch((error: unknown) => { log('backend.sessionForgetFailed', { botId, roomId, reason: String(error) }) })
+    await withStorageRetry(async () => { await deps.onSessionClosed?.(botId, roomId) }, retry)
   }
 
   const module: TurnsModule = {
@@ -918,6 +1030,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       entry.resolve(outcome)
     },
 
+    refuseRetryBeforeClear,
 
     subscribe(listener) {
       listeners.add(listener)
@@ -936,6 +1049,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       if (record === undefined) throw new BotRoomsError('TurnNotFound', operationId)
       // D3: a deleted bot never opens a session again, so its failed turn has nothing to retry into.
       if (deps.bots.get(record.botId) === undefined) throw new BotRoomsError('BotNotFound', record.botId)
+      // Design 004 F13: a turn triggered before the clear point is refused whatever its terminal state (cancelled too).
+      refuseRetryBeforeClear(operationId)
       if (record.state === 'done' || !TERMINAL.includes(record.state)) throw new BotRoomsError('InternalError', `${operationId} is ${record.state}`)
       if (record.attempts >= LIMITS.turnAttemptsMax) throw new BotRoomsError('InternalError', `${operationId}: attempts ${record.attempts} >= ${LIMITS.turnAttemptsMax}`)
       if (!module.addPending(1)) throw new BotRoomsError('GlobalTurnQueueFull', 'retry')
@@ -969,8 +1084,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       }
     },
 
-    async cancelRoom(roomId) {
-      await cancelWhere((owner) => owner.roomId === roomId, 'room removed')
+    async cancelRoom(roomId, reason = 'room removed') {
+      await cancelWhere((owner) => owner.roomId === roomId, reason)
     },
 
     async cancelBot(botId) {
@@ -1013,8 +1128,15 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       for (const turn of table.list()) {
         if (turn.botId === botId && turn.state === 'reserved') await settle(turn.operationId, { kind: 'cancelled', reason: 'bot removed' })
       }
+      // Design 004 §4.2 (K4), the third removal path next to `remove` / `removeMember`: an open still in flight for
+      // the bot has no cached entry to close — its generation moves on, so the session it produces is closed on arrival
+      // instead of being cached for a bot that no longer exists. The key is `bot\u0000room`, so the prefix names the bot exactly.
+      for (const key of opening.keys()) {
+        if (key.startsWith(BOT_PREFIX(botId))) forget(key)
+      }
       for (const [key, cached] of [...sessions]) {
         if (!key.startsWith(BOT_PREFIX(botId))) continue
+        forget(key)
         sessions.delete(key)
         releaseCapacity()
         await cached.session.cancel('bot removed').catch((error: unknown) => { log('backend.cancelFailed', { botId, roomId: cached.roomId, reason: String(error) }) })
@@ -1023,6 +1145,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
     async forgetSession(botId, roomId) {
       const key = keyOf(botId, roomId)
+      // Design 004 §4.2: whether or not a session is cached, an open in flight for this key is forgotten too.
+      forget(key)
       const cached = sessions.get(key)
       sessions.delete(key)
       releaseCapacity()
@@ -1034,10 +1158,15 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       const botIds: string[] = []
       for (const [key, cached] of [...sessions]) {
         if (cached.roomId !== roomId) continue
+        forget(key)
         sessions.delete(key)
         releaseCapacity()
         botIds.push(cached.botId)
         await closeThrough(cached, 'room removed')
+      }
+      // Design 004 §4.2: an open still in flight for the room has no cached entry to close — its generation moves on, so the session it produces is closed on arrival (K4). The key is `bot\u0000room`, so the suffix names the room exactly.
+      for (const key of opening.keys()) {
+        if (key.endsWith(`\u0000${roomId}`)) forget(key)
       }
       for (const botId of botIds) await forgetStored(botId, roomId)
     },

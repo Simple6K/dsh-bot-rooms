@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  audience, buildTurnBody, catchUpLines, draftAudience, formatAudience, isQuotable, quoteExcerpt, quotedReplyText, replyRefOf,
+  audience, buildTurnBody, catchUpLines, draftAudience, formatAudience, isOwnMessage, isQuotable, isQuotableNotice, quoteExcerpt, quotedReplyText, replyRefOf,
 } from '../../shared/domain/index.ts'
 import type { MemberInfo, Post, RoomMessage, RoomRoster } from '../../shared/domain/index.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
@@ -24,13 +24,22 @@ const botPost = (text: string, id = 'p_1'): Post => ({ ...base, id, author: { ki
 const message = (text: string, replyTo?: Post['replyTo']): RoomMessage => ({ id: 'p_9', roomId: 'r1', seq: 9, author: { kind: 'human' }, text, createdAt: 0, turns: [], replyTo })
 
 const post = (fields: Partial<Post>): Post => ({ ...botPost('hi'), ...fields })
-test('only a bot\'s plain message can be quoted', () => {
+test('a bot\'s message and its cards can be quoted; a human post and a system line without a turn cannot', () => {
   assert.equal(isQuotable(botPost('hi')), true)
   const human: Post = post({ author: { kind: 'human' } })
-  assert.equal(isQuotable(human), false)
-  assert.equal(isQuotable(post({ author: { kind: 'system' }, kind: 'system', text: 'notice' })), false)
-  assert.equal(isQuotable(post({ kind: 'card', text: '?', card: { type: 'question', state: 'open', title: '?', questions: [] } })), false)
-  assert.throws(() => replyRefOf(human), TypeError)
+  assert.equal(isQuotable(human), false, 'not a bot post — it is quoted by its own rule')
+  assert.equal(isOwnMessage(human), true, 'the human\'s own message is quoted as data (2026-12-18)')
+  assert.deepEqual(replyRefOf(human), { postId: 'p_1', name: '', excerpt: 'hi' }, 'no bot: wakes nobody')
+  const notice: Post = post({ author: { kind: 'system' }, kind: 'system', text: 'notice' })
+  assert.equal(isQuotable(notice), false)
+  assert.equal(isQuotableNotice(notice), false, 'a system line without a turn (「已交接给 X」) names nobody')
+  assert.equal(isQuotableNotice(post({ author: { kind: 'system' }, kind: 'system', text: 'Ada 回合失败', turnOpId: 'turn:p_1:ada' })), true, 'a turn notice is quoted to the bot of that turn')
+  // 2026-12-18: a card is the bot's speech too (a terminated worker card, an approval, a question).
+  const card: Post = post({ kind: 'card', text: 'the task', card: { type: 'worker', state: 'terminated', task: 'the task' } })
+  assert.equal(isQuotable(card), true)
+  assert.deepEqual(replyRefOf(card), { postId: 'p_1', botId: 'ada', name: 'Ada', excerpt: 'the task' })
+  assert.throws(() => replyRefOf(notice), TypeError, 'a notice without its bot is refused')
+  assert.deepEqual(replyRefOf(post({ author: { kind: 'system' }, kind: 'system', text: 'Ada 回合失败：boom', turnOpId: 'turn:p_1:ada' }), { id: 'ada', name: 'Ada' }), { postId: 'p_1', botId: 'ada', name: 'Ada', excerpt: 'Ada 回合失败：boom' })
 })
 
 test('the excerpt is one line: whitespace collapsed, cut from the tail with an ellipsis, never past the limit', () => {

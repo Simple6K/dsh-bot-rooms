@@ -51,6 +51,8 @@ export function roomToDto(room: Room): RoomDto {
     ...(room.memberPermissions === undefined ? {} : {
       memberPermissions: Object.fromEntries(Object.entries(room.memberPermissions).map(([botId, permission]) => [botId, memberPermissionToDto(permission)])),
     }),
+    // Design 004 K6: the clear point is a plain { seq, at } value, copied so the DTO never aliases the domain object.
+    ...(room.clearPoint === undefined ? {} : { clearPoint: { seq: room.clearPoint.seq, at: room.clearPoint.at } }),
   }
 }
 

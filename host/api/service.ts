@@ -96,6 +96,10 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
       case 'bot.remove':
         await bots.remove(command.botId)
         return { type: 'void' }
+      // Design 004 K2: the clear goes straight to the Facade too (never through the executor it cancels).
+      case 'room.clearHistory':
+        await rooms.clearHistory(command.roomId)
+        return { type: 'void' }
       case 'room.setDefaultWorkingDir':
         await rooms.setDefaultWorkingDir(command.roomId, command.path)
         return { type: 'void' }
@@ -105,6 +109,8 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
       case 'handoff.retry': {
         const turn = turns.get(command.turnOpId)
         if (turn === undefined) throw new BotRoomsError('TurnNotFound', command.turnOpId)
+        // Design 004 F13: the same guard as `turn.retry` — a hand-off asked for before the clear point is not re-run.
+        app.turns.refuseRetryBeforeClear(command.turnOpId)
         await rooms.enqueue({ type: 'handoff-eval', roomId: turn.roomId, turnOpId: command.turnOpId }, 'user')
         return { type: 'void' }
       }

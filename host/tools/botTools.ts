@@ -397,7 +397,7 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       parameters: {
         // Without this the bot sends the worker to the repository's main checkout (seen in acceptance).
         task: req(str(`The complete task for the worker, ≤ ${String(TOOL_LIMITS.taskMax)} characters. The worker already starts inside its own new worktree of the repository: write paths relative to that working directory, and never send it to the repository's main checkout.`)),
-        repo: str('Repository path; must be one of your working directories. Omit it to use the room default.'),
+        repo: str('Repository path; must be the room\'s working directory or inside it, or one of your working directories or inside one. Omit it to use the room default.'),
         room_id: roomIdParam,
         item_id: str('A work item you own in that room; the worker is linked to it and blocks its closing while running.'),
       },

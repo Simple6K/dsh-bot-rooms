@@ -140,6 +140,15 @@ export interface RoomsFacade extends RoomScheduler {
    * removes; the command is idempotent per commandId like every command (F22).
    */
   remove(roomId: string): Promise<void>
+  /**
+   * Design 004 C1–C6 (added): clears the room's chat history without deleting anything. Every live turn of
+   * the room is settled `cancelled('history cleared')` and its running workers cancelled first, then every
+   * member's (bot, room) session of this room is closed and forgotten (design 003 N7), then the clear point
+   * `Room.clearPoint { seq, at }` is written (the commit point: `seq` = the room's `lastSeq` inside the write
+   * chain). Posts, items, dispatch records, settings and members stay. Throws RoomNotFound. Idempotent per
+   * commandId like every command (F22); there is no undo and a new commandId moves the point forward.
+   */
+  clearHistory(roomId: string): Promise<void>
   summaries(): readonly RoomSummary[]
   /** `RoomIndex.subscribe` (C18): api pushes each summary into the SSE ring as `kind='room'`. */
   subscribe(listener: (summary: RoomSummary) => void): () => void
@@ -320,7 +329,8 @@ export interface DispatchFacade {
   list(botId?: string | undefined): readonly Dispatch[]
   /**
    * `roomId` selects the room whose `defaultWorkingDir` applies when `repo` is omitted (decision 12).
-   * Explicit `repo` must be in the bot's `workingDirs`. Throws TooManyWorkers (3 / bot, 8 global) /
+   * Explicit `repo` must be the room's working directory or below it, or one of the bot's `workingDirs` or
+   * below it (design 003 N4). Throws TooManyWorkers (3 / bot, 8 global) /
    * WorktreeFailed / NotYourRepo / NoDefaultWorkingDir / BotNotFound / RoomNotFound.
    */
   start(botId: string, input: { readonly roomId: string; readonly repo?: string | undefined; readonly task: string; readonly itemId?: string | undefined }): Promise<Dispatch>

@@ -80,6 +80,12 @@ export const RoomRecordSchema = z.object({
   defaultWorkingDir: z.string().optional(),
   /** Per member bot id, only the members with an explicit (non-inherit) permission setting; absent when none. */
   memberPermissions: z.record(id, MemberPermissionRecordSchema).optional(),
+  /**
+   * Design 004 K1: the history clear point (`seq` = the room's `lastSeq` at the commit, 0 for an empty room; `at` = ms).
+   * Shape only, no default: a row written before it existed parses unchanged (ADR-3). Never deleted with it — the
+   * posts stay, only the catch-up and the client's fold read it.
+   */
+  clearPoint: z.object({ seq: z.number().int().nonnegative(), at: ms }).optional(),
 })
 export type RoomRecord = z.infer<typeof RoomRecordSchema>
 
@@ -140,7 +146,8 @@ export type CardRecord = z.infer<typeof CardRecordSchema>
 /** A human post's quote of a bot reply; shape only, so a record written before it existed still parses (ADR-3). */
 export const ReplyRefRecordSchema = z.object({
   postId: id,
-  botId: id,
+  /** Absent when the human quotes their own earlier message (ADR-3: only added, old rows carry it). */
+  botId: id.optional(),
   name: z.string(),
   excerpt: z.string(),
 })

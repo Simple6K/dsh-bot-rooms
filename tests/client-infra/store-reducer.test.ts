@@ -6,10 +6,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  adoptResyncSeq, applyEvent, applyResource, applySnapshot, beginSnapshot, mergePosts, selectPendingApprovals,
+  adoptResyncSeq, applyEvent, applyResource, applySnapshot, beginSnapshot, collapseClear, dropRoom, expandClear, expandClearPost, mergePosts, selectPendingApprovals,
   selectThinkingBots, selectRoom,
 } from '../../client/store/reducer.ts'
 import { initialClientState, parseDirtyKey, dirtyKey } from '../../client/store/state.ts'
+import { foldPosts } from '../../client/stream/fold.ts'
 import { EVENT_BUS_RING } from '../../shared/protocol/constants.ts'
 import type { SseEventDto } from '../../shared/protocol/events.ts'
 import type { BotDto, PostDto, StateDto } from '../../shared/protocol/dto.ts'
@@ -186,4 +187,92 @@ test('dirty keys round-trip', () => {
   assert.equal(parseDirtyKey('nope:x'), undefined)
   assert.equal(parseDirtyKey('bot:'), undefined)
   assert.equal(parseDirtyKey('bot'), undefined)
+})
+
+/**
+ * Design 004 K6 / K7 (S5): `expandedClears` caches the latest clear point per room from every `RoomDto` that
+ * carries one (snapshot + `/resource`), so the stream folds even while `state.room` is undefined.
+ */
+const clearedRoom = (seq: number): NonNullable<StateDto['room']> => ({ id: 'r1', name: 'Room 1', memberIds: ['b1'], replyMode: 'all', clearPoint: { seq, at: 1000 + seq } })
+
+test('design 004: every RoomDto with a clear point records expandedClears folded; the same seq keeps the reference and the expanded flag; a new seq is folded again', () => {
+  let state = applySnapshot(initialClientState, snapshot(2, { room: clearedRoom(1) }), 'r1')
+  assert.deepEqual(state.expandedClears.get('r1'), { seq: 1, expanded: false })
+  const foldedRef = state.expandedClears
+  // The same RoomDto again (another snapshot, another /resource page): same seq → same map reference.
+  state = applySnapshot(state, snapshot(3, { room: clearedRoom(1) }), 'r1')
+  assert.equal(state.expandedClears, foldedRef)
+  state = applyResource(state, { kind: 'room', room: clearedRoom(1) })
+  assert.equal(state.expandedClears, foldedRef)
+  // 「点击展开」 flips only the flag.
+  state = expandClear(state, 'r1')
+  assert.deepEqual(state.expandedClears.get('r1'), { seq: 1, expanded: true })
+  // 「收起」 folds it again: a new entry (the selector re-renders), the same seq; folding a fold is a no-op.
+  const unfoldedRef = state.expandedClears
+  state = collapseClear(state, 'r1')
+  assert.deepEqual(state.expandedClears.get('r1'), { seq: 1, expanded: false })
+  assert.notEqual(state.expandedClears, unfoldedRef)
+  assert.equal(collapseClear(state, 'r1'), state, 'already folded: same state (no churn)')
+  assert.equal(collapseClear(state, 'r9'), state, 'no cached clear point: same state')
+  assert.equal(foldPosts([post(1), post(2)], { seq: 1 }, state.expandedClears.get('r1')?.expanded ?? false).folded.length, 1, 'folded again after 「收起」')
+  state = expandClear(state, 'r1')
+  assert.equal(expandClear(state, 'r1'), state, 'already unfolded: same state (no churn)')
+  assert.equal(expandClear(state, 'r9'), state, 'no cached clear point: same state')
+  const expandedRef = state.expandedClears
+  state = applyResource(state, { kind: 'room', room: clearedRoom(1) })
+  assert.equal(state.expandedClears, expandedRef, 'the same seq after the refetch keeps the unfold (design §4.4)')
+  // Cleared again (C5 moves the point): a new seq is folded again.
+  state = applyResource(state, { kind: 'room', room: clearedRoom(5) })
+  assert.deepEqual(state.expandedClears.get('r1'), { seq: 5, expanded: false })
+  assert.equal(state.room?.clearPoint?.seq, 5)
+  // A RoomDto without a clear point (another room, never cleared) records nothing and drops nothing.
+  state = applyResource(state, { kind: 'room', room: { id: 'r1', name: 'Room 1', memberIds: ['b1'], replyMode: 'all' } })
+  assert.deepEqual(state.expandedClears.get('r1'), { seq: 5, expanded: false })
+  assert.equal(initialClientState.expandedClears.size, 0)
+})
+
+test('design 004: dropRoom (removed event or the store\'s "already gone" path) drops the cached clear point; another room\'s stays', () => {
+  let state = applySnapshot(initialClientState, snapshot(2, { room: clearedRoom(2) }), 'r1')
+  state = expandClear(state, 'r1')
+  state = applyResource(state, { kind: 'room', room: { ...clearedRoom(1), id: 'r2', name: 'R2' } })
+  assert.equal(state.expandedClears.size, 2)
+  const other = state.expandedClears.get('r2')
+  const dropped = dropRoom(state, 'r1')
+  assert.equal(dropped.expandedClears.has('r1'), false)
+  assert.equal(dropped.expandedClears.get('r2'), other, 'another room\'s entry is the same reference')
+  const byEvent = applyEvent(state, change(3, 'room', 'r1', { removed: true }))
+  assert.equal(byEvent.expandedClears.has('r1'), false)
+  // The snapshot fallback (a selected room missing from the room list) goes through the same drop.
+  const gone: StateDto = { ...snapshot(5), rooms: [{ id: 'r9', name: 'R9', memberCount: 0, replyMode: 'all', unread: 0, postCount: 0, lastSeq: 0 }] }
+  assert.equal(applySnapshot(state, gone, 'r1').expandedClears.has('r1'), false)
+})
+
+test('design 004 K6: switching back to a cleared room while `room` is undefined still folds by the cached seq', () => {
+  let state = applySnapshot(initialClientState, snapshot(2, { room: clearedRoom(1), posts: [post(1), post(2)] }), 'r1')
+  state = applyResource(state, { kind: 'post', roomId: 'r1', posts: [post(3)] })
+  // The person leaves and comes back: `selectRoom` resets `room`; the posts stay cached (K6's frame).
+  state = selectRoom(selectRoom(state, 'r2'), 'r1')
+  assert.equal(state.room, undefined)
+  assert.equal(state.posts.get('r1')?.length, 3)
+  const cached = state.expandedClears.get('r1')
+  assert.deepEqual(cached, { seq: 1, expanded: false })
+  assert.deepEqual(foldPosts(state.posts.get('r1') ?? [], cached, cached?.expanded ?? false).visible.map((entry) => entry.seq), [2, 3], 'the pre-clear post does not flash')
+  // Unfolding works from the cache alone (the RoomDto has not arrived yet).
+  state = expandClear(state, 'r1')
+  const unfolded = state.expandedClears.get('r1')
+  assert.equal(foldPosts(state.posts.get('r1') ?? [], unfolded, unfolded?.expanded ?? false).visible.length, 3)
+  // Then `/state` lands with the same clear point: the unfold survives.
+  state = applySnapshot(state, snapshot(2, { room: clearedRoom(1), posts: [post(1), post(2), post(3)] }), 'r1')
+  assert.equal(state.expandedClears.get('r1'), unfolded)
+})
+
+test('design 004: expandClearPost unfolds only when the target post lies in the fold region', () => {
+  let state = applySnapshot(initialClientState, snapshot(2, { room: clearedRoom(1), posts: [post(1), post(2)] }), 'r1')
+  assert.equal(expandClearPost(state, 'r1', 'p2'), state, 'a target after the clear point needs no unfold')
+  assert.equal(expandClearPost(state, 'r1', 'p404'), state, 'a target that is not loaded cannot be judged (the jump toasts as before)')
+  assert.equal(expandClearPost(state, 'r9', 'p1'), state, 'a room without a clear point')
+  const before = state
+  state = expandClearPost(state, 'r1', 'p1')
+  assert.notEqual(state, before)
+  assert.deepEqual(state.expandedClears.get('r1'), { seq: 1, expanded: true })
 })

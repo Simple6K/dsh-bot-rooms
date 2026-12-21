@@ -137,7 +137,11 @@ export interface BackendsRegistry extends BackendRegistry {
    * removed, the bot left it); the stored session id stays. Never throws.
    */
   disposeRoom(botId: string, roomId: string): Promise<void>
-  /** Design 003: the bot's session ids of one room leave its `backends` row; never throws. */
+  /**
+   * Design 003: the bot's session ids of one room leave its `backends` row. A failed write propagates (#7,
+   * 2026-12-21): the caller decides — `turns.forgetStored` retries within the storage budget; `clearHistory`
+   * rejects before its commit point; `room.remove` / `removeMember` log (the startup sweep is their backstop).
+   */
   forgetRoomSession(botId: string, roomId: string): Promise<void>
 }
 
@@ -270,13 +274,11 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
         }
       }
     },
+    // #7: a failed write propagates — `turns.forgetStored` retries it within the storage budget, and a
+    // `clearHistory` whose entry will not go rejects before its commit point instead of leaving an id the
+    // next open would resume. Logging here (as before) made that fix dead code.
     async forgetRoomSession(botId, roomId) {
-      if (options.forgetRoomSession === undefined) return
-      try {
-        await options.forgetRoomSession(botId, roomId)
-      } catch (error) {
-        log('backend.sessionForgetFailed', { botId, roomId, reason: causeOf(error) })
-      }
+      await options.forgetRoomSession?.(botId, roomId)
     },
   }
 }

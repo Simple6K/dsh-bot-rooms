@@ -130,6 +130,18 @@ describe('host/api routes', () => {
       assert.equal(snapshot.room?.id, roomId)
       assert.equal(snapshot.turns.length, 1)
       assert.equal(snapshot.rooms[0]!.postCount, 2)
+      // Design 004 S1 / K6: a room that was never cleared sends no `clearPoint` key on its RoomDto, and the
+      // left-rail summary never gains one. (S1 writes the row directly: the `room.clearHistory` orchestration is S3.)
+      assert.equal(snapshot.room && 'clearPoint' in snapshot.room, false)
+      assert.equal('clearPoint' in snapshot.rooms[0]!, false)
+      await app.storage.rooms.update(roomId, (current) => ({ ...current, clearPoint: { seq: 2, at: 1_700_000_000_000 } }))
+      const cleared = StateDtoSchema.parse((await call(web.routes, `${ROUTES.state}?roomId=${roomId}`)).json)
+      assert.deepEqual(cleared.room?.clearPoint, { seq: 2, at: 1_700_000_000_000 }, '/state carries the clear point of the selected room')
+      assert.equal(cleared.posts.length, 2, 'nothing is deleted: the posts before the point stay')
+      assert.equal('clearPoint' in cleared.rooms[0]!, false, 'the summary still has no clear point (K6)')
+      const roomPage = ResourcePageSchema.parse((await call(web.routes, `${ROUTES.resource}?kind=room&id=${roomId}`)).json)
+      assert.equal(roomPage.kind, 'room')
+      assert.deepEqual(roomPage.kind === 'room' ? roomPage.room.clearPoint : undefined, { seq: 2, at: 1_700_000_000_000 }, 'the room resource page (the dirty-refetch path) carries it too')
 
       const resource = await call(web.routes, `${ROUTES.resource}?kind=post&roomId=${roomId}&limit=1`)
       const page = ResourcePageSchema.parse(resource.json)

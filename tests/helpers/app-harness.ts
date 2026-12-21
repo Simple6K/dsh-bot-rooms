@@ -7,7 +7,8 @@
 import { randomUUID } from 'node:crypto'
 import { createHarness, cleanupHomes, type Harness as StorageHarness } from '../storage/helpers/harness.ts'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
-import { BackendOpenError, TurnCancelled, TurnFailed, type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type WorkerInput, type WorkerSession } from '../../host/ports.ts'
+import { createBackends } from '../../host/backends/index.ts'
+import { BackendOpenError, TurnCancelled, TurnFailed, type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type GitWorktree, type ProbeReply, type TurnInput, type WorkerInput, type WorkerSession } from '../../host/ports.ts'
 
 export type ReplyScript = (botId: string, input: TurnInput) => string | Promise<string>
 
@@ -105,7 +106,18 @@ export interface AppHarness {
 
 const apps: BotRoomsApp[] = []
 
-export async function createAppHarness(options: { readonly log?: Log | undefined; readonly turnRunMaxMs?: number | undefined; readonly maxOpenSessions?: number | undefined } = {}): Promise<AppHarness> {
+export interface AppHarnessOptions {
+  readonly log?: Log | undefined
+  readonly turnRunMaxMs?: number | undefined
+  readonly maxOpenSessions?: number | undefined
+  readonly forgetRoomSession?: ((botId: string, roomId: string) => Promise<void>) | undefined
+  /** `BackendRegistry.openWorker`: a workers double (`tests/dispatch/helpers.ts` `FakeWorkers.openWorker`); absent → no worker backend. */
+  readonly openWorker?: ((input: BotBackendInput, worker: WorkerInput) => Promise<WorkerSession>) | undefined
+  /** The `GitWorktree` behind dispatches (`FakeWorktree`); absent → dispatch.start answers WorktreeFailed. */
+  readonly worktree?: GitWorktree | undefined
+}
+
+export async function createAppHarness(options: AppHarnessOptions = {}): Promise<AppHarness> {
   const storage = await createHarness()
   const backend = new ScriptedBackend()
   const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
@@ -116,8 +128,9 @@ export async function createAppHarness(options: { readonly log?: Log | undefined
     // `forgetBot` is wired the way `host/index.ts` wires it (`forgetSession` → the `backends` row goes); the
     // scripted backend owns no process, so there is nothing to dispose.
     app = createApp(opened, {
-      backendFor: () => backend, openWorker: undefined, worktree: undefined,
+      backendFor: () => backend, openWorker: options.openWorker, worktree: options.worktree,
       forgetBot: async (botId) => { await opened.backends.delete(botId) },
+      ...(options.forgetRoomSession === undefined ? {} : { forgetRoomSession: options.forgetRoomSession }),
     }, { log, sleep: async () => {}, ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }), ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }) })
     apps.push(app)
     await app.recover()
@@ -145,6 +158,30 @@ export async function createAppHarness(options: { readonly log?: Log | undefined
   }
 }
 
+/**
+ * A harness whose `backends` row is wired the way `host/index.ts:175-177` wires it (`onSessionClosed` →
+ * `forgetRoomSession`): a forgotten (bot, room) session leaves its row entry, so a test can read the row
+ * (design 003 N7 / design 004 N3).
+ */
+export async function createAppHarnessWithStoredSessions(options: Omit<AppHarnessOptions, 'forgetRoomSession'> = {}): Promise<AppHarness> {
+  let h: AppHarness
+  // Wired the way `host/index.ts` + `host/backends/index.ts` wire it: the registry's `forgetRoomSession` (which
+  // propagates a failed write, #7) over the closure with the missing-row guard — so a test that fails the
+  // `backends` row write exercises the production path, not a shortcut.
+  const registry = createBackends({
+    ctx: { on: () => () => undefined, get: () => undefined } as never,
+    readSoul: async () => '',
+    readMemory: async () => '',
+    forgetRoomSession: async (botId, roomId) => {
+      const table = h.app().storage.backends
+      if (table.get(botId) === undefined) return
+      await table.update(botId, (current) => ({ ...current, sessions: current.sessions.filter((entry) => entry.roomId !== roomId) }))
+    },
+  })
+  h = await createAppHarness({ ...options, forgetRoomSession: registry.forgetRoomSession })
+  return h
+}
+
 export async function disposeAll(): Promise<void> {
   for (const app of apps.splice(0)) {
     try {
@@ -154,6 +191,20 @@ export async function disposeAll(): Promise<void> {
     }
   }
   await cleanupHomes()
+}
+
+/**
+ * A script whose deliveries at `hanging` indexes (0-based, in `backend.deliveries` order) wait for the
+ * gate — those turns stay `delivered` until `release()`; every other delivery replies at once.
+ */
+export function gatedScript(h: AppHarness, hanging: readonly number[], text = 'at once'): { readonly release: () => void } {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  h.backend.script = (() => {
+    const index = h.backend.deliveries.length - 1
+    return hanging.includes(index) ? gate.then(() => 'late') : Promise.resolve(text)
+  }) as ReplyScript
+  return { release }
 }
 
 /** Polls until `predicate` holds (delivery is asynchronous by design); fails loudly after 2 s. */

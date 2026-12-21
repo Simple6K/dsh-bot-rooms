@@ -172,8 +172,12 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       // Design 002 B4: `backends.forgetBot` ends the bot's runtime, then drops its weak session row here.
       forgetSession: async (botId) => { await app?.storage.backends.delete(botId) },
       // Design 003: a removed room's session id leaves the row; the bot's other rooms keep theirs.
+      // Design 004 N3 (#7): the entry must really go — a swallowed failure here would let the next open resume
+      // the context the clear was meant to forget. A missing row has nothing to forget; any other failure propagates.
       forgetRoomSession: async (botId, roomId) => {
-        await app?.storage.backends.update(botId, (current) => ({ ...current, sessions: current.sessions.filter((entry) => entry.roomId !== roomId) })).catch(() => undefined)
+        const table = app?.storage.backends
+        if (table === undefined || table.get(botId) === undefined) return
+        await table.update(botId, (current) => ({ ...current, sessions: current.sessions.filter((entry) => entry.roomId !== roomId) }))
       },
       isAllowed: (botId, toolName) => app?.facade.approval.isAllowed(botId, toolName) ?? false,
       // B: room level → bot level → nothing; read from the records at every spawn (a setting edited between two turns applies to the next one).

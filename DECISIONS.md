@@ -740,3 +740,64 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 独立核对的两个缺陷（已修，各有回归测试）：① bot 换绑后端后，行里其他房间的旧类型会话 id 没清，会被新后端拿去续 → 行合并抽成 `withSessionEntry`（`host/backends/session-key.ts`），类型变了就整体重来（`tests/backends/session-key.test.ts`）；② 等名额的回合被取消后，名额空出来时仍会开一个会话并多关一个闲置的 → `makeRoomForSession` 每一轮先判回合是否仍 `reserved`，否则放弃（`turn.openAbandoned`），`dispose` 唤醒所有等待者（`tests/turns/session-cap.test.ts`）。
 
 W-11（2026-12-16，用户反馈「他怎么知道要艾特人」）：每轮开头的房间规则加两样——① 什么叫地址：`@` + 成员**完整名字**（一字不差）+ 空格或标点；引号、代码里的名字不算；② **可 @ 的成员名单**（房间里除自己以外成员的全名，如「@ccb, @大肥鱼一号」；只有自己时明说）。此前规则只说「写 @Name」，没给名单，模型只能从历史里猜——实测它把名字写进了「」引号、或写短了，没叫醒任何人。名单来自 `turns.input` 的 `roomMembers`，成员被移出后下一轮就不在名单里。测试：`tests/domain/turn-body.test.ts`、`tests/turns/turn-body-roster.test.ts`。
+
+## Y · 清空房间聊天记录（2026-12-17，设计 004）
+
+设计与用户的决定（§10 的 1–10）见 `docs/arch/004-room-history-clear.md`；契约加法登记在 `CONTRACT-CHANGE-REQUESTS.md`「Applied by design 004」。本节只记实现里定的、设计没写到或写错的事。
+
+### Y.1 实现决定
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| Y-1 | 清空点的 `seq` **在写链内读**（C4 / C5） | `withStorageRetry(() => table.update(roomId, (current) => ({ ...current, clearPoint: { seq: deps.storage.posts.lastSeq(roomId), at: now() } })))`。清空不进执行器，C2–C5 之间执行器仍会落「已取消」帖：在链外读会让一条「提交点之前落地」的帖落到分割线**下方**。存储重试时 update fn 重跑、再读一次 `lastSeq`——点只会前移到更新的帖之上，不会重写成旧 seq；日志取写回值的 `clearPoint?.seq ?? 0` | `host/rooms/index.ts:785-789`；与 `setReplyMode` 同形 |
+| Y-2 | `cancelRoom(roomId, reason = 'room removed')`——turns 与 dispatch 两个模块同形 | turns：reason 写进回合记录的 `error`，也是 rooms 补的「X 的回合已取消（reason）」帖的括号文字；dispatch：reason 经 `cancel` 落进保留的派工记录（`cancelled by the human: <reason>`，进 `/state` 的 `DispatchDto`）。清空两处都传 `'history cleared'`（派工记录不删，F7 / §10-9，不能写「room removed」）。删房间 / 删 bot 不传，行为不变 | `host/turns/index.ts:1060`；`host/dispatch/index.ts:64`、`:450`；`host/rooms/index.ts:778`、`:784` |
+| Y-3 | 顺序 C1 → C2 → C3（`forgetRoom` + 逐成员 `forgetSession`）→ C3.5 `dispatch.cancelRoom` → C5 → C6 | 先取消再关会话是 `remove` R3 / R3.5 的次序；C3 排在前面只因照抄该次序。**worker 的会话不由 C3 关**：各适配器把 worker 放在自己的表里，`disposeRoom` 只关 (bot, 房间) 的对话会话；正在跑的 worker 由 C3.5 的 `dispatch.cancelRoom` 取消（worker 会话 cancel、审批卡结为 cancelled、进度卡落终态、记录留着）。逐成员 `forgetSession` 的 rejection 只记 `room.sessionCloseFailed`。不调任何 purge / `posts.removeRoom` / `approval.take` / R6 | `host/rooms/index.ts:775-791`；`host/backends/index.ts:262-269` |
+| Y-4 | 迟到 open 守卫 = 每会话键一个**遗忘代数**（K4 / §4.2） | `forgotten: Map<key, number>`；`forgetSession` 对该键 +1，`forgetRoom` 对每个缓存会话的键 +1 并对 `opening` 里后缀为 `\u0000roomId` 的键 +1，`forgetBot`（`bot.remove` 的第三条移除路径）同理按 `bot\u0000` 前缀 +1（在途 open 没有缓存条目可关）。`openSessionOnce` 每次 `backend.open` 前记代数；返回后代数变了 → `closeThrough` 关掉刚出现的会话、`forgetStored` 再删一次行内条目、再按 `recordOf(op)?.state` 分流：不再 `reserved`（C2 已结算）→ 返回 `undefined`，`deliver` 直接返回；仍 `reserved`（C2 之后才 reserve）→ 以新代数再 open 一次并照常投递——否则 `pump` 已写进 `slots` 的这条回合永远没人结算。重试循环每轮 sleep 后先比代数，变了就落入守卫分支 | `host/turns/index.ts:213-215`（代数）、`:556-594`（守卫 + 重开）、`:574-575`（重试先查）、`:1105-1110`（`forgetBot`）、`:1119-1126`（`forgetSession`）、`:1130-1145`（`forgetRoom`，含 `opening` 扫描） |
+| Y-5 | 名额在 `openSession` 的 promise 落定时归还 | 一个结束却没有会话的 open（被守卫关掉、或等名额时放弃）直到此刻都计入 `opening.size`；`forgetSession` 的那次 `releaseCapacity()` 发生在它仍计入时，被唤醒的等待者发现名额仍被占、再等一次，之后没人再唤醒。所以 `run.then` 里 `session === undefined` 时再 `releaseCapacity()` 一次 | `host/turns/index.ts:535-544` |
+| Y-6 | stream-json 的「行内条目」不靠假设，直接按 abort 门控 init 帧 | 设计 §4.2 写「被 abort 的投递不吐 init 帧」；S2 用假 CLI 的 `late-init` 模式（收到 SIGTERM 才优雅地吐 init + result）证明一个处理 SIGTERM 的 CLI 会在 abort **之后**吐 init——所以 init 帧写回加 `!controller.signal.aborted`，守卫的 `forgetStored` 对它才真的是空操作而不是唯一防线 | `host/backends/claude-stream-json/index.ts:1173`；`tests/backends/helpers/fake-claude.mjs`（`late-init`） |
+| Y-7 | 补课门控只在 `history.recent`（K5），读链外的行 | `storage.rooms.get(roomId)?.clearPoint` 在过滤时读：C3–C5 之间 reserve 的回合快照仍是旧的（F12，亚秒窗口，接受） | `host/app/index.ts:139-147` |
+| Y-8 | F13 的重试守卫是 `turns.refuseRetryBeforeClear`，`turn.retry` 与 API 的 `handoff.retry` **各调一次** | `handoff.retry` 只入队 `handoff-eval`、不经 `turn.retry`，所以 `host/api/service.ts` 的 case 里也调。判定用触发帖的 seq（`triggerSeqOf`）：post → 该帖；handoff → `fromPostId` 的帖；`handoff_result` → 原回合的触发帖（递归）；唤醒（无帖）或帖 / 原回合已不在 → 不拒。按**当前**清空点判，再次清空后线前移。failed 与 cancelled 都拒；`BotNotFound` 之后、终态检查之前。抛 `invalidRequest`，detail 是英文的 `<opId> was triggered before the room history was cleared`，客户端走既有 `error.invalidRequest`（「请求被拒绝：{detail}」）；界面对清空前的帖不渲染按钮，所以正常走不到这条 toast | `host/turns/index.ts:321-346`、`:1024`；`host/api/service.ts:113`；`client/stream/Stream.tsx:64`、`:180`、`:309` |
+| Y-9 | 客户端按房间缓存清空点 `expandedClears: Map<roomId, { seq, expanded }>`（K6 / K7） | reducer 的 `recordClearPoint` 从**每个**带 `clearPoint` 的 `RoomDto`（`/state` 快照与 `/resource?kind=room`）记录：seq 相同 → 同引用（保留 expanded），新 seq → 重新折叠；不带点的 DTO 不动它（只有 `dropRoom` 删）。Stream：`cachedClear = useClientState((s) => s.expandedClears.get(roomId))`（Map 条目的引用，稳定）、`clearPoint = state.room?.clearPoint ?? cachedClear`、`expanded = cachedClear?.expanded ?? false`；缓存的值**没有 `at`**，分割线的时间只从 `state.room` 读，`room` 为 undefined 的那一帧显示无时间的「聊天记录已清空」 | `client/store/reducer.ts:11-22`、`:77`、`:343`、`:379-394`；`client/store/state.ts:39-56`；`client/stream/Stream.tsx:44-48`、`:79-82` |
+| Y-10 | `foldPosts` 无折叠时返回**输入列表本身**；`groupWorkerApprovals` 改吃 `fold.visible` | `useMemo([posts, clearSeq, expanded])` 不 churn；worker 进度卡在折叠区时它的审批卡一起不渲染、计入 M；进度卡在折叠区、审批卡在点之后的「孤儿审批」只在折叠时回到顶层并计入 M（展开后恢复嵌套）。分割线位置 = `visible` 里第一个 `seq > clearSeq` 的下标（全部折叠时在末尾）；嵌套的 worker 审批在 `rows` 里跳过而不是在画分割线前 | `client/stream/fold.ts`；`client/stream/Stream.tsx:50-51`、`:75-78`、`:85-113` |
+| Y-11 | 折叠行 N = `clearPoint.seq`；「加载更早」折叠时不渲染 | I1 无空洞，N 与已加载多少无关；已加载的折叠帖 < N 时追加「（展开后还需加载更早的消息）」。清空点在已加载窗口之下时 `folded` 为空 → 不画线、按钮照常（F16） | `client/stream/Stream.tsx:71-74`、`:97-105` |
+| Y-12 | 确认层：Shell 持有；better-sidebar 的成员页签自持一层（K8 的补充） | `MembersTab.onClearHistory?`：主面板的 Shell 传回调、渲染第二个 `ConfirmDialog`（`.br-confirm` 以 `.br-root` 为定位上下文，盖住整个面板）；侧栏变体没有 Shell（ADR-2 两棵 React 树），不传回调时 MembersTab 在 `.br-tab` 里渲染自己的层（`tabComponents.tsx` 有意不传）。两处都在房间被别处删掉时自动关闭。runner `runClearHistory` 复用 `remove` 的「404 即已消失、不 toast」 | `client/shell/Shell.tsx:62-64`、`:108-112`、`:139-147`、`:223-234`；`client/tabs/MembersTab.tsx:28-65`、`:159-184`；`client/panel/clearHistory.ts`；`client/store/controller.ts:186-188` |
+| Y-13 | bot 灯 `waiting` 不改（F8 接受） | `botWaits` 扫所有房间缓存里的帖，不看折叠：折叠区里（含别的房间被清空后折叠的）待决审批 / open 提问卡仍让灯亮 | `client/shell/botLight.ts:15-26` |
+| Y-14 | 跳转配合：`expandClearPost` 只在目标在折叠区时展开 | `QuoteBlock.jump` / ItemsTab「在消息流作答」先 `store.expandClearPost(roomId, postId)`（目标帖未加载 → 无法判定，不展开，仍是现有的「未加载」toast），`scrollToPost` 的 50 × 20 ms 等到重渲染 | `client/store/reducer.ts:390-394`；`client/stream/Stream.tsx:229-232`；`client/tabs/ItemsTab.tsx:51-53` |
+
+### Y.2 砍掉的（设计 §9，实现照砍）
+
+真删清空点之前的帖子、撤销 / 回收站、分割线落系统帖、`RoomSummary` / 左栏「已清空」标记、按清空点重算 `postCount` / `unread`、取消工单提问卡、清 `replyOf` / `questionCards` / 审批等待表、待处理卡置顶、展开状态持久化、多条分割线、`revealPost` 的自动翻页、改 `turnFinished` 让已取消回合不落回复帖、清空后首轮的「历史已清空」说明。
+
+### Y.3 残余竞态（接受，不再修）
+
+- **F3「已取消」帖落在分割线哪一侧**：C2 直接 settle、不写帖；被中止的投递退出后才经 `turn-finished` 补「X 的回合已取消（history cleared）」帖。这条帖在 C5 之前落地就折叠、之后落地就可见——seq 在写链内读（Y-1），不存在「提交点之前落地却在分割线下方」。
+- **F5 被 abort 的适配器仍返回了正文**：`turnFinished` 的 output 分支不看终态（既有用户取消也如此）。记录保持 `cancelled`，但一条回复帖会落在分割线**下方**可见。
+- **F12 清空撞上用户队列里已取快照的 `post`**：按 reserve 落在哪一段——C2 之前 → 被 C2 取消；C2–C3 之间 → 通常复用仍在缓存的旧会话，被 C3 的 `disposeRoom` 中止，落一条「回合已取消（session closed）」帖；没有缓存会话而 open 在途 → Y-4 守卫重开、照常投递；C3–C5 之间 → 新会话跑一次**清空前**的补课（Y-7 的读口读的是链外的行）。亚秒窗口。
+- **F10 C5 写失败**（重试 3 次后抛）：回合已取消、会话已关、无清空点——bot 下一轮新会话但补课仍含旧历史，直到再点一次。
+- **F11 C5 成功、`commands.record` 之前崩溃**：同 commandId 的重放会真执行 C1–C6，以当时的 `lastSeq` 重算清空点；只有手工 / 脚本重放可达（客户端每次点击新铸 id）。
+
+### Y.4 测试
+
+`tests/turns/clear-guard.test.ts`（Y-2 reason、Y-4 守卫四条：已结算的不投递 / 仍 reserved 的重开 / `forgetBot` 期间的迟到 open 不缓存 / Y-5 名额二次唤醒）、`tests/backends/claude-stream-json.test.ts`（Y-6 abort 后的 init 帧不写行）、`tests/app/clear-history.test.ts`（C1–C6 编排：取消 + reason、会话关闭 + 行内条目消失、worker 取消 + 审批卡 cancelled + 派工记录仍在、什么都不删、seq = 点 + 1、再次清空前移、`replyOf` 仍在、F13 四种触发、N2 补课门控 + 引用清空前回复、点后无回复 seen -1）、`tests/api/clear-history.test.ts`（void、F22 重放、404 / 400、F13 的 `handoff.retry`）、`tests/client-infra/fold.test.ts`（N5：折叠 / 展开 / pending / 无点 / F16 / worker 嵌套 ×2 / 空房 seq 0）、`tests/client-infra/clear-history.test.ts`（`runClearHistory` 三条）、`store-reducer.test.ts`（Y-9 记录 / 同引用 / `dropRoom` / 切回已清空房间 / `expandClearPost`）、`store-controller.test.ts`（`clearHistory` 的 commandId / 404 / 其它拒绝）、`locale.test.ts`（zh / en 清空文案专项）、`tests/protocol/commands-dto.test.ts`、`tests/storage/domain-spec.test.ts`、`tests/api/routes.test.ts`（S1 字段链路）、`tests/domain/catch-up.test.ts`（N2）。关键实现都做过变异验证（去掉守卫 → 守卫用例失败；去掉重开分支 → never wedged 失败；去掉 retry 守卫 / 补课过滤 → 对应用例失败）。非真实全量 701 / 701，约 10.2 s；界面一半列入 `VERIFICATION.md`「设计 004」待真机。
+
+
+Y 补（2026-12-17 验收反馈「展开后不能缩回去」）：原设计砍掉的「重新收起」加回——展开后分割线那一行右侧有「收起」，点击把 `expandedClears[roomId]` 置回折叠（`collapseClear`，`expandClear` 的镜像，新对象让选择器重渲染）。折叠行、分割线、展开逻辑不变；`tests/client-infra/store-reducer.test.ts`。
+
+W-12（2026-12-18，用户验收设计 004 第 7 步时发现）：派工仓库白名单从精确匹配放宽为**目录树**——显式仓库等于房间目录或在其之下，或等于 bot 自己某个目录或在其之下（`shared/domain/repos.ts` `repoAllowed` / `withinDirectory`；含 `..` 段的路径、仅前缀相同的兄弟目录不算）。起因：房间目录是 `/…/机器人聚集地`，仓库是它下面的 `dsh-bot-rooms`，bot 派工被 `NotYourRepo` 拒绝；规则本意（不许派到任意目录）在目录树语义下仍成立。工具参数说明与错误文案同步（`host/tools/botTools.ts`、`host/tools/errors.ts`）。测试：`tests/domain/repos.test.ts`、`tests/dispatch/dispatch.test.ts`（变异：换回精确匹配 → 失败）。
+
+Q 补（2026-12-18，验收设计 004 时用户反馈「终止失败的没办法引用」「引用按钮希望在下方」）：
+- 可引用的范围扩大：bot 的**卡片**（worker / 审批 / 提问卡）和**回合通知**（「X 回合失败」「X 的回合已取消」，这类系统帖现在写入时带 `turnOpId`）也可引用。引用回合通知 = 隐式 @ 那个回合的 bot（主机从回合记录取 bot），问「为什么失败」直接到达它；没有回合的系统行（「已交接给 X」）仍不可引。规则在 `shared/domain/quote.ts`（`isQuotable` / `isQuotableNotice` / `replyRefOf(post, noticeBot?)`）、主机 `rooms.quoteOf`、客户端 `client/stream/quoteTarget.ts`。
+- 「引用」按钮从消息顶部那行移到消息**下方**（右对齐，悬停出现）；卡片下方同样一行；系统通知行内出现。此前写入的失败通知没有 `turnOpId`，不可引；新产生的才可以。
+- 测试：`tests/domain/quote.test.ts`、`tests/app/quote.test.ts`（引用失败通知只叫醒那个 bot、正文带通知原文）、`tests/client-infra/quote-target.test.ts`；变异：卡片改回不可引 → 失败。
+
+
+## Z · 审计后的两处代码修复：#7 清空时会话 id 删不掉、#8 等会话名额无上限（2026-12-21）
+
+设计文档审计（`docs/arch/reviews/001-design-docs-audit.md`）确认的两条代码风险，各修一处并补回归测试。
+
+| # | 决定 | 依据 | 测试 |
+|---|---|---|---|
+| Z-1（#7） | `clearHistory` 的 C3 不再吞「删 `backends` 行 `sessions[]` 条目」的失败——原有三层吞错全去掉：`host/index.ts` 的 `forgetRoomSession` 不再 `.catch(() => undefined)`（行不存在才算无事）；`host/backends/index.ts` 的 `forgetRoomSession` 不再 try/catch 记日志（独立验证指出：只改前两处时这一层让修复成了死代码）；`turns.forgetStored` 按存储预算重试（`withStorageRetry`）后抛出。命令在提交点 C5 之前失败 → 房间不变、用户重试（004 F9）。`room.remove` 里同一处仍只记日志（提交点之后，R3–R5 必须跑完；启动清孤儿会删掉房间已不在的条目）；`removeMember` 同样只记日志（启动清孤儿删非成员的条目）。 | 残留的 id 会被下一轮 `knownSession` 读回并 `--resume` 旧上下文（`host/backends/claude-stream-json/index.ts` open）；启动 sweep「backend sessions」只清房间没了 / 非成员的条目，清空房的条目照样通过——不是兜底 | `tests/app/clear-history-storage.test.ts`（行写失败 → 重试预算次 → 503；无清空点；恢复后再清成功、条目全空）。变异：吞错 → 失败 |
+| Z-2（#8） | 等会话名额（003 R0 的容量等待）加自己的上限 `turnRunMaxMs`：到点抛 `BackendOpenError('config', false, 'no session slot freed within …')`，回合走普通 open 失败路径（failed、系统帖、可重试）；等待者仍由 `releaseCapacity` 唤醒、dispose 全唤醒。不新增配置键。 | 回合计时器在 `markDelivered` 之后才起算，等待中的回合不在它的覆盖内；忙碌会话各自超时只是间接兜底——若某个被 abort 的投递卡在适配器里不退出（002 D.4-⑥ / 004 F4 接受的那类），等待者跟着无界 | `tests/turns/session-cap.test.ts`「the capacity wait has its own bound」（`abortExitMs` 让被 abort 的投递留在适配器里 → 等待者到点 failed；房间随后照常工作）。变异：去掉上限 → 失败 |
+
+测试夹具 `createAppHarnessWithStoredSessions` 改为经真实的 `createBackends().forgetRoomSession` 走生产路径；另加 `room.remove` 提交点后行写失败（继续 R3–R5、启动清孤儿收）与「成员无行不算失败」两条。独立验证第二轮 PASS 后非真实全量 711 / 711。

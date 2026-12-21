@@ -68,6 +68,14 @@ export const PostCommandSchema = envelope('room.post', {
  */
 export const RemoveRoomCommandSchema = envelope('room.remove', { roomId: id })
 /**
+ * Design 004 K2: clears a room's chat history the Orca way — nothing is deleted, the room gets a clear point
+ * (`Room.clearPoint`), the client folds what came before it and the bots' catch-up only reads what comes after.
+ * Running turns and workers are cancelled first, every member's session of this room is closed and forgotten.
+ * Throws RoomNotFound. Never enters the executor — the API calls the Facade directly (like `room.remove`).
+ * There is no undo: a fresh commandId per click is the only defence (the confirm layer).
+ */
+export const ClearRoomHistoryCommandSchema = envelope('room.clearHistory', { roomId: id })
+/**
  * Design 002: deletes a bot's record, backend session and approval allowlist; its home directory
  * (SOUL / MEMORY / skills) and history posts stay. Throws BotNotFound / BotInRoom (a member of any
  * room cannot be removed). The message of a `BotInRoom` lists the room names.
@@ -170,7 +178,7 @@ export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateBotCommandSchema, UpdateBotCommandSchema, ImportBotCommandSchema,
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
   RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema, SetMemberPermissionCommandSchema,
-  RemoveRoomCommandSchema, RemoveBotCommandSchema,
+  RemoveRoomCommandSchema, RemoveBotCommandSchema, ClearRoomHistoryCommandSchema,
   RetryTurnCommandSchema, RetryHandoffCommandSchema, CancelDispatchCommandSchema,
   CreateItemCommandSchema, AnswerQuestionCommandSchema, ResendItemWakeCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
 ])

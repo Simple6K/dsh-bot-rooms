@@ -6,11 +6,11 @@
  * that carry a command of their own: 「重试交接」 (F31) and 「重发」 (F26 / F32). A worker's approval
  * card (an approval post carrying the dispatch id) is not a row of its own: it hangs on that dispatch's
  * progress card (`client/cards/workerApprovals.ts`). A bot reply offers 「引用」 (quote it in the
- * composer); a post that quotes one shows the quote block.
+ * composer); a post that quotes one shows the quote block. Design 004: the posts at or below the room's
+ * clear point fold into one row above a divider (`./fold.ts`); a jump to a folded post unfolds it first.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HoverCard, TextShimmer, Tooltip, UserMessageBubble, UserTextRun, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
-import { quoteExcerpt } from '../../shared/domain/index.ts'
 import type { PostDto, ReplyRefDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { selectThinkingBots } from '../store/reducer.ts'
@@ -21,6 +21,8 @@ import { groupWorkerApprovals } from '../cards/workerApprovals.ts'
 import { agentNameOf } from '../panel/agentDraft.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
+import { foldPosts } from './fold.ts'
+import { quoteTargetOf, type QuoteTarget } from './quoteTarget.ts'
 import { RoomMarkdown, RoomMarkdownProvider, roomMarkdownLabels } from './RoomMarkdown.tsx'
 import { scrollToPost } from './scroll.ts'
 
@@ -35,8 +37,18 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
   const thinking = selectThinkingBots(state, roomId)
   const bottom = useRef<HTMLDivElement>(null)
   const count = useRef(0)
-  // A worker's approval cards render inside that dispatch's progress card; the groups only change with the list.
-  const groups = useMemo(() => groupWorkerApprovals(posts), [posts])
+  // Design 004 K6 / K7: the room's clear point folds the stream. `state.room` is undefined on the frame
+  // `selectRoom` resets it and until `/state` lands; the per-room cache (the entry reference changes only
+  // on a new clear point, an unfold or `dropRoom`) folds by its seq meanwhile. It carries no `at`, so the
+  // divider's time is read from `state.room` only.
+  const cachedClear = useClientState((snapshot) => snapshot.expandedClears.get(roomId))
+  const clearPoint = state.room?.clearPoint ?? cachedClear
+  const expanded = cachedClear?.expanded ?? false
+  const clearSeq = clearPoint?.seq
+  const fold = useMemo(() => foldPosts(posts, clearSeq === undefined ? undefined : { seq: clearSeq }, expanded), [posts, clearSeq, expanded])
+  // A worker's approval cards render inside that dispatch's progress card; the groups only change with what is rendered
+  // (design 004 §4.5: a progress card in the fold takes its approvals with it instead of leaving them as rows).
+  const groups = useMemo(() => groupWorkerApprovals(fold.visible), [fold.visible])
   const markdownLabels = useMemo(() => roomMarkdownLabels(props.t), [props.t])
   useEffect(() => {
     // Only follow the stream when something new landed, not on every re-render.
@@ -48,25 +60,61 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
   // A failed turn has no reply post (F1), so its retry hangs on the post that caused it: the board
   // entry carries that post id (`host/api/dto.ts` `boardEntryOf`).
   const failedTurnsOf = (post: PostDto): readonly TurnBoardEntryDto[] => [...turns.values()].filter((entry) => entry.postId === post.id && (entry.state === 'failed' || entry.state === 'unknown'))
+  // F13: a turn triggered before the clear point is not retried (the host refuses too); the post keeps its failure badge.
+  const retryable = (post: PostDto): boolean => clearSeq === undefined || post.seq > clearSeq
   const nameOf = (botId: string): string => bots.find((bot) => bot.id === botId)?.name ?? botId
   const older = async (): Promise<void> => {
     const first = posts[0]?.seq
     if (first === undefined || first <= 1) return
     await store.loadOlder(roomId, first)
   }
+  // The fold row (design 004 §4.5): N is `clearPoint.seq` (I1 leaves no gaps, so exactly N posts precede the
+  // divider whether or not they are loaded); fewer loaded than N → unfolding still needs the older page.
+  const foldedUp = fold.folded.length > 0 && !expanded
+  // The divider sits before the first visible post after the clear point — right under the fold row while folded,
+  // at the cut once unfolded; a room whose every loaded post is folded ends with it.
+  const cut = fold.folded.length === 0 ? -1
+    : fold.visible.findIndex((post) => clearSeq !== undefined && post.seq > clearSeq)
+  const dividerAt = cut === -1 && fold.folded.length > 0 ? fold.visible.length : cut
+  const dividerTime = state.room?.clearPoint?.at
+  // While unfolded, the divider carries 「收起」 — the one way back into the fold (user feedback: without it the history stayed open).
+  const divider = (
+    <li className="br-divider" data-bot-rooms-clear-divider={clearSeq} aria-label={props.t('stream.cleared')}>
+      <span>{dividerTime === undefined ? props.t('stream.cleared') : props.t('stream.clearedAt', { time: new Date(dividerTime).toLocaleString() })}</span>
+      {expanded && fold.folded.length > 0 ? (
+        <button type="button" className="br-btn br-btn--ghost br-btn--sm" data-bot-rooms-collapse={clearSeq} onClick={() => { store.collapseClear(roomId) }}>{props.t('stream.collapse')}</button>
+      ) : null}
+    </li>
+  )
+  const rows = (list: readonly PostDto[]): ReactNode => list.map((post) => {
+    // Rendered inside its worker card (`groupWorkerApprovals`), not as a row of its own.
+    if (groups.nested.has(post.id)) return null
+    const approvals = post.card?.type === 'worker' && post.dispatchId !== undefined ? groups.approvalsOf.get(post.dispatchId) : undefined
+    return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedTurnsOf(post)} retryable={retryable(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
+  })
 
   return (
     <div className="br-stream" data-bot-rooms-stream={roomId}>
       {posts.length === 0 ? <p className="br-empty">{props.t('shell.noMessages')}</p> : null}
-      {posts.length > 0 && (posts[0]!.seq > 1) ? <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { void older() }}>{props.t('stream.loadOlder')}</button> : null}
+      {/* While folded the fold row is the only way up (design 004 §4.5 「加载更早」); the button returns once unfolded. */}
+      {posts.length > 0 && (posts[0]!.seq > 1) && !foldedUp ? <button type="button" className="br-btn br-btn--ghost br-btn--sm" onClick={() => { void older() }}>{props.t('stream.loadOlder')}</button> : null}
       <RoomMarkdownProvider>
       <ol className="br-msgs">
-        {posts.map((post) => {
-          // Rendered inside its worker card (`groupWorkerApprovals`), not as a row of its own.
-          if (groups.nested.has(post.id)) return null
-          const approvals = post.card?.type === 'worker' && post.dispatchId !== undefined ? groups.approvalsOf.get(post.dispatchId) : undefined
-          return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedTurnsOf(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
-        })}
+        {foldedUp && clearSeq !== undefined ? (
+          <li className="br-fold">
+            <button type="button" className="br-btn br-btn--ghost br-btn--sm" data-bot-rooms-fold={clearSeq} onClick={() => { store.expandClear(roomId) }}>
+              {fold.pending.length > 0 ? props.t('stream.foldPending', { count: clearSeq, pending: fold.pending.length }) : props.t('stream.fold', { count: clearSeq })}
+              {fold.folded.length < clearSeq ? props.t('stream.foldMore') : null}
+            </button>
+          </li>
+        ) : null}
+        {dividerAt < 0 ? rows(fold.visible) : (
+          <>
+            {rows(fold.visible.slice(0, dividerAt))}
+            {divider}
+            {rows(fold.visible.slice(dividerAt))}
+          </>
+        )}
       </ol>
       </RoomMarkdownProvider>
       {thinking.map((botId) => (
@@ -86,6 +134,8 @@ function Message(props: {
   readonly approvals: readonly PostDto[] | undefined
   /** Turns this post caused that ended `failed` / `unknown` (one retry each). */
   readonly failedTurns: readonly TurnBoardEntryDto[]
+  /** Design 004 F13: false for a post at or below the clear point — no retry / retry-hand-off button (the host refuses those). */
+  readonly retryable: boolean
   readonly t: BotRoomsTranslate
   readonly notify: ReturnType<typeof useToast>['notify']
   readonly store: ReturnType<typeof useClientStore>
@@ -94,43 +144,37 @@ function Message(props: {
 }): ReactNode {
   const { post, failedTurns, t } = props
   if (post.kind === 'system') {
-    return <SystemPost post={post} store={props.store} notify={props.notify} t={t} />
+    return <SystemPost post={post} retryable={props.retryable} store={props.store} notify={props.notify} t={t} />
   }
   const bot = post.author.kind === 'bot' ? post.author : undefined
   const botInfo = bot === undefined ? undefined : props.store.getSnapshot().bots.find((entry) => entry.id === bot.botId)
   const failed = failedTurns.length > 0
   if (post.kind === 'card' && post.card !== undefined) {
+    const target = quoteTargetOf(post, props.store.getSnapshot().turns, props.store.getSnapshot().bots)
     return (
       <li className="br-msg br-msg--card" data-bot-rooms-post={post.id}>
         {post.card.type === 'approval' ? <ApprovalCard post={post} t={t} /> : null}
         {post.card.type === 'question' ? <QuestionCard post={post} t={t} /> : null}
         {post.card.type === 'worker' ? <WorkerCard post={post} approvals={props.approvals} t={t} /> : null}
+        {/* A card is the bot's speech too (2026-12-18): a terminated worker card can be quoted like a reply. */}
+        <QuoteRow target={target} roomId={post.roomId} store={props.store} t={t} />
       </li>
     )
   }
   const body = (
     <>
-      {post.replyTo === undefined ? null : <QuoteBlock replyTo={post.replyTo} t={t} notify={props.notify} />}
+      {post.replyTo === undefined ? null : <QuoteBlock replyTo={post.replyTo} roomId={post.roomId} store={props.store} t={t} notify={props.notify} />}
       <div className="br-msg__meta">
         <b>{bot === undefined ? t('stream.you') : bot.name}</b>
         <span className="br-dim">{new Date(post.createdAt).toLocaleTimeString()}</span>
         {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
-        {bot !== undefined ? (
-          <Tooltip label={t('stream.quoteOf', { name: bot.name })} side="bottom" portal>
-            <button
-              type="button"
-              className="br-btn br-btn--ghost br-btn--sm br-msg__quote"
-              data-bot-rooms-quote-button={post.id}
-              onClick={() => { props.store.setQuote(post.roomId, { postId: post.id, botId: bot.botId, name: bot.name, excerpt: quoteExcerpt(post.text) }) }}
-            >{t('stream.quote')}</button>
-          </Tooltip>
-        ) : null}
       </div>
       {bot === undefined ? <UserTextRun text={post.text} /> : <RoomMarkdown text={post.text} labels={props.labels} />}
       {post.turnOpId === undefined || bot === undefined ? null : (
         <CatchUpChip operationId={post.turnOpId} botName={bot.name} store={props.store} t={t} />
       )}
-      {failedTurns.map((failedTurn) => (
+      {/* F13: the badge above stays as the record of the failure; the buttons go for a pre-clear post. */}
+      {!props.retryable ? null : failedTurns.map((failedTurn) => (
         <button
           key={failedTurn.operationId}
           type="button"
@@ -139,6 +183,8 @@ function Message(props: {
           onClick={() => { void runCommand(props.store, props.notify, { type: 'turn.retry', operationId: failedTurn.operationId }, t, t('toast.retrySent')) }}
         >{t('stream.retry')}{failedTurns.length > 1 ? ` · ${props.nameOf(failedTurn.botId)}` : ''}</button>
       ))}
+      {/* 「引用」 sits under the message (user request 2026-12-18), not in the meta line above it; the human's own words too. */}
+      <QuoteRow target={quoteTargetOf(post, props.store.getSnapshot().turns, props.store.getSnapshot().bots)} roomId={post.roomId} store={props.store} t={t} />
     </>
   )
   return (
@@ -167,22 +213,43 @@ function Message(props: {
 }
 
 /**
+ * The 「引用」 button of a post, when there is something to quote; under a message or a card (a row of
+ * its own, right-aligned, shown on hover), inline on a system line. Nothing renders without a target.
+ */
+function QuoteRow(props: { readonly target: QuoteTarget | undefined; readonly roomId: string; readonly store: ReturnType<typeof useClientStore>; readonly t: BotRoomsTranslate; readonly inline?: boolean }): ReactNode {
+  const target = props.target
+  if (target === undefined) return null
+  const quote = (): void => { props.store.setQuote(props.roomId, { postId: target.postId, botId: target.botId, name: target.name, excerpt: target.excerpt }) }
+  return (
+    <div className={props.inline === true ? 'br-msg__foot br-msg__foot--inline' : 'br-msg__foot'}>
+      <Tooltip label={target.name === '' ? props.t('stream.quoteOwn') : props.t('stream.quoteOf', { name: target.name })} side="bottom" portal>
+        <button type="button" className="br-btn br-btn--ghost br-btn--sm br-msg__quote" data-bot-rooms-quote-button={target.postId} onClick={quote}>{props.t('stream.quote')}</button>
+      </Tooltip>
+    </div>
+  )
+}
+
+/**
  * 「引用」 block on a post that quotes a bot reply: who, and a one-line excerpt (a snapshot on the
  * post, so it renders without the quoted one). A click scrolls back to the quoted message and
- * flashes it — the same `scrollToPost` the items tab uses.
+ * flashes it — the same `scrollToPost` the items tab uses. A quoted message in the fold is unfolded
+ * first (design 004 §4.5 「跳转配合」): the lookup's 50 × 20 ms rounds wait for that re-render.
  */
 function QuoteBlock(props: {
   readonly replyTo: ReplyRefDto
+  readonly roomId: string
+  readonly store: ReturnType<typeof useClientStore>
   readonly t: BotRoomsTranslate
   readonly notify: ReturnType<typeof useToast>['notify']
 }): ReactNode {
   const jump = async (): Promise<void> => {
+    props.store.expandClearPost(props.roomId, props.replyTo.postId)
     if (!(await scrollToPost(props.replyTo.postId))) props.notify(props.t('stream.quoteMissing'), 'info')
   }
   return (
     <button type="button" className="br-quote" data-bot-rooms-quote={props.replyTo.postId} title={props.t('stream.quoteJump')} onClick={() => { void jump() }}>
       <span aria-hidden="true">❝</span>
-      <b>{props.replyTo.name}</b>
+      <b>{props.replyTo.botId === undefined ? props.t('stream.you') : props.replyTo.name}</b>
       <span className="br-quote__excerpt">{props.replyTo.excerpt}</span>
     </button>
   )
@@ -230,10 +297,14 @@ function CatchUpChip(props: {
  * click: `handoff-incomplete` → 「重试交接」 (`handoff.retry`, F31) and `mail-failed` → 「重发」
  * (`item.resend`, F26 / F32). The kind on the post selects the button, never the prose. The host
  * answers an accepted click with a new post (「已交接给 …」 or the next notice), so the button
- * rests after one acceptance; a refusal leaves it clickable and is toasted.
+ * rests after one acceptance; a refusal leaves it clickable and is toasted. A notice at or below the
+ * room's clear point offers no 「重试交接」 (design 004 F13: the host refuses it); 「重发」 is not a turn
+ * retry and stays.
  */
 function SystemPost(props: {
   readonly post: PostDto
+  /** Design 004 F13: false for a post at or below the clear point — no 「重试交接」 button. */
+  readonly retryable: boolean
   readonly store: ReturnType<typeof useClientStore>
   readonly notify: ReturnType<typeof useToast>['notify']
   readonly t: BotRoomsTranslate
@@ -248,10 +319,11 @@ function SystemPost(props: {
       : await runCommand(props.store, props.notify, { type: 'item.resend', itemId: notice.itemId, eventId: notice.eventId }, props.t, props.t('toast.resendSent'))
     if (accepted) setSent(true)
   }
+  const target = quoteTargetOf(post, props.store.getSnapshot().turns, props.store.getSnapshot().bots)
   return (
     <li className="br-sys" data-bot-rooms-post={post.id} data-bot-rooms-notice={notice?.kind}>
       <span>{post.text}</span>
-      {notice !== undefined ? (
+      {notice !== undefined && (props.retryable || notice.kind !== 'handoff-incomplete') ? (
         <button
           type="button"
           className="br-btn br-btn--ghost br-btn--sm"
@@ -260,6 +332,8 @@ function SystemPost(props: {
           onClick={() => { void act() }}
         >{props.t(notice.kind === 'handoff-incomplete' ? 'stream.retryHandoff' : 'stream.resend')}</button>
       ) : null}
+      {/* A turn notice is quoted to the bot whose turn it was (2026-12-18): 「为什么失败」 reaches it. */}
+      <QuoteRow target={target} roomId={post.roomId} store={props.store} t={props.t} inline />
     </li>
   )
 }
