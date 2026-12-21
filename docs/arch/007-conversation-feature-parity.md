@@ -1,7 +1,7 @@
 # 设计 007 · dsh 会话窗口功能盘点与房间复用清单
 
 > 状态：**调研完成，未实现**（2026-12-16）。运行时版本：`@deepseek-ai/dsh` **0.3.0-rc.2**。
-> 路径缩写：`D/` = `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/`；`B/` = `/Users/lizk172/Desktop/个人/机器人聚集地/dsh-bot-rooms/`；`P` = `D/dsh-client-ui-primitives/src/client`；`CH` = `D/dsh-client-ui-chat/src/client`；`CV` = `D/dsh-client-ui-conversation/src/client`。所有行号以 2026-12-16 的文件为准。
+> 路径缩写：`D/` = `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/`；`B/` = `/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/`；`P` = `D/dsh-client-ui-primitives/src/client`；`CH` = `D/dsh-client-ui-chat/src/client`；`CV` = `D/dsh-client-ui-conversation/src/client`。所有行号以 2026-12-16 的文件为准。
 
 ## 0. 一句话与摘要
 

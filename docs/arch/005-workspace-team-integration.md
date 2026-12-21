@@ -33,7 +33,7 @@
 | 三个可执行文件：`workspace-team`（GUI 壳）、`workspace-team-service`（本地服务，Rust）、`workspace-team-agent`（Codex CLI） | `ls -la "/Applications/Workspace Team.app/Contents/MacOS"`：`workspace-team`、`workspace-team-service`、`workspace-team-agent` 均为 arm64 Mach-O |
 | 版本：service `0.1.0`；agent `codex-cli 0.148.0` | `workspace-team-service --version`；`workspace-team-agent --version`（输出 `codex-cli 0.148.0`） |
 | 带 Node 运行时、Python 运行时、浏览器集成脚本、checkpoint worker、drawio/文档渲染工具 | `/Applications/Workspace Team.app/Contents/Resources/{node-runtime,python-runtime,browser-integration,checkpoint-worker,tools}/`；`Resources/tools/*/manifest.json` |
-| 没有 Workspace Team 源码在这个工作区 | `ls /Users/lizk172/Desktop/个人/机器人聚集地` 只有 `dsh-bot-rooms/`、`dsh-bot-rooms-private/`、`dsh-bot-rooms-quote/`、`dsh-bots-插件设计/`、`orca/`、`orca-learning/`；没有 `workspace-team` 源码目录。因此本文对 Workspace Team 的证据是安装包/运行态，不是源码行号 |
+| 没有 Workspace Team 源码在这个工作区 | `ls /Users/<user>/Desktop/个人/机器人聚集地` 只有 `dsh-bot-rooms/`、`dsh-bot-rooms-private/`、`dsh-bot-rooms-quote/`、`dsh-bots-插件设计/`、`orca/`、`orca-learning/`；没有 `workspace-team` 源码目录。因此本文对 Workspace Team 的证据是安装包/运行态，不是源码行号 |
 | PATH 上没有它的 CLI | `command -v codex workspace-team workspace-team-service` 均无；`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin` 下没有 `workspace-team*`；只有 `~/.local/bin/ccb-dev`。`workspace-team-agent` 启动时还打印 “could not create PATH aliases: Operation not permitted”（本沙箱内） |
 | `~/.codex/config.toml` 不存在；生效配置在客户端数据目录 | `ls ~/.codex` 只有 `tmp/`；`workspace-team-service --help` 表明 `--data-root` 默认在客户端数据根；实际生成文件是 `~/Library/Application Support/com.midea.workspace.team/shared/config.toml` |
 

@@ -87,7 +87,7 @@
 ### 3.2 版本约束：0.2.2-rc.3 → <0.4.0 是否稳定
 
 - bot-rooms 声明 `engines.dsh: ">=0.2.2-rc.3 <0.4.0"`（`bot-rooms/package.json:26-29`），现有 client devDependencies 是 `0.3.0-rc.1`（`package.json:73-79`）；当前安装的是 `dsh 0.3.0-rc.2`、`ui-primitives 0.3.0-rc.2`（`dsh/package.json:2-4`；`dsh-client-ui-primitives/package.json:2-4`）。
-- 本机另一份 0.2.3-alpha.4 源码里 `MarkdownText` 的 props 与 0.3.0-rc.2 逐项一致（`/Users/lizk172/Desktop/个人/deepseek-harness/packages/client/ui-primitives/src/client/markdown/MarkdownText.tsx:189-199` 对比安装版 `:189-200`），`MarkdownLabels` 形状也一致（两版的 `render.tsx:40-53`）。
+- 本机另一份 0.2.3-alpha.4 源码里 `MarkdownText` 的 props 与 0.3.0-rc.2 逐项一致（`/Users/<user>/Desktop/个人/deepseek-harness/packages/client/ui-primitives/src/client/markdown/MarkdownText.tsx:189-199` 对比安装版 `:189-200`），`MarkdownLabels` 形状也一致（两版的 `render.tsx:40-53`）。
 - **未验证**：`0.2.2-rc.3` 这一引擎下限版本不在本机，无法实测 `MarkdownText` 的该版本存在性与 props 细节。`MarkdownText` 是随 DSH 发布的内部 API（`@deepseek-ai/dsh-client-ui-primitives` 的版本跟 DSH 同步），不是独立 semver 库。
 - **建议**：实现时二选一并在 PR 里写死：(a) 把 `engines.dsh` 下限收窄到已验证的 `>=0.3.0-rc.1 <0.4.0`；或 (b) 保留现范围但加一条最低版本冒烟测试/启动检查。无论哪种，都在客户端里**不要动态 import**：静态 import 在旧版本缺导出时会直接激活失败（本方案不打算做双路径降级）。
 - 新增依赖：只在 `devDependencies` 加 `@deepseek-ai/dsh-client-ui-primitives`（与其它 dsh client devDeps 同版本线，当前 `0.3.0-rc.1`），用于类型与构建；运行时由 dsh 安装目录的基线模块响应，不新增 npm 运行时依赖，也不改 `dsh.client.external`。
@@ -214,5 +214,5 @@
 - `dsh-client-ui-chat/src/client/apply.ts:293-307`（openFile / openExternalLink 的实际实现）
 
 **旧版本对照（工作区源码 0.2.3-alpha.4）**
-- `/Users/lizk172/Desktop/个人/deepseek-harness/packages/client/ui-primitives/src/client/markdown/MarkdownText.tsx:189-199`（props 与安装版一致）
+- `/Users/<user>/Desktop/个人/deepseek-harness/packages/client/ui-primitives/src/client/markdown/MarkdownText.tsx:189-199`（props 与安装版一致）
 - 同目录 `render.tsx:40-53`（`MarkdownLabels` 形状一致）
