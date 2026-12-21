@@ -4,7 +4,8 @@
  * (`system/init` → `assistant` → `result`) according to `--mode`. `--record <path>` writes the
  * argv it saw and the stdin lines so a test can assert on them. Never calls a model.
  *
- * Modes: echo (default) · tool · fail · crash · crash-after-init · bad:<n> · hang · late-init (init + result only after SIGTERM,
+ * Modes: echo (default) · tool · tool-pair (design 008 S4: paired tool_use / tool_result frames, a sub-agent tool_use, a
+ * token across the detail cut) · fail · crash · crash-after-init · bad:<n> · hang · late-init (init + result only after SIGTERM,
  * a graceful CLI flushing on the host's abort) · control ·
  * resume-miss (fails like the real CLI when `--resume` names a session that has no transcript) ·
  * leak-token (prints the env token to stderr and exits 2) · leak-token-split (the same, written to stderr in two
@@ -204,6 +205,18 @@ rl.on('close', () => {
     out({ type: 'system', subtype: 'init', session_id: 'sess-child', parent_tool_use_id: 'toolu_1' })
     assistant([{ type: 'text', text: 'INNER (a sub-agent frame, not the reply)' }], { parent_tool_use_id: 'toolu_1', session_id: 'sess-child' })
     assistant([{ type: 'thinking', thinking: 'let me think', signature: 'opaque-signature-value' }])
+  }
+  if (mode === 'tool-pair') {
+    // Design 008 S4: a paired Read, a sub-agent frame with a tool_use of its own (a heartbeat, never a line), then a
+    // Bash whose long command carries the env token across the 120-code-unit cut and fails, and one short token command.
+    toolUse('toolu_1', 'Read', { file_path: 'src/app/index.ts' })
+    toolResult('toolu_1', 'export {}', false)
+    toolUse('toolu_sub', 'Bash', { command: 'inner' }, { parent_tool_use_id: 'toolu_1', session_id: 'sess-child' })
+    const token = process.env.DSH_BOT_ROOMS_TOKEN ?? 'none'
+    toolUse('toolu_2', 'Bash', { command: `${'a'.repeat(115)}${token} tail` })
+    toolResult('toolu_2', 'boom', true)
+    toolUse('toolu_3', 'Bash', { command: `echo ${token} done` })
+    toolResult('toolu_3', 'ok', false)
   }
   assistant([{ type: 'text', text: `Part one for ${prompt}` }])
   if (mode === 'tool') assistant([{ type: 'text', text: 'after the tool' }])

@@ -14,14 +14,16 @@ import {
   buildTurnBody, catchUpLines, cutTailAtCodeUnits, fitCatchUp, operationIdFor,
   type ItemStatus, type Post, type RoomMessage, type Turn, type TurnBodyInput, type TurnState, type TurnTrigger,
 } from '../../shared/domain/index.ts'
+import { causeOf } from '../backends/process.ts'
 import type { BotsFacade, ReserveOptions, TurnsFacade, TurnSettlement } from '../facade.ts'
 import { newId } from '../ids.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type HistoryReader, type QuestionOutcome, type TurnInput,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type HistoryReader, type QuestionOutcome, type TurnActivityEvent, type TurnInput,
 } from '../ports.ts'
 import { toTurn, turnKey, type Storage, type TurnRecord } from '../storage/index.ts'
 import { withStorageRetry, type Sleeper, type RetryOptions } from '../storage/retry.ts'
+import { createActivityRing, type ActivityRing } from './activity.ts'
 
 export interface MailInfo {
   readonly type: 'handoff' | 'handoff_result'
@@ -60,6 +62,8 @@ export interface TurnsDeps {
   readonly onSessionClosed?: ((botId: string, roomId: string) => Promise<void>) | undefined
   /** F2 budget override (tests); default `LIMITS.turnRunMaxMs`. */
   readonly turnRunMaxMs?: number | undefined
+  /** Design 008 K2: the absolute ceiling of one delivery (the plugin config `turns.maxWallMs`); default `LIMITS.turnWallMaxMs`. Any value is taken; the timers are clamped to `MAX_TIMER_MS` and recompute on fire. */
+  readonly turnWallMaxMs?: number | undefined
   /** Design 003 R0: sessions open at once, plugin-wide (the plugin config `sessions.maxOpen`); default `LIMITS.sessionsOpenMax`, 0 = no limit. */
   readonly maxOpenSessions?: number | undefined
   readonly now?: (() => number) | undefined
@@ -150,9 +154,26 @@ export interface TurnsModule extends TurnsFacade {
 interface Runtime {
   readonly controller: AbortController
   readonly deliveredAt: number
+  /** Design 008 K1: the last activity signal, initially `deliveredAt`; the idle deadline is this + `turnRunMaxMs`, reset to now when a pause ends (N2). */
+  lastActivityAt: number
   pausedMs: number
   pausedSince: number | undefined
   timer: ReturnType<typeof setTimeout> | undefined
+}
+
+/**
+ * Design 008 K5: a turn's activity ring, created on its turn's first signal (F1) and keyed by operationId —
+ * not on `Runtime`, which is deleted when the delivery returns while the ring outlives it for the summary.
+ * `flushTimer` / `pushedAt` belong to the push throttle (K7); the ring is frozen at settlement (N5) and
+ * evicted by the per-session LRU (N7).
+ */
+interface ActivityEntry {
+  readonly botId: string
+  readonly roomId: string
+  readonly ring: ActivityRing
+  flushTimer: ReturnType<typeof setTimeout> | undefined
+  /** Host clock of the last board push; 0 = none yet, so the first line goes out at once. */
+  pushedAt: number
 }
 
 interface ResolverEntry {
@@ -174,6 +195,14 @@ const QUESTION_TURN_ENDED: QuestionOutcome = { kind: 'denied', message: 'the tur
 
 const TERMINAL: readonly TurnState[] = ['done', 'failed', 'cancelled', 'unknown']
 
+/**
+ * The longest delay Node arms a timer with: above 2^31 − 1 ms it warns and fires at once, so a ceiling of
+ * "effectively none" (a `turnWallMaxMs` ≥ 24.8 days) would turn the re-arm into a millisecond spin. Both timer
+ * sites recompute from the clock when they fire, so the real deadline survives the clamp; `Config.turns.maxWallMs`
+ * is bounded by the same number.
+ */
+export const MAX_TIMER_MS = 2 ** 31 - 1
+
 export function createTurns(deps: TurnsDeps): TurnsModule {
   const table = deps.storage.turns
   const now = deps.now ?? (() => Date.now())
@@ -181,6 +210,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const retry: RetryOptions = { sleep: deps.sleep }
   const log = deps.log ?? (() => undefined)
   const turnRunMaxMs = deps.turnRunMaxMs ?? LIMITS.turnRunMaxMs
+  const turnWallMaxMs = deps.turnWallMaxMs ?? LIMITS.turnWallMaxMs
 
   let pending = 0
   let disposed = false
@@ -220,6 +250,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   /** Turns waiting for a session slot while every open session is busy; one is woken per release. */
   const capacityWaiters: Array<() => void> = []
   const runtime = new Map<string, Runtime>()
+  /** Design 008 K5: the activity rings by operationId — host memory only (N3); `arm` reads `openCount` here. */
+  const activity = new Map<string, ActivityEntry>()
+  /** Design 008 N7 / §4.1 ⑧: each session key's rings in creation order (oldest first, the running one included). */
+  const historyOf = new Map<string, string[]>()
   /** F17 startup replay: at most `replayConcurrencyMax` replayed turns are in flight at once. */
   let replayQueue: Turn[] = []
   const replaying = new Set<string>()
@@ -348,19 +382,62 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     }
   }
 
-  /* ------------------------------------------------------------------ running time (F2 / C11) */
+  /* ------------------------------------------------------------------ running time (F2 / C11, design 008 K1 / K2) */
 
-  function startTimer(operationId: string, record: TurnRecord): void {
+  /** The two deadlines of a delivery, both per attempt (never `record.runningMs`): the idle one is void while a tool is open (N1b), the wall ceiling never is. */
+  function deadlinesOf(operationId: string, state: Runtime): { readonly remaining: number; readonly idleLeft: number; readonly wallLeft: number } {
+    const at = now()
+    const elapsed = at - state.deliveredAt - state.pausedMs - (state.pausedSince === undefined ? 0 : at - state.pausedSince)
+    const open = activity.get(operationId)?.ring.openCount() ?? 0
+    const idleLeft = open > 0 ? Infinity : turnRunMaxMs - (at - state.lastActivityAt)
+    const wallLeft = turnWallMaxMs - elapsed
+    return { remaining: Math.max(0, Math.min(idleLeft, wallLeft)), idleLeft, wallLeft }
+  }
+
+  /**
+   * Arms the turn's timer for whichever deadline comes first. A signal never re-arms (thousands of heartbeats
+   * would each pay a clear + set); the callback recomputes once instead — a signal moved the idle deadline on,
+   * or an open tool made it infinite — so the number of recomputations equals the number of expiries.
+   * The one re-arm from outside is `touch` when the last open tool closes (the timer may sit on the ceiling).
+   */
+  function arm(operationId: string, record: TurnRecord): void {
     const state = runtime.get(operationId)
     // A delivery whose turn already ended (`cancelRoom` / `cancelBot` settle before it returns) gets no new timer.
     if (state === undefined || TERMINAL.includes(record.state)) return
-    const elapsed = now() - state.deliveredAt - state.pausedMs - (state.pausedSince === undefined ? 0 : now() - state.pausedSince)
-    const remaining = Math.max(0, turnRunMaxMs - record.runningMs - elapsed)
+    if (state.timer !== undefined) clearTimeout(state.timer)
+    state.timer = undefined
+    // An aborted delivery is ending on its own (the adapter is still draining frames): a timer here could only
+    // abort again and log a second `turn.timeout` whose cause contradicts the settlement that the first abort fixed.
+    if (state.controller.signal.aborted) return
+    const { remaining, idleLeft, wallLeft } = deadlinesOf(operationId, state)
+    // F7: a resume after the ceiling passed (or a budget of 0) ends the delivery at once, without a timer.
+    if (remaining <= 0) {
+      expire(operationId, record, idleLeft, wallLeft)
+      return
+    }
     state.timer = setTimeout(() => {
-      log('turn.timeout', { operationId })
-      state.controller.abort('timeout')
-    }, remaining)
+      state.timer = undefined
+      const current = recordOf(operationId)
+      if (current === undefined || TERMINAL.includes(current.state)) return
+      arm(operationId, current)
+    }, Math.min(remaining, MAX_TIMER_MS))
     state.timer.unref?.()
+  }
+
+  function expire(operationId: string, record: TurnRecord, idleLeft: number, wallLeft: number): void {
+    const state = runtime.get(operationId)
+    if (state === undefined) return
+    // K12: the abort reason tells the two deadlines apart — `'timeout'` is the idle budget (today's reason), `'ceiling'` the wall limit.
+    const cause = wallLeft <= idleLeft ? 'ceiling' : 'idle'
+    log('turn.timeout', { operationId, botId: record.botId, roomId: record.roomId, cause })
+    state.controller.abort(cause === 'idle' ? 'timeout' : 'ceiling')
+  }
+
+  /** Whether the turn still waits on a card (an approval or a question) — the pause goes on until the last one is answered. */
+  const hasPendingCard = (operationId: string): boolean => {
+    for (const entry of resolvers.values()) if (entry.turnOpId === operationId) return true
+    for (const entry of questions.values()) if (entry.turnOpId === operationId) return true
+    return false
   }
 
   function pauseTimer(operationId: string): void {
@@ -374,13 +451,120 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   function resumeTimer(operationId: string): void {
     const state = runtime.get(operationId)
     if (state === undefined) return
+    // N2 / F6: a second card of the same turn keeps the pause its first card began — answering one of two must
+    // not arm an idle timer while the agent is still blocked on the other.
+    if (hasPendingCard(operationId)) return
     if (state.pausedSince !== undefined) {
       state.pausedMs += now() - state.pausedSince
       state.pausedSince = undefined
+      // N2 / F6: waiting for the human is not silence — the signals that came during the pause do not shorten the window.
+      state.lastActivityAt = now()
     }
     const record = recordOf(operationId)
-    if (record !== undefined) startTimer(operationId, record)
+    if (record !== undefined) arm(operationId, record)
   }
+
+  /**
+   * Design 008 §4.1 ②: one activity signal — the ring is created lazily (a backend that never signals has none,
+   * F1), the idle clock moves, tool events feed the ring. Only the close of the last open tool re-arms.
+   */
+  function touch(operationId: string, record: TurnRecord, state: Runtime, event: TurnActivityEvent): void {
+    const at = now()
+    let entry = activity.get(operationId)
+    if (entry === undefined) {
+      entry = { botId: record.botId, roomId: record.roomId, ring: createActivityRing(state.deliveredAt, LIMITS.turnActivityStepsMax, LIMITS.turnActivityTextMax), flushTimer: undefined, pushedAt: 0 }
+      activity.set(operationId, entry)
+      admitRing(operationId, record)
+    }
+    state.lastActivityAt = at
+    const openBefore = entry.ring.openCount()
+    if (entry.ring.push(event, at)) schedulePush(operationId)
+    // N1b: with the last tool closed the idle deadline applies again, so a timer parked on the ceiling must be
+    // re-armed now. Never during a pause (F6): the timer is deliberately down until the human answers.
+    if (state.pausedSince === undefined && openBefore > 0 && entry.ring.openCount() === 0) arm(operationId, record)
+  }
+
+  /* ------------------------------------------------------------------ activity ring lifecycle (design 008 §4.1 ⑤⑥⑧) */
+
+  const clearFlushTimer = (entry: ActivityEntry): void => {
+    if (entry.flushTimer !== undefined) clearTimeout(entry.flushTimer)
+    entry.flushTimer = undefined
+  }
+
+  /** The ring and its pending push leave; so does its place in the session key's history. No push here. */
+  function dropRing(operationId: string): void {
+    const entry = activity.get(operationId)
+    if (entry === undefined) return
+    clearFlushTimer(entry)
+    activity.delete(operationId)
+    const key = keyOf(entry.botId, entry.roomId)
+    const history = historyOf.get(key)
+    if (history === undefined) return
+    const at = history.indexOf(operationId)
+    if (at >= 0) history.splice(at, 1)
+    if (history.length === 0) historyOf.delete(key)
+  }
+
+  /**
+   * N7 / §4.1 ⑧: a new ring joins the end of its session key's history; past the bound the oldest ring goes,
+   * and its turn — when its record is still there — gets exactly one more board event, now without an
+   * activity (the client drops the old summary; `flush` skips a record `purgeOrphans` deleted, F11b).
+   */
+  function admitRing(operationId: string, record: TurnRecord): void {
+    const key = keyOf(record.botId, record.roomId)
+    let history = historyOf.get(key)
+    if (history === undefined) {
+      history = []
+      historyOf.set(key, history)
+    }
+    history.push(operationId)
+    if (history.length <= LIMITS.turnActivityHistoryMax) return
+    const oldest = history.shift()
+    if (oldest === undefined) return
+    dropRing(oldest)
+    flush(oldest)
+  }
+
+  /**
+   * K7: the first line goes out at once, then at most one push per `progressCoalesceMs`; the rest wait for the
+   * remainder on one timer per turn. A push already waiting stands (the newest state goes out with it).
+   */
+  function schedulePush(operationId: string): void {
+    const entry = activity.get(operationId)
+    if (entry === undefined || entry.flushTimer !== undefined) return
+    const wait = LIMITS.progressCoalesceMs - (now() - entry.pushedAt)
+    if (wait <= 0) {
+      flush(operationId)
+      return
+    }
+    entry.flushTimer = setTimeout(() => { flush(operationId) }, wait)
+    entry.flushTimer.unref?.()
+  }
+
+  function flush(operationId: string): void {
+    const entry = activity.get(operationId)
+    if (entry !== undefined) {
+      clearFlushTimer(entry)
+      entry.pushedAt = now()
+    }
+    const record = recordOf(operationId)
+    // F11b: the record is gone (`purgeOrphans`) — a push would only mark the client dirty for a 400 refetch.
+    if (record === undefined) return
+    notify(operationId, record.state)
+  }
+
+  /**
+   * N5: the ring freezes once (the ring keeps the first `ranMs`), its pending push goes with it (F11) — the
+   * terminal event that follows the settlement carries the frozen ring itself. No ring, nothing to do (F1).
+   */
+  function freezeRing(operationId: string, ranMs: number | undefined, turnDone: boolean): void {
+    const entry = activity.get(operationId)
+    if (entry === undefined) return
+    clearFlushTimer(entry)
+    entry.ring.freeze(ranMs, turnDone)
+  }
+
+  const pausedMsOf = (state: Runtime, at: number): number => state.pausedMs + (state.pausedSince === undefined ? 0 : at - state.pausedSince)
 
   /* ------------------------------------------------------------------ backends */
 
@@ -461,6 +645,24 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         // Turn sessions have no progress card in v1 (worker cards come from dispatch).
         return Promise.resolve()
       },
+      onActivity: (event) => {
+        // The port is synchronous and must never throw into the adapter (K4): a bug here is logged, not propagated.
+        try {
+          // The session's slot is the owner (a request names no turn); a turn that already ended owns nothing (F9).
+          const target = ownerOf(botId, roomId, '')
+          if (target === undefined) return
+          const state = runtime.get(target.operationId)
+          if (state === undefined) {
+            // F10: `delivered` without a runtime is the normal window between the delivery's return and the executor's
+            // settle — silent. `reserved` means the signal found a turn that was never delivered to: worth a log line.
+            if (target.state === 'reserved') log('turn.activityOrphan', { operationId: target.operationId, botId, roomId, type: event.type })
+            return
+          }
+          touch(target.operationId, target, state, event)
+        } catch (error) {
+          log('turn.activityFailed', { botId, roomId, type: event.type, reason: causeOf(error) })
+        }
+      },
     }
   }
 
@@ -492,12 +694,13 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         continue
       }
       // #8: the wait has its own bound. The turn timer only starts at delivery, so a turn waiting here relied on
-      // the busy sessions ending; a delivery that never leaves its adapter would wait for ever. The budget is the
-      // turn's own (`turnRunMaxMs`); the turn then fails like an open that could not get a session, and is retryable.
-      const remaining = turnRunMaxMs - (now() - waitStartedAt)
+      // the busy sessions ending; a delivery that never leaves its adapter would wait for ever. The bound is the
+      // wall ceiling (design 008 K11): a busy session may legitimately hold its slot until then, however active;
+      // the turn then fails like an open that could not get a session, and is retryable.
+      const remaining = turnWallMaxMs - (now() - waitStartedAt)
       if (remaining <= 0) {
-        log('backend.sessionWaitTimeout', { operationId, open: sessions.size, waitMs: turnRunMaxMs })
-        throw new BackendOpenError('config', false, `no session slot freed within ${String(turnRunMaxMs)} ms (${String(sessions.size)} open, all busy)`)
+        log('backend.sessionWaitTimeout', { operationId, open: sessions.size, waitMs: turnWallMaxMs })
+        throw new BackendOpenError('config', false, `no session slot freed within ${String(turnWallMaxMs)} ms (${String(sessions.size)} open, all busy)`)
       }
       await new Promise<void>((resolve) => {
         const wake = (): void => {
@@ -507,7 +710,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
           if (at >= 0) capacityWaiters.splice(at, 1)
           resolve()
         }
-        const timer = setTimeout(wake, remaining)
+        const timer = setTimeout(wake, Math.min(remaining, MAX_TIMER_MS))
         capacityWaiters.push(wake)
       })
     }
@@ -642,6 +845,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       return false
     }
     releasePending(1)
+    // N7 / §4.1 ⑧: a retry of the same turn drops the previous attempt's ring here, without a push — the
+    // `delivered` notify below is its replacement. Rings of the session's other turns stay.
+    dropRing(turn.operationId)
     notify(turn.operationId, 'delivered')
     log('turn.delivered', { operationId: turn.operationId, botId: turn.botId })
     return true
@@ -684,9 +890,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     if (session === undefined) return
     if (!(await markDelivered(turn))) return
     const controller = new AbortController()
-    runtime.set(turn.operationId, { controller, deliveredAt: now(), pausedMs: 0, pausedSince: undefined, timer: undefined })
+    const deliveredAt = now()
+    runtime.set(turn.operationId, { controller, deliveredAt, lastActivityAt: deliveredAt, pausedMs: 0, pausedSince: undefined, timer: undefined })
     const record = recordOf(turn.operationId)
-    if (record !== undefined) startTimer(turn.operationId, record)
+    if (record !== undefined) arm(turn.operationId, record)
     let settlement: TurnSettlement
     try {
       const result = await session.deliver(input(turn), controller.signal)
@@ -694,8 +901,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     } catch (error) {
       if (error instanceof TurnCancelled || controller.signal.aborted) {
         const reason = error instanceof TurnCancelled ? error.cause : String(controller.signal.reason)
-        // F2: a timeout is a failure of the turn (error light, retryable), not a human cancel.
-        settlement = controller.signal.reason === 'timeout' ? { kind: 'failed', reason: 'timeout' } : { kind: 'cancelled', reason }
+        // F2 / K12: a timeout — the idle budget (`timeout`) or the wall ceiling (`ceiling`) — is a failure of the
+        // turn (error light, retryable), not a human cancel.
+        const timedOut = controller.signal.reason === 'timeout' ? 'timeout' : controller.signal.reason === 'ceiling' ? 'ceiling' : undefined
+        settlement = timedOut === undefined ? { kind: 'cancelled', reason } : { kind: 'failed', reason: timedOut }
       } else if (error instanceof TurnFailed) {
         settlement = { kind: 'failed', reason: error.reason }
       } else {
@@ -703,6 +912,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       }
     }
     const state = runtime.get(turn.operationId)
+    // §4.1 ⑥: this attempt's running time is readable only while the runtime exists — the executor's `settle`
+    // comes after (rooms), so the done summary's `ranMs` is fixed here, pauses excluded.
+    if (state !== undefined) {
+      const at = now()
+      freezeRing(turn.operationId, at - state.deliveredAt - pausedMsOf(state, at), settlement.kind === 'done')
+    }
     runtime.delete(turn.operationId)
     if (state?.timer !== undefined) clearTimeout(state.timer)
     const current = recordOf(turn.operationId)
@@ -746,6 +961,11 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         // otherwise take the turn for a delivery still inside the adapter and keep the slot for it.
         const crashed = runtime.get(turn.operationId)
         if (crashed?.timer !== undefined) clearTimeout(crashed.timer)
+        // §4.1 ⑥: a crashed delivery ends its turn — lines still running close as failed (F12), with the time so far.
+        if (crashed !== undefined) {
+          const at = now()
+          freezeRing(turn.operationId, at - crashed.deliveredAt - pausedMsOf(crashed, at), false)
+        }
         runtime.delete(turn.operationId)
         const reason = String(error)
         void settle(turn.operationId, { kind: 'failed', reason }, { countAttempt: true })
@@ -788,6 +1008,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     }
     freeSlot(keyOf(record.botId, record.roomId), record.operationId)
     answerCardsOf(record.operationId)
+    dropRing(record.operationId)
     if (record.state === 'reserved') releasePending(1)
   }
 
@@ -800,7 +1021,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const reserved = record.state === 'reserved'
     const state = runtime.get(operationId)
     const at = now()
-    const paused = state === undefined ? 0 : state.pausedMs + (state.pausedSince === undefined ? 0 : at - state.pausedSince)
+    const paused = state === undefined ? 0 : pausedMsOf(state, at)
     const runningMs = record.runningMs + (state === undefined ? 0 : Math.max(0, at - state.deliveredAt - paused))
     // The timer stops here; the runtime entry of a delivery that is still inside the adapter stays until
     // `deliver` returns (it is what tells the end of this function to leave the slot to that delivery).
@@ -835,6 +1056,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     if (!written) return
     if (reserved) releasePending(1)
     answerCardsOf(operationId)
+    // §4.1 ⑥ / F11: only a settlement that beat the delivery's return (cancelRoom / cancelBot) still finds running
+    // lines — they close as failed here; the `ranMs` a done turn got in `deliver` is kept. A pending push dies
+    // here, so the terminal event below is the one that carries the frozen ring.
+    freezeRing(operationId, undefined, settlement.kind === 'done')
     notify(operationId, settlement.kind)
     // F17: a replayed turn that ended frees its replay slot for the next one.
     if (replaying.delete(operationId)) admitReplay()
@@ -1032,6 +1257,11 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
     refuseRetryBeforeClear,
 
+    // Design 008 K5 / K6: a fresh copy each call — the caller may hold it while the ring moves on; frozen once
+    // the turn ended (N5), absent for a turn that never signalled, was evicted (N7) or predates this process (N3).
+    activityOf: (operationId) => activity.get(operationId)?.ring.snapshot(),
+    updatedAtOf: (operationId) => recordOf(operationId)?.updatedAt,
+
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -1141,6 +1371,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         releaseCapacity()
         await cached.session.cancel('bot removed').catch((error: unknown) => { log('backend.cancelFailed', { botId, roomId: cached.roomId, reason: String(error) }) })
       }
+      // Design 008 §4.1 ⑧ / F17: the bot's summaries go with it. `forgetSession` (removeMember, clearHistory) keeps
+      // them on purpose — the folded-away replies keep their summaries, bounded by the LRU and gone on restart.
+      for (const [operationId, entry] of [...activity]) if (entry.botId === botId) dropRing(operationId)
     },
 
     async forgetSession(botId, roomId) {
@@ -1169,6 +1402,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         if (key.endsWith(`\u0000${roomId}`)) forget(key)
       }
       for (const botId of botIds) await forgetStored(botId, roomId)
+      // Design 008 §4.1 ⑧ / F17: every ring of the room goes with it, whatever bot holds it.
+      for (const [operationId, entry] of [...activity]) if (entry.roomId === roomId) dropRing(operationId)
     },
 
     get: (operationId) => {
@@ -1252,6 +1487,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       // Every waiting open wakes, sees the dispose, and ends without opening (design 003 R0).
       for (const wake of capacityWaiters.splice(0)) wake()
       pending = 0
+      // Design 008 N3 / F16: the rings are this process's only — their pending pushes die with them.
+      for (const operationId of [...activity.keys()]) dropRing(operationId)
+      historyOf.clear()
     },
   }
 

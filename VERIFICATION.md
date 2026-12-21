@@ -522,6 +522,63 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 修复 | 测试 | 独立验证 |
 |---|---|---|
 | #7 清空时删会话 id 的写失败不再被吞（三层吞错全去掉；夹具改走真实注册表） | `tests/app/clear-history-storage.test.ts`：写失败 → 重试预算次 → 503、无清空点；`room.remove` 提交点后同类失败 → 继续 R3–R5、重启后清孤儿收；成员无行不算失败 | 第一轮 FAIL（注册表层吞错让修复成死代码、`remove` 的 `forgetRoom` 无保护）→ 修后第二轮 PASS；变异：注册表再加吞错 → 失败 |
-| #8 等会话名额以 `turnRunMaxMs` 为上限 | `tests/turns/session-cap.test.ts`「the capacity wait has its own bound」 | PASS；对抗探针：两个等待者、释放落在第一个的结算窗口内 → 第二个被唤醒、无双重投放、无残留唤醒 |
+| #8 等会话名额以 `turnRunMaxMs` 为上限（设计 008 K11 后改为天花板 `turnWallMaxMs`，见下节与 `DECISIONS.md` E-3） | `tests/turns/session-cap.test.ts`「the capacity wait has its own bound」 | PASS；对抗探针：两个等待者、释放落在第一个的结算窗口内 → 第二个被唤醒、无双重投放、无残留唤醒 |
 
 非真实全量 711 / 711。这两处是后台改动，桌面客户端要 ⌘Q 重开才生效。
+
+## 设计 008 · 回合活动行 + 回合后摘要行 + 空闲超时（2026-12-21）
+
+设计 `docs/arch/008-turn-activity-and-idle-timeout.md`，实现决定见 `DECISIONS.md` E。协议 / 主机 / 三个适配器 / 客户端 store 与纯函数由自动化覆盖；**界面这一半（活动行、秒表、摘要行）还没有在真实客户端上看过**，组件在 Node 里也渲染不了（`DECISIONS.md` E.2）。非真实全量 769 / 769，约 15 s；`pnpm typecheck` 0 错；`pnpm build` 通过。S1–S5 每片的关键实现都做过变异验证（S1 配置键、S2 配对 / 先截后 redact / open 表、S3a touch / 暂停守卫 / open 分支 / 归零重臂、S3b 冻结位置 / 节流 / LRU / 重试删环、S4 `user` 帧分支、S5 条目选择器 / `since` 秒表 / 重取沿用 activity，去掉即对应用例失败）。
+
+### 自动化覆盖了什么
+
+| 不变量 / 失败路径 | 测试 | 覆盖 |
+|---|---|---|
+| N3 / K6：`TurnBoardEntryDto.activity?` 是加法；旧条目（无 activity）在 SSE 事件与 `/state` 里逐字不变，wire 不带 `{}` / `undefined` | `tests/protocol/turn-activity.test.ts`、`tests/api/routes.test.ts` | 无 activity 可解析且不出现该键；活环（无 ranMs）与冻结环（有 ranMs）都能往返；形状必填项；旧客户端不剥离别的键；`/state` 与 SSE 两个出口在无环时不带键、`activityOf` 为 undefined |
+| N4：≤ 50 行；每行整行 ≤ 120 **UTF-16 码元**（zod `.max()` 数码点，DTO 另有 `.refine` on `.length`） | `tests/protocol/turn-activity.test.ts`、`tests/turns/activity.test.ts`、`tests/backends/tool-detail.test.ts` | 第 51 步被拒、恰 50 通过且 dropped / toolCalls 继续计数；恰 120 码元的 emoji 行通过、121 被拒；host 按图元截到 120 码元（detail 预算 = 120 − 前缀）、不截半个图元 / 不留孤代理；`cutByGrapheme` 孤代理 / 短文本；`toolLineOf` 空 detail 无分隔符、长名字自身被截；`progressLine` 与 worker 卡文本逐字相同 |
+| N5：冻结关闭 running 行、清空 open 表、幂等（先到者定）、冻结后忽略一切信号 | `tests/turns/activity.test.ts`、`tests/turns/turn-idle.test.ts` (e) | done / failed 按回合终态关闭；第一次的 ranMs 与结果留下；结算后的信号不改 `activityOf`，delivered 且 runtime 已删的窗口与终态之后的信号都静默、**不**打 `turn.activityOrphan` |
+| N6：一条工具行一个 callId；找不到开行的 end 丢弃；空 id 的开行互不相配、空 id 的 end 丢弃；open 表独立于可见行 | `tests/turns/activity.test.ts` | start / end 配对、二次 end 忽略；未知 callId 不加行不计数；空 id 并行开行各自独立；open 2 关 1 → 1；行被上限裁掉后 end 仍减回 0；冻结后恒 0 |
+| F5：redact → 去不可见 → 截 | `tests/turns/activity.test.ts`、`tests/backends/claude-stream-json.test.ts`、`tests/backends/tool-detail.test.ts`、`tests/cli-acp/cli-acp.test.ts` | 截断落在 token 内时变 `[token]` 整体替换、无半截 token（先截后 redact 的变异会把 `tk-00` / `sk-live-` 漏出来）；`Intl.Segmenter` 按图元；**名字那一半也由 `toolLineOf` 折平**（U+202E / 零宽 / 换行不进环，全不可见的名字读 `other`；变异 `flatLine(name)` → `name` 即两处失败）；**cli-acp 按 ACP 子进程的 token redact `title` 与 `rawInput`**（假服务器 `--token-in-tool` 把 token 回显进 title / command → sink 收到 `[token]`；变异改回恒等函数即失败，E-19） |
+| N1 / F1：无信号的后端截止点与今天逐字相同，没有环 | `tests/app/final-review.test.ts`（原样）、`tests/turns/turn-idle.test.ts` (a) | 投递 + 预算到点 failed `timeout`；`activityOf` 为 undefined |
+| K1：心跳推后截止；到点重算；预算按尝试计 | `tests/turns/turn-idle.test.ts` (b)(c) | 每 20 ms 心跳、预算 60 ms → 活过 150 ms，停后约 60 ms failed `timeout`；预算 60 / 天花板 150、持续心跳 → 约 150 ms failed `ceiling` + 「上限」帖 |
+| N1b / F2 / F2b：工具运行中 = 活着 | `tests/turns/turn-idle.test.ts` (l)(m) | 一次不结束的 tool-start → 静默预算不触发、只在天花板 abort；最后一个 tool-end 把挂在天花板上的计时器重臂到「该 end + 预算」 |
+| N2 / F6：等人不是静默 | `tests/turns/question-card.test.ts`（原样）、`tests/turns/turn-idle.test.ts` (d)、`tests/turns/turn-lifecycle.test.ts` (r) | 挂起期间心跳与工具对都不重臂；回答后预算从恢复时刻起算；**两张卡挂着一个回合：答第一张后 500 ms（> 预算）仍 delivered、无 `turn.timeout`，答第二张后一个预算才 failed `timeout`**（变异去掉 `hasPendingCard` 守卫即失败，E-20） |
+| F7–F8 / K12：两种 abort reason | `tests/turns/turn-idle.test.ts` (c)(l)(m)、`tests/turns/turn-lifecycle.test.ts` (o)(s)、`tests/app/final-review.test.ts` | `'timeout'` → 「N 分钟没有新输出」帖；`'ceiling'` → 「超过运行时长上限」帖；都结算 failed、可重试；日志 `turn.timeout { operationId, botId, roomId, cause }`。到点的 `arm` → `remaining ≤ 0` → 同步 `expire` 分支由 (c)(l)(m) 的每次到期经过；**过天花板后才作答**（暂停不计入天花板）→ `failed 'ceiling'`、cause `ceiling`、作答后 < 280 ms 结束而不是新的 300 ms 静默窗口 (o)；**abort 之后的 tool 对不重臂、`turn.timeout` 只记一次且 cause 与结算一致**（变异去掉 `signal.aborted` 守卫 → 记两次 `['idle','ceiling']`，E-21）(s) |
+| F9 / F10：找不到主人的信号 | `tests/turns/turn-idle.test.ts` (e)、`tests/turns/turn-lifecycle.test.ts` (p) | 终态与 delivered-无-runtime 窗口静默；**`reserved` 的孤儿信号（`forgetSession` + `openGate` 让下一回合卡在开会话）→ 每条信号恰一次 `turn.activityOrphan { operationId, botId, roomId, type }`、不建环，投递后不再记** (p) |
+| F12 / F17 / §4.1 ⑥：失败投递与先结算的取消如何冻结 | `tests/turns/turn-lifecycle.test.ts` (n)(q) | 脚本在 tool-start 后 `TurnFailed` → 终态事件的环带 `ranMs`、running 行按 failed 关闭 (n)；`abortExitMs` 让投递在 abort 后仍留在适配器里，`cancelRoom` 先结算 → 环无 `ranMs`、行 failed，投递返回后的冻结不改它（幂等）(q) |
+| F11 / F11b：结算时 flush timer 挂着；记录被 `purgeOrphans` 删 | `tests/turns/turn-idle.test.ts` (j)(k) | 删记录后对该 opId 不再推；pending flush 随环一起消失 |
+| N7：每 (bot, 房间) 至多 10 条环，LRU + 一次不带 activity 的替换通知；重试在 `markDelivered` 删上一次的环 | `tests/turns/turn-idle.test.ts` (f)(f')(k) | 第 11 条环建立时第 1 回合的 `activityOf` 变 undefined、恰一次不带 activity 的事件、2–10 仍在；同 opId 重试：`reserved` 事件带旧环 → `delivered` 事件不带 → 新环自首个信号起、不多推 |
+| K7：首条立即，其后 ≤ 1 次/秒 | `tests/turns/turn-idle.test.ts` (g) | 1.2 s 内 20 次 tool-start → 该 opId 的活动推送 ≤ 3（首条立即；reserved / markDelivered / 终态事件不是推送，不在计数内） |
+| N3 / F16 / F17：只在内存 | `tests/turns/turn-idle.test.ts` (h)(k) | `h.restart()` 后 `/state` 无 activity；`forgetRoom` / `forgetBot` 清环，`forgetSession` 不清 |
+| §4.1 ⑥：done 回合的 `ranMs` 是本次投递的真实运行时间，终态事件与 `/state` 同值 | `tests/turns/turn-idle.test.ts` (i)(e)(h) | 夹具 100 ms 后返回 → 90–300 ms；冻结环带 ranMs |
+| K2：`Config.turns.maxWallMs` | `tests/scaffold/host-entry.test.ts`、`tests/turns/turn-lifecycle.test.ts` (t) | 默认 = `LIMITS.turnWallMaxMs`、用户值保留、< 60 000 被拒（读 lib/，需先 `pnpm build`）；**> 2^31 − 1 与 `Infinity` 被拒**；天花板 2^32 + 开着的工具 → 到点重臂夹到 `MAX_TIMER_MS`，200 ms 内无 `TimeoutOverflowWarning`、回合仍 delivered（变异去掉夹紧 → 26 条警告，E-22） |
+| K11：等名额上限改读天花板（修订 Z-2） | `tests/turns/session-cap.test.ts`「… fails after the wall ceiling …」 | `turnRunMaxMs 300` 与 `turnWallMaxMs 60` 两个不同的值 → 到 60 ms 失败，证明读的是天花板 |
+| K9 / F13 / F21：stream-json 的信号 | `tests/backends/claude-stream-json.test.ts`（`--mode tool` 与 `--mode tool-pair`） | 每个 `tool_use` 配对其 `tool_result`（`is_error` → failed）；每帧一条心跳、子代理帧只当心跳；token 在截断前 redact；无 `onActivity` 的 sink 对回合零影响；回合路径不再报 `tool: <name>` 进度（progress 为空）；worker 进度用例不动 |
+| K9 / F13 / F21：cli-acp 的信号 | `tests/cli-acp/cli-acp.test.ts` | 每个 update 一条心跳（含 chunk）；`tool_call` 开行、detail 来自 `rawInput`；completed 关行；`progressOf` 输出不变；纯映射表（failed / in_progress / 无 id / 只有 name）；worker sink 收不到任何活动 |
+| K9 / F21：dsh-agent 的信号 | `tests/backends/dsh-agent-activity.test.ts` | `tool/call` 开行（解析后的 arguments 作 detail）、`tool/result` 关行（isError / error → failed）、其它事件心跳、回复正文照旧读到；别的会话（worker / 别的 bot）的事件不触发；无 `onActivity` 或抛错的 sink 不让回合失败 |
+| 客户端纯函数 | `tests/client-infra/activity-model.test.ts` | `formatDuration` 三档 / 向下取整 / 负数钳 0；秒表读 `activity.startedAt` 不读 `since`；摘要部件六种组合；**只流文本的回合（`toolCalls: 0`）failed / cancelled 不出摘要行、done 仍出「已完成，用时 N」；`hasStepList` 对无行的环为 false**（E-24）；失败回合索引的数组引用稳定、只变动的帖变 |
+| 客户端 store / SSE 出口 | `tests/client-infra/store-reducer.test.ts`、`tests/client-infra/locale.test.ts`、`tests/client-infra/subscribe.test.ts` | 带 activity 的事件整条替换、不带 activity 的替换通知摘掉环、重取沿用上一条的 activity、推送后 `startedAt` 不变、`selectTurnEntry` 是稳定的 Map 读；zh / en 17 个键齐全、占位符一致；SSE 条目的 `updatedAt` 经 `TurnsFacade.updatedAtOf` 读存量时钟（E-23） |
+
+### 待用户在真实客户端验证
+
+先 ⌘Q 完全退出应用再打开（后台一半改了：计时器、环、三个适配器；刷新页面不够）。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 ▶ | @ 一个 claude-code / ccb-dev bot 做一件要用几个工具的事（如「读一下 README 再统计 src 行数」） | 原来的「{name} 思考中」被活动块取代：`● {name} 正在工作 · 第 N 步 · 42 秒`（标题微光），下面逐工具一行 `✓ Read · README.md`、`▸ Bash · wc -l src/**`（running ▸ / done ✓ / failed ✕），默认展开 |
+| 2 ⏱ | 回合运行期间盯着秒表 | 秒表按秒走、在每秒一次的推送之间**不归零**（若每次推送都跳回 0 秒 = 秒表读了 `since`，E-16） |
+| 3 ▾ | 点活动块的标题 | 收起只剩标题一行、chevron 翻转；再点展开，步骤列表回来；切换过程中秒表不跳 |
+| 4 📌 | 等回合完成 | 活动块消失，回复帖**上方**出一行摘要 `已完成，用时 N 秒 · N 次工具调用`（引用块与 meta 行之上）；默认收起，点一下展开同一份步骤列表，再点收起 |
+| 5 ✕ | 让一个回合失败（如 @ 一个没配好的 bot，或让它跑一个必然失败的工具后出错） | 回合通知帖开头一行 `处理失败 · N 步`，点开可回看步骤，失败的行是 ✕ |
+| 6 ⏰ 静默 | 把插件配置 `turns.maxWallMs` 调到最小（60000）后：让一个回合超过 60 s 仍在产出（长任务） | 60 s 后回合失败，通知帖「…已超时取消（超过运行时长上限），可点「重试」」。另：一个 bot 在 30 分钟内不产出任何东西（如后端卡住）→「…已超时取消（30 分钟没有新输出），可点「重试」」——旧的「分钟内未回复」字样不再出现 |
+| 7 ▸ 长工具 | 让 bot 跑一个 ≥ 30 分钟的命令（如长测试 / `sleep 1800`） | 活动行上 `▸ Bash · …` 一直 running，回合**不**在 30 分钟处被杀（工具运行中 = 活着，E-2）；命令结束后照常回复 |
+| 8 🧪 可选 | 一个 ≥ 50 帖的房间，回合运行时打开 React Profiler 录制 | 每秒一次推送只重渲 Stream 与活动块，bot 帖的 `Message` **不**重渲（E-17）；Stream 自身重渲是已知遗留 |
+| 9 🔄 | 回合完成、摘要行出现后 ⌘Q 重开应用，回到同一房间 | 摘要行与步骤都没了（只在内存，E-6）；帖子与回复本身都在 |
+| 10 📚 可选 | 同一房间让同一个 bot 连续完成 11 个回合 | 第 11 个回合完成后，第 1 个回合回复上的摘要行消失，第 2–10 个仍在 |
+| 11 🔄 可选 | 失败回合点「重试」 | 点下去的那一刻旧的「处理失败 · N 步」消失、只剩「思考中」占位（reserved 不出摘要，E-18）；重试运行中新活动块从空开始（上一次尝试的步骤不保留）；完成后摘要是新一次的 |
+| 12 💬 可选 | 让 bot 只回一段文字、不调任何工具，然后取消一个这样的回合 / 看它正常完成 | 取消的通知帖上**没有**「已停止 · 0 步」；正常完成的回复上方是纯文本「已完成，用时 N 秒」，没有 chevron、点了不展开（E-24）；运行中的活动块同样只有标题、没有 chevron |
+| 13 ↔ 可选 | 让 bot 调一个带很长参数（长路径 / URL）的工具 | 步骤行在消息列内折行，不出现横向滚动条、不撑破气泡（E-24） |
+
+### 用户验收结果（2026-12-21，桌面客户端，dsh 0.3.0-rc.1）
+
+用户 ⌘Q 重开应用后按清单操作，回报「验收是 ok 的」（活动行、回复上方的摘要行、取消后的「已停止 · N 步」三项为主；第 6–13 行的可选项未逐条回报）。

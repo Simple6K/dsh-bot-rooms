@@ -283,7 +283,12 @@ function dropPosts(state: ClientState, roomId: string): ClientState {
   return { ...state, posts, dirty }
 }
 
-function boardEntryOf(turn: TurnDto): TurnBoardEntryDto {
+/**
+ * A `TurnDto` carries no ring (design 008 N3: memory only), so a dirty refetch would drop the summary of a turn
+ * that still has one on the host; the previous entry's `activity` is carried over. The host removes a ring
+ * through a full `kind='turn'` event without the key (`reducer.ts` case `'turn'`), never through a refetch.
+ */
+function boardEntryOf(turn: TurnDto, previous: TurnBoardEntryDto | undefined): TurnBoardEntryDto {
   return {
     updatedAt: turn.updatedAt,
     operationId: turn.operationId,
@@ -292,6 +297,7 @@ function boardEntryOf(turn: TurnDto): TurnBoardEntryDto {
     state: turn.state,
     ...(turn.trigger.kind === 'post' ? { postId: turn.trigger.postId } : {}),
     since: turn.updatedAt,
+    ...(previous?.activity === undefined ? {} : { activity: previous.activity }),
   }
 }
 
@@ -329,7 +335,7 @@ export function applyResource(state: ClientState, page: ResourcePage): ClientSta
     case 'turn': {
       dirty.delete(dirtyKey('turn', page.turn.operationId))
       const turns = new Map(state.turns)
-      turns.set(page.turn.operationId, boardEntryOf(page.turn))
+      turns.set(page.turn.operationId, boardEntryOf(page.turn, state.turns.get(page.turn.operationId)))
       return { ...state, dirty, turns }
     }
     case 'bot': {
@@ -411,9 +417,15 @@ export function selectPendingApprovals(state: ClientState, roomId: string | unde
   return (state.posts.get(roomId) ?? []).filter((post) => post.card?.type === 'approval' && post.card.state === 'pending')
 }
 
-export function selectThinkingBots(state: ClientState, roomId: string | undefined): readonly string[] {
+/** Design 008 §4.1 ⑦: one turn's board entry by id — the `TurnActivity` selector (a Map read, so the reference is stable until that entry changes). */
+export function selectTurnEntry(state: ClientState, operationId: string): TurnBoardEntryDto | undefined {
+  return state.turns.get(operationId)
+}
+
+/** The room's running turns (reserved / delivered), oldest first: one stream row each (the placeholder, or the activity block when the entry has a ring). */
+export function selectRunningTurns(state: ClientState, roomId: string | undefined): readonly TurnBoardEntryDto[] {
   if (roomId === undefined) return []
-  return [...state.turns.values()].filter((entry) => entry.roomId === roomId && (entry.state === 'reserved' || entry.state === 'delivered')).map((entry) => entry.botId)
+  return [...state.turns.values()].filter((entry) => entry.roomId === roomId && (entry.state === 'reserved' || entry.state === 'delivered'))
 }
 
 /** BotLight `workerRunning` (design 4.3): one of the bot's dispatches is still `running` in the selected room. */

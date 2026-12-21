@@ -7,6 +7,7 @@
  */
 import type { ApprovalDecision, ApprovalOutcome, ReplyMode } from '../shared/protocol/enums.ts'
 import type { RoomCommand } from '../shared/protocol/commands.ts'
+import type { TurnActivityDto } from '../shared/protocol/dto.ts'
 import type { ProgressStep } from './ports.ts'
 import type {
   AgentPermissionSettings, AgentRef, Bot, BotItem, Card, Dispatch, ItemActor, ItemEvent, ItemLink, ItemQuestion, MemberPermission, Post, Room, Turn, TurnState, TurnTrigger,
@@ -230,6 +231,18 @@ export interface TurnsFacade {
   retry(operationId: string): Promise<void>
   /** Human cancel: aborts the delivered turn through the backend; throws TurnNotFound. */
   cancel(operationId: string): Promise<void>
+  /**
+   * Design 008 K5 / K6: the turn's activity ring — live while `delivered`, frozen once terminal — for the board
+   * entry's `activity`. `undefined` for a turn that never signalled, whose ring was evicted (N7), or after a
+   * restart (N3): the ring lives in host memory only.
+   */
+  activityOf(operationId: string): TurnActivityDto | undefined
+  /**
+   * The record's last `updatedAt` (host clock) — `Turn` carries no clock, and the SSE exit's board entry
+   * (`updatedAt`, the client's refetch base) must read the stored one, not the push time. `undefined` once the
+   * record is gone; the exit then falls back to its own clock.
+   */
+  updatedAtOf(operationId: string): number | undefined
   get(operationId: string): Turn | undefined
   list(roomId?: string | undefined): readonly Turn[]
 }

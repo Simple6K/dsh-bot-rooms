@@ -67,6 +67,8 @@ export interface AppOptions {
   readonly workerRunMaxMs?: number | undefined
   /** F2 turn budget override (tests); default `LIMITS.turnRunMaxMs`. */
   readonly turnRunMaxMs?: number | undefined
+  /** Design 008 K2: the absolute ceiling of one delivery (the plugin config `turns.maxWallMs`); default `LIMITS.turnWallMaxMs`. */
+  readonly turnWallMaxMs?: number | undefined
   /** Design 003 R0: sessions open at once, plugin-wide (the plugin config `sessions.maxOpen`); default `LIMITS.sessionsOpenMax`, 0 = no limit. */
   readonly maxOpenSessions?: number | undefined
   /** Facade event taps for the L4 adapters (`skills.imported` → `backends.skills.invalidate`). */
@@ -184,6 +186,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     sleep: options.sleep,
     log,
     ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
+    ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),
     ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),
   })
 

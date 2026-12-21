@@ -52,12 +52,13 @@ import type { Bot, ExternalAgentRef, Question } from '../../../shared/domain/typ
 import { newId } from '../../ids.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type ProgressStep, type QuestionOutcome, type TurnInput, type TurnOutput, type WorkerInput, type WorkerSession,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type ProgressStep, type QuestionOutcome, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerInput, type WorkerSession,
 } from '../../ports.ts'
 import { cliSection, workerCliSection } from '../cli-prompt.ts'
 import { readNdjson } from '../ndjson.ts'
-import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
+import { causeOf, isRecord, redactor, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
 import { sessionKey } from '../session-key.ts'
+import { progressLine, toolDetailOf } from '../tool-detail.ts'
 
 /** Transport-owned flags in the order they are appended after the user's args (print.ts:800-802: stream-json output needs --verbose). */
 export const STREAM_JSON_TRANSPORT_FLAGS = ['--print', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json'] as const
@@ -616,21 +617,6 @@ export function workerPrompt(parts: { readonly botName: string; readonly worktre
   ].join('\n\n')
 }
 
-/** One line of progress text: invisible characters removed, line breaks folded, cut with an ellipsis (a card step is read as one line). */
-function progressLine(text: unknown, max: number): string {
-  const flat = typeof text === 'string' ? stripInvisible(text).replace(/\s+/gu, ' ').trim() : ''
-  return flat.length <= max ? flat : `${flat.slice(0, Math.max(1, max - 1))}…`
-}
-
-/** The field of a tool input a human recognises on a progress card (the command, the file…). */
-function toolDetailOf(input: unknown, max: number): string {
-  if (!isRecord(input)) return ''
-  for (const key of ['command', 'file_path', 'path', 'pattern', 'url', 'description']) {
-    if (typeof input[key] === 'string' && (input[key] as string).trim().length > 0) return progressLine(input[key], max)
-  }
-  return ''
-}
-
 /** Text of a `tool_result` content (a string, or the CLI's content blocks). */
 function toolResultText(content: unknown): string {
   if (typeof content === 'string') return content
@@ -653,7 +639,8 @@ export function workerProgressLines(frame: Record<string, unknown>, maxChars: nu
       if (!isRecord(block)) continue
       if (block.type === 'tool_use') {
         const name = typeof block.name === 'string' && block.name.length > 0 ? block.name : 'other'
-        const detail = toolDetailOf(block.input, 160)
+        // The worker card redacts after this cut (the coalescer, an existing issue design 008 F5 does not copy), so the identity.
+        const detail = toolDetailOf(block.input, 160, (text) => text)
         lines.push(`${root ? 'tool' : 'sub-agent tool'}: ${name}${detail.length > 0 ? ` · ${detail}` : ''}`)
       } else if (block.type === 'text' && typeof block.text === 'string') {
         const text = progressLine(block.text, maxChars)
@@ -822,12 +809,19 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     if (token !== undefined) options.revokeToken?.(token)
   }
   /** The minted token never reaches a reason text, a log line or the console, even if the agent prints it. */
-  const redactor = (token: string | undefined): ((text: string) => string) => (text) => (token === undefined || token.length === 0 ? text : text.split(token).join('[token]'))
   const reportTeardownFailures = (botId: string, redact: (text: string) => string, failures: readonly Error[]): void => {
     for (const failure of failures) log('backend.teardownFailed', { botId, reason: redact(String(failure)) })
   }
   const reportProgress = (target: Binding, text: string): void => {
     void target.sink.onProgress({ at: now(), text }).catch((error: unknown) => { log('backend.progressSinkFailed', { botId: target.botId, reason: causeOf(error) }) })
+  }
+  /** Design 008 K4: `onActivity` is synchronous and must not throw, but a sink is still the host's guest — one bad sink must not fail the turn. */
+  const reportActivity = (target: Binding, event: TurnActivityEvent): void => {
+    try {
+      target.sink.onActivity?.(event)
+    } catch (error) {
+      log('backend.activitySinkFailed', { botId: target.botId, reason: causeOf(error) })
+    }
   }
   /**
    * B: the permission flags of one child. Only the kinds the CLI family takes them for are sent a setting (any other
@@ -1168,6 +1162,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           if (!isRecord(frame)) return countBad('a frame is not a JSON object')
           // Only a frame we could read clears the streak (same rule as cli-acp's F6a).
           state.badConsecutive = 0
+          // Design 008 §4.1 ①: every readable frame is output, a sub-agent's included (it is real work on stdout); a turn sink without `onActivity` sees nothing.
+          reportActivity(target, { type: 'heartbeat' })
           // Design 004 §4.2 (K4): an init frame that lands after the abort belongs to a child the host is tearing down
           // (a CLI that handles SIGTERM flushes on its way out) — its id must not become the stored one the next turn resumes.
           if (frame.type === 'system' && frame.subtype === 'init' && isRootFrame(frame) && !controller.signal.aborted) {
@@ -1184,7 +1180,21 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
             for (const block of content) {
               if (!isRecord(block)) continue
               if (block.type === 'text' && typeof block.text === 'string') textBlocks.push(block.text)
-              else if (block.type === 'tool_use') reportProgress(target, `tool: ${typeof block.name === 'string' ? block.name : 'other'}`)
+              else if (block.type === 'tool_use') {
+                // Design 008 K9: the detail is redacted here, with this child's token, before any cut (F5); the ring assembles and cuts the line.
+                const detail = toolDetailOf(block.input, LIMITS.turnActivityTextMax, redact)
+                reportActivity(target, {
+                  type: 'tool-start', callId: typeof block.id === 'string' ? block.id : '', name: typeof block.name === 'string' && block.name.length > 0 ? block.name : 'other',
+                  ...(detail.length === 0 ? {} : { detail }),
+                })
+              }
+            }
+          } else if (frame.type === 'user' && isRootFrame(frame)) {
+            // Design 008 K9: the `tool_result` block is the only end signal the stream-json transport has; its id pairs the line.
+            const content = isRecord(frame.message) && Array.isArray(frame.message.content) ? frame.message.content : []
+            for (const block of content) {
+              if (!isRecord(block) || block.type !== 'tool_result') continue
+              reportActivity(target, { type: 'tool-end', callId: typeof block.tool_use_id === 'string' ? block.tool_use_id : '', outcome: block.is_error === true ? 'failed' : 'done' })
             }
           } else if (frame.type === 'result' && isRootFrame(frame)) {
             state.result = frame

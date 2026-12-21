@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it, type TestContext } from 'node:test'
-import { BackendOpenError, TurnCancelled, TurnFailed, type BackendSink, type ProgressStep } from '../../host/ports.ts'
+import { BackendOpenError, TurnCancelled, TurnFailed, type BackendSink, type ProgressStep, type TurnActivityEvent } from '../../host/ports.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_ENV } from '../../shared/protocol/cli.ts'
 import { approvalSummaryOf, buildStreamJsonArgs, CLAUDE_STREAM_JSON_LIMITS, createClaudeStreamJsonBackend, createProgressCoalescer, cutProgressText, denialLine, joinTextBlocks, personaPrompt, progressByteBudget, resultVerdict, userArgsOf, userMessage, workerProgressLines, workerPrompt, workerVerdict, type ClaudeStreamJsonBackendOptions } from '../../host/backends/claude-stream-json/index.ts'
@@ -23,15 +23,20 @@ const SOUL = 'You are Ada, a terse assistant.'
 
 const LIMITS = { exitGraceMs: 2_000, terminateGraceMs: 1_000, idleDisposeMs: 60_000, idleRecheckMs: 50 }
 
-function makeSink(): BackendSink & { readonly progress: ProgressStep[] } {
+function makeSink(): BackendSink & { readonly progress: ProgressStep[]; readonly activity: TurnActivityEvent[] } {
   const progress: ProgressStep[] = []
+  const activity: TurnActivityEvent[] = []
   return {
-    progress,
+    progress, activity,
     onStatus: () => undefined,
     onApproval: () => Promise.resolve('unavailable' as const),
     onProgress: async (step) => { progress.push(step) },
+    onActivity: (event) => { activity.push(event) },
   }
 }
+
+/** The ring events of a sink's activity (heartbeats are every frame; the lines are what the tests pair up). */
+const linesOf = (activity: readonly TurnActivityEvent[]): TurnActivityEvent[] => activity.filter((event) => event.type !== 'heartbeat')
 
 function botFor(args: readonly string[], overrides: Partial<Bot> = {}): Bot {
   return {
@@ -197,7 +202,7 @@ describe('claude-stream-json · turns', () => {
     assert.deepEqual(await backend.probeReply(botFor([]), 'op-unknown'), { kind: 'unreadable' })
   })
 
-  it('collects the root text blocks, reports tool calls as progress and ignores sub-agent frames and thinking', async (t: TestContext) => {
+  it('collects the root text blocks, reports the tool call as a tool-start activity (not progress) and ignores sub-agent frames and thinking', async (t: TestContext) => {
     const spawn = createNodeSpawn()
     const sessions: string[] = []
     const { backend } = makeBackend(spawn, { knownSession: () => undefined, onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) } })
@@ -206,11 +211,43 @@ describe('claude-stream-json · turns', () => {
     const session = await backend.open({ bot: botFor(['--mode', 'tool']), cwd: '/tmp' }, sink)
     const output = await session.deliver(turn('op-1', 'run it'), new AbortController().signal)
     assert.equal(output.text, 'Part one for run it\n\nafter the tool')
-    await until(() => sink.progress, (steps) => steps.length >= 1, 'the tool call progress')
-    assert.deepEqual(sink.progress.map((step) => step.text), ['tool: Bash'])
+    // Design 008 K9: the turn path reports the call through `onActivity` with its recognisable input; `onProgress` is the worker card's channel alone.
+    assert.deepEqual(linesOf(sink.activity), [{ type: 'tool-start', callId: 'toolu_1', name: 'Bash', detail: 'echo hi' }])
+    assert.deepEqual(sink.progress, [], 'the turn path no longer reports progress steps')
     // S6: a sub-agent's init frame carries a parent_tool_use_id — its session id never becomes the bot's (the next turn would resume it).
     assert.deepEqual(sessions, ['sess-fresh-1'])
     assert.equal(spawn.calls[0]?.spec.argv.includes('sess-child'), false)
+  })
+
+  it('design 008 S4 · pairs every tool_use with its tool_result (a failed result fails the line), every frame is a heartbeat, a sub-agent tool_use is a heartbeat only, and the token is redacted before the detail cut', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn, { knownSession: () => undefined, issueToken: () => 'tk-001' })
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'tool-pair']), cwd: '/tmp' }, sink)
+    assert.equal((await session.deliver(turn('op-1', 'run it'), new AbortController().signal)).text, 'Part one for run it')
+    assert.deepEqual(linesOf(sink.activity), [
+      { type: 'tool-start', callId: 'toolu_1', name: 'Read', detail: 'src/app/index.ts' },
+      { type: 'tool-end', callId: 'toolu_1', outcome: 'done' },
+      // The command is 127 code units raw: redacted first (whole token → 128 units), then cut at 120, so the placeholder is what gets cut
+      // ('[toke'); a cut-first line would keep the raw token's head 'tk-00' and the redactor could no longer match it.
+      { type: 'tool-start', callId: 'toolu_2', name: 'Bash', detail: `${'a'.repeat(115)}[toke` },
+      { type: 'tool-end', callId: 'toolu_2', outcome: 'failed' },
+      { type: 'tool-start', callId: 'toolu_3', name: 'Bash', detail: 'echo [token] done' },
+      { type: 'tool-end', callId: 'toolu_3', outcome: 'done' },
+    ])
+    assert.equal(JSON.stringify(sink.activity).includes('tk-001'), false, 'the CLI token never reaches the sink')
+    assert.equal(sink.activity.filter((event) => event.type === 'heartbeat').length, 10, 'one heartbeat per readable frame: init, six tool frames, the sub-agent frame, the text, the result')
+    assert.equal(sink.activity.some((event) => event.type === 'tool-start' && event.callId === 'toolu_sub'), false, 'a sub-agent tool_use never opens a line')
+    assert.deepEqual(sink.progress, [])
+  })
+
+  it('design 008 S4 · a sink without onActivity (an old sink, a test double) changes nothing about the turn', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn, { knownSession: () => undefined })
+    t.after(() => backend.dispose())
+    const session = await backend.open({ bot: botFor(['--mode', 'tool-pair']), cwd: '/tmp' }, { onStatus: () => undefined, onApproval: () => Promise.resolve('unavailable' as const), onProgress: async () => undefined })
+    assert.equal((await session.deliver(turn('op-1', 'run it'), new AbortController().signal)).text, 'Part one for run it')
   })
 
   it('fails the turn with the CLI\'s own error text when the result frame is an error', async (t: TestContext) => {

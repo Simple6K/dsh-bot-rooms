@@ -277,6 +277,37 @@ export type PeerMailDto = z.infer<typeof PeerMailDtoSchema>
 export const BotLightDtoSchema = z.enum(BOT_LIGHTS)
 export type BotLightDto = z.infer<typeof BotLightDtoSchema>
 
+/** Design 008 N4: one tool line of a turn's activity ring; the whole line `tool: <name> · <detail>`, never a half grapheme. */
+export const TurnActivityStepDtoSchema = z.object({
+  at: ms,
+  /**
+   * The whole line `tool: <name> · <detail>`, cut by the host by grapheme into ≤ LIMITS.turnActivityTextMax UTF-16
+   * code units. zod's `.max()` counts code points (an astral glyph is one point, two units), so the code-unit
+   * bound itself needs the refinement — a 240-unit line of emoji would otherwise pass the wire check.
+   */
+  text: z.string().min(1).max(LIMITS.turnActivityTextMax).refine((text) => text.length <= LIMITS.turnActivityTextMax, { message: `over ${String(LIMITS.turnActivityTextMax)} code units` }),
+  state: z.enum(['running', 'done', 'failed']),
+})
+export type TurnActivityStepDto = z.infer<typeof TurnActivityStepDtoSchema>
+
+/**
+ * Design 008: a turn's activity ring — host memory only, never stored. Absent on the board entry of a turn that
+ * sent no signal (a backend without `onActivity`) and of every turn after a restart.
+ */
+export const TurnActivityDtoSchema = z.object({
+  /** The attempt's `deliveredAt` (host clock): the running stopwatch reads `now − startedAt`, never the entry's `since`. */
+  startedAt: ms,
+  /** Newest last; tool calls only. */
+  steps: z.array(TurnActivityStepDtoSchema).max(LIMITS.turnActivityStepsMax),
+  /** Tool lines shifted out of the bound. */
+  dropped: z.number().int().nonnegative(),
+  /** Every tool call of the turn, dropped ones included: the running 「第 N 步」 and the summary's 「N 次工具调用」. */
+  toolCalls: z.number().int().nonnegative(),
+  /** Present once frozen with a runtime to read: this attempt's running time (pauses excluded). */
+  ranMs: ms.optional(),
+})
+export type TurnActivityDto = z.infer<typeof TurnActivityDtoSchema>
+
 /** Non-persistent turn board entry carried by `kind='turn'` events and `/state` (design 4.2). */
 export const TurnBoardEntryDtoSchema = z.object({
   operationId: id,
@@ -289,6 +320,8 @@ export const TurnBoardEntryDtoSchema = z.object({
   updatedAt: ms,
   /** Size of the turn's frozen catch-up; absent when empty. */
   catchUpBytes: z.number().int().nonnegative().optional(),
+  /** Design 008 K6: the turn's activity ring, live while delivered and frozen once terminal; absent when the turn never signalled. */
+  activity: TurnActivityDtoSchema.optional(),
 })
 export type TurnBoardEntryDto = z.infer<typeof TurnBoardEntryDtoSchema>
 

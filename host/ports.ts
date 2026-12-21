@@ -59,6 +59,16 @@ export interface ProgressStep {
   readonly text: string
 }
 
+/**
+ * Design 008 K4: a turn's activity signal, raised through `BackendSink.onActivity`. Any output at all is a
+ * `heartbeat`; a tool call is a `tool-start` paired with its `tool-end` by `callId` (an empty id on a start
+ * still opens a line; an empty id on an end is dropped). `detail` is already redacted and cut by the adapter.
+ */
+export type TurnActivityEvent =
+  | { readonly type: 'heartbeat' }
+  | { readonly type: 'tool-start'; readonly callId: string; readonly name: string; readonly detail?: string | undefined }
+  | { readonly type: 'tool-end'; readonly callId: string; readonly outcome: 'done' | 'failed' }
+
 /** Status the adapter reports for a session; `error` carries the adapter's reason text. */
 export type BackendStatus = { readonly kind: 'open' } | { readonly kind: 'idle' } | { readonly kind: 'error'; readonly reason: string }
 
@@ -73,6 +83,12 @@ export interface BackendSink {
   onApproval(request: ApprovalRequest): Promise<ApprovalOutcome>
   onQuestion?(request: QuestionRequest): Promise<QuestionOutcome>
   onProgress(step: ProgressStep): Promise<void>
+  /**
+   * Design 008 K4: optional and synchronous — a sink without it (worker sinks, a test double) gives the turn the
+   * plain wall-clock budget of today; a backend that has it must not await it or let it throw. `onProgress`
+   * stays the worker card's persisted channel and is untouched by activity.
+   */
+  onActivity?(event: TurnActivityEvent): void
 }
 
 export interface TurnInput {

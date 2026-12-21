@@ -18,6 +18,8 @@ Bot rooms for [DSH](https://github.com/deepseek-ai/deepseek-harness): group-chat
 > **dsh 0.3.0-rc.1 (2026-12-14).** Compatible without a code change: of the fifteen dsh packages this plugin imports from, nine did not change between `dsh-v0.2.3-alpha.4` and `dsh-v0.3.0-rc.1`, and the rest changed only in comments, additive types or config this plugin does not use (`DECISIONS.md` V). Run for real on the 0.3.0-rc.1 runtime in a throwaway `DSH_HOME` with `dsh-better-sidebar` 0.34.1 and a real ccb-dev: plugin load, the panel, a bot, a room, a turn and a quote turn all work (`VERIFICATION.md`「dsh 0.3.0-rc.1 · 一次性环境」). `engines.dsh` is now `<0.4.0`; the desktop profile's `dsh-better-sidebar` still has to be moved to 0.34.1 once the new app is installed.
 >
 > **2026-12-17 — clear a room's chat history** (`room.clearHistory`, design 004). The red 「清空聊天记录」 at the bottom of the 「设置」 tab, behind the same confirm layer as 「删除房间」. **Nothing is deleted**: the posts before the clear point fold into one row 「以上 N 条，点击展开」 above a divider 「聊天记录已清空 · 时间」; every bot's session of that room is closed and forgotten, and its catch-up only reads what comes after the point; running turns and workers are cancelled first; a turn triggered before the point is no longer retryable. **No undo.** Host side and the client store are covered by tests (700 / 700 without the real-CLI group); the UI half is not yet seen on a real client — `VERIFICATION.md`「设计 004」, decisions in `DECISIONS.md` Y.
+>
+> **2026-12-21 — turn activity + idle timeout** (design 008). While a bot's turn runs the room shows what it is doing — one line per tool call with running / done / failed marks, a step count and a stopwatch — and after the turn a one-line summary above the reply that reopens the step list on click; both live only in host memory (last 10 turns per bot and room, gone after a restart). The 30-minute turn timeout is now a **silence** budget: any output moves the deadline, a tool call that is still running counts as alive, and a configurable ceiling `turns.maxWallMs` (default 6 h, see 「Plugin config」 below) is the backstop; the wait for a free session slot is bounded by the same ceiling. Host, adapters and the client store are covered by tests (760 / 760 without the real-CLI group); the UI half is not yet seen on a real client — `VERIFICATION.md`「设计 008」, decisions in `DECISIONS.md` E.
 
 ## Layout
 
@@ -86,6 +88,18 @@ dsh plugin --profile desktop add "$PWD"
 
 Then fully quit and reopen DeepSeek Harness — plugins load at startup. In dsh 0.3.0-rc.1 the left sidebar starts collapsed: open it, and the 「机器人房间」 entry is in its global panel. For a CLI-only profile instead of `desktop`, create it from the web template first (`dsh --profile bot-rooms --from-default-profile web --dump-config`) and use that profile name in the two `dsh plugin` lines.
 
+### Plugin config
+
+The plugin's row in the profile's loader config (`id: bot-rooms, name: dsh-bot-rooms` — the one its bundle layer inserts; `dsh --profile <name> --dump-config` prints the composed rows) takes a `config:` object. Defaults:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `cliAcp.enabled` | `true` | `false` → external CLI bots (cli-acp, claude-code, ccb-dev) have no backend |
+| `sessions.maxOpen` | `10` | bot sessions open at once (one per bot per room); past it the least recently used idle one is closed and a new turn waits for a free slot; `0` = no limit |
+| `turns.maxWallMs` | `21600000` (6 h; minimum `60000`) | the absolute ceiling of one turn delivery in ms, approval / question waits excluded. It also bounds the wait for a free session slot |
+
+`turns.maxWallMs` is the backstop behind the idle timeout: a turn is killed after **30 minutes without any output** (a tool call that is still running counts as alive) or at this ceiling, whichever comes first (`DECISIONS.md` E). While a bot's turn runs, the room shows an activity line — `● Alice 正在工作 · 第 3 步 · 42 秒` with one line per tool call (`✓ Read · src/app/index.ts`, running ▸ / done ✓ / failed ✕) — and after the turn a one-line summary above the reply (`已完成，用时 42 秒 · 5 次工具调用`) that reopens the step list on click. Both live only in host memory: the last 10 turns per (bot, room) keep theirs, a restart drops them all.
+
 ## Install into dsh (manual, for verification)
 
 ```sh
@@ -114,6 +128,7 @@ dsh plugin --profile desktop remove dsh-bot-rooms                   # uninstall:
 dsh's Desktop README asks to fully quit the application before any `dsh plugin --profile desktop` package operation; the command itself only requires the profile to exist and serializes writes with the profile lock, so the install above was done with the application running and only changed files on disk — the running application was neither quit nor restarted, and it keeps the plugins it loaded at startup until it is reopened.
 
 ## Documents
+- `overview/index.html` — 图解全貌：5 张图（全景 / 此刻 / 一次回合 / 内部结构 / 路线图），2026-12-21 15:12 的快照；`overview/README.md` 是索引。
 - `verification/`, `docs/verification/` — acceptance screenshots and raw logs; kept private, not in this repository (the text record in `VERIFICATION.md` names what each one showed).
 
 - `DECISIONS.md` — every decision with its dsh / better-sidebar evidence line (`path:line`).

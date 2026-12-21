@@ -29,6 +29,9 @@ export type BotRoomsLocaleKey =
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'stream.quote' | 'stream.quoteCancel' | 'stream.quoteOf' | 'stream.quoteJump' | 'stream.quoteMissing'
+  | 'activity.working' | 'activity.step' | 'activity.seconds' | 'activity.minutesSeconds' | 'activity.hoursMinutes'
+  | 'activity.done' | 'activity.doneIn' | 'activity.toolCalls' | 'activity.failed' | 'activity.stopped'
+  | 'activity.stepsOmitted' | 'activity.stepsLabel' | 'activity.expand' | 'activity.collapse' | `activity.state.${'running' | 'done' | 'failed'}`
   | 'markdown.copy' | 'markdown.copied' | 'markdown.codeBlock' | 'markdown.wrap' | 'markdown.unwrap' | 'markdown.footnotes'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle' | 'card.cancelWorker'
@@ -178,6 +181,23 @@ export const DICTIONARY = {
     'stream.quoteOf': '引用 {name} 的回复',
     'stream.quoteJump': '跳到被引用的消息',
     'stream.quoteMissing': '被引用的消息不在已加载的记录里，点「加载更早的消息」后再试',
+    'activity.working': '{name} 正在工作',
+    'activity.step': '第 {count} 步',
+    'activity.seconds': '{n} 秒',
+    'activity.minutesSeconds': '{n} 分 {s} 秒',
+    'activity.hoursMinutes': '{n} 小时 {m} 分',
+    'activity.done': '已完成',
+    'activity.doneIn': '已完成，用时 {duration}',
+    'activity.toolCalls': '{count} 次工具调用',
+    'activity.failed': '处理失败 · {count} 步',
+    'activity.stopped': '已停止 · {count} 步',
+    'activity.stepsOmitted': '更早的 {count} 步已省略',
+    'activity.stepsLabel': '步骤',
+    'activity.expand': '展开步骤',
+    'activity.collapse': '收起步骤',
+    'activity.state.running': '运行中',
+    'activity.state.done': '完成',
+    'activity.state.failed': '失败',
     'markdown.copy': '复制',
     'markdown.copied': '复制成功',
     'markdown.codeBlock': '代码块',
@@ -433,6 +453,23 @@ export const DICTIONARY = {
     'stream.quoteOf': 'Quoting {name}',
     'stream.quoteJump': 'Jump to the quoted message',
     'stream.quoteMissing': 'The quoted message is not among the loaded messages; load older messages and try again',
+    'activity.working': '{name} is working',
+    'activity.step': 'step {count}',
+    'activity.seconds': '{n}s',
+    'activity.minutesSeconds': '{n}m {s}s',
+    'activity.hoursMinutes': '{n}h {m}m',
+    'activity.done': 'Done',
+    'activity.doneIn': 'Done in {duration}',
+    'activity.toolCalls': '{count} tool calls',
+    'activity.failed': 'Failed · {count} steps',
+    'activity.stopped': 'Stopped · {count} steps',
+    'activity.stepsOmitted': '{count} earlier steps omitted',
+    'activity.stepsLabel': 'Steps',
+    'activity.expand': 'Show steps',
+    'activity.collapse': 'Hide steps',
+    'activity.state.running': 'Running',
+    'activity.state.done': 'Done',
+    'activity.state.failed': 'Failed',
     'markdown.copy': 'Copy',
     'markdown.copied': 'Copied',
     'markdown.codeBlock': 'Code block',

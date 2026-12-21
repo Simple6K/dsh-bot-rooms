@@ -31,6 +31,7 @@ import { withSessionEntry } from './backends/session-key.ts'
 import type { SpawnLike } from './backends/cli-acp/index.ts'
 import { createCliDispatcher, createCliIdentityRegistry, generateToken, registerCliRoutes, removeTokenFile, tokenFilePath, writeTokenFile } from './cli/index.ts'
 import { ToolRegisterError } from './ports.ts'
+import { MAX_TIMER_MS } from './turns/index.ts'
 import { storageUnavailableReason, type StorageHost } from './storage/index.ts'
 
 export const name = PACKAGE_NAME
@@ -45,11 +46,20 @@ export interface Config {
    * used idle one is closed and resumes from its stored session next time; `0` = no limit.
    */
   readonly sessions: { readonly maxOpen: number }
+  /**
+   * Design 008 K2: the absolute ceiling of one turn delivery in ms (a human's approval / question pause
+   * excluded); the wait for a session slot (design 003 #8, K11) is bounded by the same number. Not a way to
+   * switch the ceiling off: the minimum is one minute, the maximum Node's longest timer (2^31 − 1 ms, ~24.8 days —
+   * a longer delay would fire at once and turn the deadline timer into a spin).
+   */
+  readonly turns: { readonly maxWallMs: number }
 }
 
+/** The ceiling's upper bound is the longest delay Node arms a timer with; `host/turns` clamps its timers to the same number. */
 export const Config: z<Config> = z.object({
   cliAcp: z.object({ enabled: z.boolean().default(true) }).default({ enabled: true }),
   sessions: z.object({ maxOpen: z.number().min(0).default(LIMITS.sessionsOpenMax) }).default({ maxOpen: LIMITS.sessionsOpenMax }),
+  turns: z.object({ maxWallMs: z.number().min(60_000).max(MAX_TIMER_MS).default(LIMITS.turnWallMaxMs) }).default({ maxWallMs: LIMITS.turnWallMaxMs }),
 })
 
 /** `bin/bot-rooms.mjs` next to `lib/` in a built checkout, next to `host/` when run from source. */
@@ -241,6 +251,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       // The dsh skills registry caches completed catalogs: an import must drop the bot's catalog.
       onBotEvent: (event, botId) => { if (event === 'skills.imported') backends.skills?.invalidate(botId) },
       maxOpenSessions: config.sessions?.maxOpen ?? LIMITS.sessionsOpenMax,
+      turnWallMaxMs: config.turns?.maxWallMs ?? LIMITS.turnWallMaxMs,
     })
     const service = createApiService({
       app, atSeq: () => bus.latest, epoch: () => bus.epoch, log,

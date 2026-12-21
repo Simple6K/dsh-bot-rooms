@@ -10,11 +10,11 @@ import assert from 'node:assert/strict'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
-import { BackendOpenError, TurnCancelled, TurnFailed, type ApprovalOutcome, type ApprovalRequest, type BackendSink, type BackendStatus, type ProgressStep } from '../../host/ports.ts'
+import { BackendOpenError, TurnCancelled, TurnFailed, type ApprovalOutcome, type ApprovalRequest, type BackendSink, type BackendStatus, type ProgressStep, type TurnActivityEvent } from '../../host/ports.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_ENV } from '../../shared/protocol/cli.ts'
 import { createBackends } from '../../host/backends/index.ts'
-import { AGENT_ERROR_DETAIL_MAX_CHARS, agentErrorDetail, composeTurnPrompt, createCliAcpBackend, permissionVerdict, type CliAcpBackendOptions, type Log } from '../../host/backends/cli-acp/index.ts'
+import { AGENT_ERROR_DETAIL_MAX_CHARS, activityEventsOf, agentErrorDetail, composeTurnPrompt, createCliAcpBackend, permissionVerdict, type CliAcpBackendOptions, type Log } from '../../host/backends/cli-acp/index.ts'
 import { createNodeSpawn, fakeAcpServer } from './helpers/node-spawn.ts'
 
 const SOUL = 'You are Ada, a terse assistant.'
@@ -22,6 +22,7 @@ const SOUL = 'You are Ada, a terse assistant.'
 interface Sink extends BackendSink {
   readonly approvals: ApprovalRequest[]
   readonly progress: ProgressStep[]
+  readonly activity: TurnActivityEvent[]
   readonly statuses: BackendStatus[]
   decide(outcome: ApprovalOutcome): void
   /** Resolves when the sink has received an approval request. */
@@ -31,12 +32,13 @@ interface Sink extends BackendSink {
 function makeSink(): Sink {
   const approvals: ApprovalRequest[] = []
   const progress: ProgressStep[] = []
+  const activity: TurnActivityEvent[] = []
   const statuses: BackendStatus[] = []
   const waiters: Array<(outcome: ApprovalOutcome) => void> = []
   const asked = Promise.withResolvers<ApprovalRequest>()
   let askedOnce = false
   return {
-    approvals, progress, statuses, asked: asked.promise,
+    approvals, progress, activity, statuses, asked: asked.promise,
     onStatus: (state) => { statuses.push(state) },
     onApproval: (request) => {
       approvals.push(request)
@@ -47,6 +49,7 @@ function makeSink(): Sink {
       return new Promise<ApprovalOutcome>((resolve) => { waiters.push(resolve) })
     },
     onProgress: async (step) => { progress.push(step) },
+    onActivity: (event) => { activity.push(event) },
     decide: (outcome) => { waiters.shift()?.(outcome) },
   } as Sink
 }
@@ -182,6 +185,48 @@ describe('cli-acp conversation', () => {
     assert.ok(prompt1.endsWith('first question') && prompt3.endsWith('third question'))
     assert.equal(prompt1.includes('## bot-rooms CLI'), false, 'no CLI section without a script path')
     assert.deepEqual(sink.progress.map((step) => step.text).slice(0, 3), ['thinking', 'tool: list files', 'tool completed'])
+  })
+
+  it('design 008 S4 · a turn raises onActivity: every update is a heartbeat (the message chunks too), the tool_call opens a line with its rawInput detail and the completion closes it; progress is unchanged', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'echo']), cwd: '/tmp' }, sink)
+    assert.equal((await session.deliver(turn('op-1', 'hi'), new AbortController().signal)).text, 'turn 1: hi')
+    assert.deepEqual(sink.activity.filter((event) => event.type !== 'heartbeat'), [
+      { type: 'tool-start', callId: 'tc-1', name: 'list files', detail: 'ls -la src' },
+      { type: 'tool-end', callId: 'tc-1', outcome: 'done' },
+    ])
+    // thought, tool_call, tool_call_update, two message chunks: one heartbeat each, in frame order, the first before the line opens.
+    assert.equal(sink.activity.filter((event) => event.type === 'heartbeat').length, 5)
+    assert.deepEqual(sink.activity.slice(0, 3).map((event) => event.type), ['heartbeat', 'heartbeat', 'tool-start'])
+    assert.deepEqual(sink.progress.map((step) => step.text), ['thinking', 'tool: list files', 'tool completed'], 'the worker card channel is untouched')
+  })
+
+  it('design 008 F5 · the ACP child holds a minted CLI token, so the tool title and the rawInput detail are redacted whole before the ring sees them', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn, { issueToken: () => 'tk-acp-001' })
+    t.after(() => backend.dispose())
+    const sink = makeSink()
+    const session = await backend.open({ bot: botFor(['--mode', 'echo', '--token-in-tool']), cwd: '/tmp' }, sink)
+    await session.deliver(turn('op-1', 'hi'), new AbortController().signal)
+    assert.deepEqual(sink.activity.filter((event) => event.type !== 'heartbeat'), [
+      { type: 'tool-start', callId: 'tc-1', name: 'list files [token]', detail: 'ls -la src [token]' },
+      { type: 'tool-end', callId: 'tc-1', outcome: 'done' },
+    ])
+    assert.equal(JSON.stringify(sink.activity).includes('tk-acp-001'), false, 'the CLI token never reaches the sink')
+    // The pure mapping redacts the title too: an ACP title is agent-authored free text, not a tool identifier.
+    const redact = (text: string): string => text.split('tk-9').join('[token]')
+    assert.deepEqual(activityEventsOf({ sessionUpdate: 'tool_call', toolCallId: 'tc-3', title: 'check tk-9 now', rawInput: { command: 'echo tk-9' } }, redact), [{ type: 'heartbeat' }, { type: 'tool-start', callId: 'tc-3', name: 'check [token] now', detail: 'echo [token]' }])
+  })
+
+  it('design 008 S4 · the pure mapping: a failed tool_call_update fails the line, an in_progress one is a heartbeat, a call without id or rawInput still opens a line', () => {
+    assert.deepEqual(activityEventsOf({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-9', status: 'failed' }), [{ type: 'heartbeat' }, { type: 'tool-end', callId: 'tc-9', outcome: 'failed' }])
+    assert.deepEqual(activityEventsOf({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-9', status: 'in_progress' }), [{ type: 'heartbeat' }])
+    assert.deepEqual(activityEventsOf({ sessionUpdate: 'tool_call', kind: 'read', status: 'pending' }), [{ type: 'heartbeat' }, { type: 'tool-start', callId: '', name: 'read' }])
+    assert.deepEqual(activityEventsOf({ sessionUpdate: 'tool_call', toolCallId: 'tc-2', name: 'Read', rawInput: { file_path: '/a/b.ts' } }), [{ type: 'heartbeat' }, { type: 'tool-start', callId: 'tc-2', name: 'Read', detail: '/a/b.ts' }])
+    assert.deepEqual(activityEventsOf({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'x' } }), [{ type: 'heartbeat' }])
   })
 
   it('tells the agent the CLI path, the token env reaches the child, and the cwd is the bot working dir', async (t: TestContext) => {
@@ -532,6 +577,7 @@ describe('cli-acp lifecycle', () => {
     assert.equal(spec?.env?.[CLI_ENV.dispatchId], 'disp-1')
     assert.deepEqual(spec?.stdio, { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
     assert.ok(sink.progress.length >= 3, 'worker progress reached the sink')
+    assert.deepEqual(sink.activity, [], 'design 008 F13: a worker session raises no activity, even into a sink that could take it')
     await worker.cancel('done')
     const worker2 = await backend.openWorker({ bot: botFor(['--mode', 'hold']), cwd: '/tmp/wt' }, { worktreePath: '/tmp/wt', task: 'fix the bug', dispatchId: 'disp-2', sink })
     await sleep(150)

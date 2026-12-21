@@ -75,6 +75,10 @@ test('subscribeFacade pushes room summaries and turn board entries as kind=room 
       get: (opId: string) => opId === 'turn:p1:b1'
         ? { operationId: opId, roomId: 'r1', botId: 'b1', trigger: { kind: 'post', roomId: 'r1', postId: 'p1' }, state: 'reserved', attempts: 0, context: '', contextVersion: 0, runningMs: 0, handoffEvaluated: false, handedTo: [], depth: 0 }
         : undefined,
+      // Design 008 K6: the exit reads the ring through the Facade; a turn without one sends no `activity` key.
+      activityOf: () => undefined,
+      // The stored record's clock (`Turn` has none): read through the Facade, no cast past it.
+      updatedAtOf: (opId: string) => (opId === 'turn:p1:b1' ? 9 : undefined),
     },
   } as unknown as Pick<Facade, 'rooms' | 'turns'>
   subscribeFacade(facade, bus, { now: () => 7 })
@@ -85,7 +89,7 @@ test('subscribeFacade pushes room summaries and turn board entries as kind=room 
   assert.equal(events[0]?.kind, 'room')
   assert.deepEqual(events[0]?.summary, { id: 'r1', name: 'Room', memberCount: 2, replyMode: 'all', defaultWorkingDir: '/tmp', unread: 1, postCount: 5, lastSeq: 5 })
   assert.equal(events[1]?.kind, 'turn')
-  assert.deepEqual(events[1]?.turn, { operationId: 'turn:p1:b1', roomId: 'r1', botId: 'b1', state: 'delivered', postId: 'p1', since: 7, updatedAt: 7 })
+  assert.deepEqual(events[1]?.turn, { operationId: 'turn:p1:b1', roomId: 'r1', botId: 'b1', state: 'delivered', postId: 'p1', since: 7, updatedAt: 9 }, 'the stored updatedAt, not the push clock')
   assert.equal(events[2]?.turn, undefined, 'a removed turn still invalidates; the client refetches and finds nothing')
   assert.equal(events[2]?.id, 'turn:gone')
 })

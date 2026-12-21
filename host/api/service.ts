@@ -204,7 +204,7 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
           : app.storage.items.list().filter((record) => record.roomId === room.id).map(itemToDto),
         turns: room === undefined
           ? []
-          : app.turns.list(room.id).map((turn) => boardEntryOf(app.turns.recordOf(turn.operationId) as never, Date.now())),
+          : app.turns.list(room.id).map((turn) => boardEntryOf(app.turns.recordOf(turn.operationId) as never, Date.now(), app.turns.activityOf(turn.operationId))),
         // The selected room's dispatches feed BotLight `workerRunning` (design 4.3; a `dispatch` change refetches one).
         ...(room === undefined ? {} : { dispatches: app.storage.dispatches.list().filter((record) => record.roomId === room.id).map(dispatchToDto) }),
       }

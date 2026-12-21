@@ -126,8 +126,10 @@ describe('the session cap (design 003 R0)', () => {
 })
 
 describe('the capacity wait has its own bound (#8)', () => {
-  it('a turn waiting for a slot fails after the turn budget when no session frees, with a retryable failure; the room keeps working', async () => {
-    const h = await createAppHarness({ maxOpenSessions: 1, turnRunMaxMs: 60 })
+  it('a turn waiting for a slot fails after the wall ceiling when no session frees, with a retryable failure; the room keeps working', async () => {
+    // Design 008 K11: the wait is bounded by the delivery ceiling (`turns.maxWallMs`), no longer by the turn's
+    // silence budget — so the two are set apart here and the failure text must name the ceiling's number.
+    const h = await createAppHarness({ maxOpenSessions: 1, turnRunMaxMs: 300, turnWallMaxMs: 60 })
     try {
       const { botId, name, roomIds } = await setup(h, 2)
       const [a, b] = roomIds as [string, string]
@@ -141,7 +143,9 @@ describe('the capacity wait has its own bound (#8)', () => {
       const waiting = await h.app().facade.rooms.post({ roomId: b, authorId: 'human', text: mention(name, 'waiting'), commandId: commandId() })
       const operationId = waiting.turns[0]!.operationId
       await waitFor(() => h.app().facade.turns.get(operationId)?.state, (state) => state === 'failed', 'the waiting turn fails on its own')
-      assert.match(h.app().turns.recordOf(operationId)?.error ?? '', /no session slot freed within 60 ms/u)
+      const error = h.app().turns.recordOf(operationId)?.error ?? ''
+      assert.match(error, /no session slot freed within 60 ms/u)
+      assert.doesNotMatch(error, /300/u, 'the silence budget is not the wait bound any more')
       assert.equal(h.backend.opens.length, 1, 'it never opened a session')
       void gate
       await waitFor(() => h.app().facade.posts.page(b), (posts) => posts.some((post) => post.kind === 'system' && post.text.includes('回合失败')), 'the failure notice lands')

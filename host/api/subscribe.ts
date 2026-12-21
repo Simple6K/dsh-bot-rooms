@@ -8,7 +8,7 @@ import type { DomainChanged } from './domain-change.ts'
 import type { Facade } from '../facade.ts'
 import type { Turn } from '../../shared/domain/types.ts'
 import type { ResourceKind } from '../../shared/protocol/enums.ts'
-import type { RoomSummaryDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
+import type { RoomSummaryDto, TurnActivityDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import { STORAGE_DOMAIN } from '../../shared/protocol/constants.ts'
 import type { EventBus, RingInput } from './eventBus.ts'
 
@@ -79,14 +79,16 @@ function roomSummaryDto(summary: {
   }
 }
 
-/** `since` is the wall clock when the board heard this state; `updatedAt` comes from the stored record. */
-function turnBoardEntry(turn: Turn, state: TurnBoardEntryDto['state'], since: number, updatedAt: number | undefined): TurnBoardEntryDto {
+/** `since` is the wall clock when the board heard this state; `updatedAt` comes from the stored record; `activity` is the turn's ring (design 008 K6). */
+function turnBoardEntry(turn: Turn, state: TurnBoardEntryDto['state'], since: number, updatedAt: number | undefined, activity: TurnActivityDto | undefined): TurnBoardEntryDto {
   return {
     operationId: turn.operationId, roomId: turn.roomId, botId: turn.botId, state,
     ...(turn.trigger.kind === 'post' ? { postId: turn.trigger.postId } : {}),
     since,
     // The stored record's own clock; `since` is when this process heard the state.
     updatedAt: updatedAt ?? since,
+    // Design 008 K6: the ring as the Facade holds it now — live or frozen; no key at all when the turn has none.
+    ...(activity === undefined ? {} : { activity }),
   }
 }
 
@@ -111,7 +113,7 @@ export function subscribeFacade(facade: Pick<Facade, 'rooms' | 'turns'>, bus: Ev
   const unsubscribeTurns = facade.turns.subscribe((turnOpId, state) => {
     const turn = facade.turns.get(turnOpId)
     // Without the record (already removed) the client refetches `kind=turn` and gets nothing; still a valid invalidation.
-    const entry = turn === undefined ? undefined : turnBoardEntry(turn, state, now(), (facade.turns as unknown as { recordOf?(id: string): { readonly updatedAt: number } | undefined }).recordOf?.(turn.operationId)?.updatedAt)
+    const entry = turn === undefined ? undefined : turnBoardEntry(turn, state, now(), facade.turns.updatedAtOf(turn.operationId), facade.turns.activityOf(turnOpId))
     push({ type: 'change', kind: 'turn', id: turnOpId, ...(entry === undefined ? {} : { turn: entry }) }, `turn ${turnOpId}`)
   })
   return () => {

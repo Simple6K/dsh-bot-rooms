@@ -129,6 +129,14 @@ describe('host/api routes', () => {
       assert.equal(snapshot.posts.length, 2)
       assert.equal(snapshot.room?.id, roomId)
       assert.equal(snapshot.turns.length, 1)
+      // Design 008 S1 / K6 / N3: the ring is host memory only and no backend signals yet — the entry carries no
+      // `activity` key at all (never `{}` or `undefined` on the wire), so an old client sees the shape it always saw.
+      assert.equal('activity' in snapshot.turns[0]!, false, '/state sends no activity key when the turn has no ring')
+      assert.equal(app.turns.activityOf(snapshot.turns[0]!.operationId), undefined)
+      // The SSE exit (`subscribeFacade` → `turnBoardEntry`) is the same source: no turn event carries the key.
+      const turnEvents = bus.drain(0).filter((event) => event.type === 'change' && event.kind === 'turn' && event.turn !== undefined)
+      assert.ok(turnEvents.length >= 2, 'reserved and delivered were both pushed')
+      assert.equal(turnEvents.some((event) => event.type === 'change' && event.kind === 'turn' && event.turn !== undefined && 'activity' in event.turn), false)
       assert.equal(snapshot.rooms[0]!.postCount, 2)
       // Design 004 S1 / K6: a room that was never cleared sends no `clearPoint` key on its RoomDto, and the
       // left-rail summary never gains one. (S1 writes the row directly: the `room.clearHistory` orchestration is S3.)

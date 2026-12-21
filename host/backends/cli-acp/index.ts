@@ -4,7 +4,8 @@
  * subprocess/src/index.ts:160`, handle `types.ts:169-196`) with a credential-scrubbed env plus our
  * explicit `DSH_BOT_ROOMS_*` entries; handshake `initialize` → (`authenticate`) → `session/load` |
  * `session/resume` | `session/new`; one `session/prompt` per turn; `session/update` chunks become
- * the reply text and `BackendSink.onProgress`; `session/request_permission` is answered by the
+ * the reply text and `BackendSink.onProgress`, and on a turn session the activity signals of
+ * design 008 (`BackendSink.onActivity`); `session/request_permission` is answered by the
  * human through `sink.onApproval` (I19 — the Promise turns holds), never by a policy here.
  *
  * ACP has no system-prompt entry point: the persona (SOUL) is written at the head of every turn
@@ -17,11 +18,12 @@ import { LIMITS } from '../../../shared/protocol/limits.ts'
 import type { Bot } from '../../../shared/domain/types.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type TurnInput, type TurnOutput, type WorkerSession,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerSession,
 } from '../../ports.ts'
 import { cliSection } from '../cli-prompt.ts'
-import { causeOf, isRecord, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike } from '../process.ts'
+import { causeOf, isRecord, redactor, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike } from '../process.ts'
 import { sessionKey } from '../session-key.ts'
+import { toolDetailOf } from '../tool-detail.ts'
 import { ConnectionClosed, JsonRpcConnection, JsonRpcError } from './jsonrpc.ts'
 
 // The process seam is shared with `backends/claude-stream-json` (`backends/process.ts`); re-exported here so the existing importers keep their path.
@@ -228,7 +230,7 @@ export function progressOf(update: Record<string, unknown>): string | undefined 
     case 'agent_thought_chunk':
       return contentText(update.content).trim() || undefined
     case 'tool_call': {
-      const title = typeof update.title === 'string' ? update.title : typeof update.name === 'string' ? update.name : ''
+      const title = toolTitleOf(update)
       return `tool: ${title.length > 0 ? title : String(update.kind ?? 'other')}`
     }
     case 'tool_call_update': {
@@ -243,6 +245,36 @@ export function progressOf(update: Record<string, unknown>): string | undefined 
     default:
       return undefined
   }
+}
+
+/** The title a `tool_call` update names its tool by: `title`, else `name`, else '' (the progress line and the activity line agree on it). */
+function toolTitleOf(update: Record<string, unknown>): string {
+  return typeof update.title === 'string' ? update.title : typeof update.name === 'string' ? update.name : ''
+}
+
+/**
+ * Design 008 §4.1 ① / F5: the activity signals one `session/update` raises on a turn session. Every update is a
+ * heartbeat (an `agent_message_chunk` included — it is output even though it makes no progress line); a `tool_call`
+ * opens a line with its `rawInput`'s recognisable field; a completed or failed `tool_call_update` closes it by
+ * `toolCallId`. The ACP child holds a minted CLI token (`spawnEnvOf`), so the agent-authored `title` and the
+ * detail go through the caller's whole-token redact first, like stream-json's texts.
+ */
+export function activityEventsOf(update: Record<string, unknown>, redact: (text: string) => string = (text) => text): TurnActivityEvent[] {
+  const heartbeat: TurnActivityEvent = { type: 'heartbeat' }
+  if (update.sessionUpdate === 'tool_call') {
+    const title = redact(toolTitleOf(update))
+    const detail = toolDetailOf(update.rawInput, LIMITS.turnActivityTextMax, redact)
+    return [heartbeat, {
+      type: 'tool-start', callId: typeof update.toolCallId === 'string' ? update.toolCallId : '', name: title.length > 0 ? title : String(update.kind ?? 'other'),
+      ...(detail.length === 0 ? {} : { detail }),
+    }]
+  }
+  if (update.sessionUpdate === 'tool_call_update') {
+    const status = update.status
+    if (status !== 'completed' && status !== 'failed') return [heartbeat]
+    return [heartbeat, { type: 'tool-end', callId: typeof update.toolCallId === 'string' ? update.toolCallId : '', outcome: status === 'failed' ? 'failed' : 'done' }]
+  }
+  return [heartbeat]
 }
 
 /** Persona at the head of every turn (R11), memory when it changed, CLI reach, then the turn body. */
@@ -399,11 +431,24 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
 
   /* ------------------------------------------------------------------ ACP messages from the agent */
 
+  /** Design 008 K4: `onActivity` is synchronous and must not throw; a sink is still the host's guest, so its failure is logged, never the turn's. */
+  function reportActivity(target: Live, event: TurnActivityEvent): void {
+    try {
+      target.sink.onActivity?.(event)
+    } catch (error) {
+      log('backend.activitySinkFailed', { botId: target.botId, kind: target.kind, reason: causeOf(error) })
+    }
+  }
+
   async function onNotification(target: Live, method: string, params: unknown): Promise<void> {
     if (method !== ACP_METHODS.sessionUpdate) return
     if (!isRecord(params) || !isRecord(params.update)) throw new Error('malformed session/update: params.update missing')
     if (params.sessionId !== target.sessionId) return
     const update = params.update
+    // Turn sessions only: a worker sink has no activity channel (design 008 F13), and the update path is shared.
+    if (target.kind === 'turn') {
+      for (const event of activityEventsOf(update, redactor(target.token))) reportActivity(target, event)
+    }
     if (update.sessionUpdate === 'agent_message_chunk') {
       target.output += contentText(update.content)
       return

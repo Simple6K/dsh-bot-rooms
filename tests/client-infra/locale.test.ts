@@ -67,3 +67,38 @@ test('the clear-history copy of design 004 is complete in both languages and say
   assert.notEqual(zh['confirm.clear'], zh['form.cancel'])
   assert.notEqual(en['confirm.clear'], en['form.cancel'])
 })
+
+test('the turn activity copy of design 008 is complete in both languages with the design\'s wording and placeholders', () => {
+  const keys = [
+    'activity.working', 'activity.step', 'activity.seconds', 'activity.minutesSeconds', 'activity.hoursMinutes', 'activity.done', 'activity.doneIn', 'activity.toolCalls',
+    'activity.failed', 'activity.stopped', 'activity.stepsOmitted', 'activity.stepsLabel', 'activity.expand', 'activity.collapse',
+    'activity.state.running', 'activity.state.done', 'activity.state.failed',
+  ] as const
+  for (const key of keys) {
+    assert.ok(key in zh, `${key} zh`)
+    assert.ok(key in en, `${key} en`)
+  }
+  // The running header 「● {name} 正在工作 · 第 {count} 步 · {duration}」 and the three duration shapes.
+  assert.deepEqual(placeholders(zh['activity.working']), ['name'])
+  assert.deepEqual(placeholders(zh['activity.step']), ['count'])
+  assert.deepEqual(placeholders(zh['activity.seconds']), ['n'])
+  assert.deepEqual(placeholders(zh['activity.minutesSeconds']), ['n', 's'])
+  assert.deepEqual(placeholders(zh['activity.hoursMinutes']), ['m', 'n'])
+  // The summary lines: 「已完成，用时 {duration}」, 「{count} 次工具调用」, 「处理失败 · {count} 步」, 「已停止 · {count} 步」.
+  assert.deepEqual(placeholders(zh['activity.doneIn']), ['duration'])
+  assert.deepEqual(placeholders(zh['activity.toolCalls']), ['count'])
+  assert.match(zh['activity.failed'], /^处理失败 · \{count\} 步$/u)
+  assert.match(zh['activity.stopped'], /^已停止 · \{count\} 步$/u)
+  assert.deepEqual(placeholders(zh['activity.done']), [], 'no ranMs → the bare 「已完成」')
+  assert.deepEqual(placeholders(zh['activity.stepsOmitted']), ['count'])
+  // The accessibility strings: the list label, the toggle's two titles, the three step states.
+  assert.deepEqual(placeholders(zh['activity.stepsLabel']), [])
+  assert.deepEqual(placeholders(zh['activity.expand']), [])
+  assert.deepEqual(placeholders(zh['activity.collapse']), [])
+  assert.notEqual(zh['activity.expand'], zh['activity.collapse'])
+  assert.notEqual(en['activity.expand'], en['activity.collapse'])
+  for (const state of ['running', 'done', 'failed'] as const) {
+    assert.deepEqual(placeholders(zh[`activity.state.${state}`]), [])
+    assert.notEqual(en[`activity.state.${state}`].trim(), '')
+  }
+})

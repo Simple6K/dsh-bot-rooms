@@ -10,11 +10,20 @@ import test from 'node:test'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { waitFor } from '../helpers/app-harness.ts'
+import { LIMITS } from '../../shared/protocol/limits.ts'
+import { MAX_TIMER_MS } from '../../host/turns/index.ts'
 
 interface HostPlugin {
   name: string
   inject: readonly string[]
   apply: (ctx: unknown) => void
+  /** The cordis plugin config schema (schemastery): calling it validates and fills the defaults. */
+  Config?: (input: unknown) => ConfigShape
+}
+
+interface ConfigShape {
+  readonly sessions: { readonly maxOpen: number }
+  readonly turns: { readonly maxWallMs: number }
 }
 
 // lib/ is build output without declarations; a computed specifier keeps the import untyped.
@@ -87,6 +96,19 @@ test('exports the plugin shape dsh loads', () => {
   assert.equal(plugin.name, 'dsh-bot-rooms')
   assert.deepEqual(plugin.inject, ['storageDomain', 'webServer'])
   assert.equal(typeof plugin.apply, 'function')
+})
+
+test('the config schema defaults turns.maxWallMs to the LIMITS ceiling, keeps a user value, and refuses one under a minute (design 008 K2)', () => {
+  assert.equal(typeof plugin.Config, 'function')
+  const defaults = plugin.Config!({})
+  assert.equal(defaults.turns.maxWallMs, LIMITS.turnWallMaxMs)
+  assert.equal(defaults.sessions.maxOpen, LIMITS.sessionsOpenMax, 'the sessions.maxOpen default is unchanged')
+  assert.equal(plugin.Config!({ turns: { maxWallMs: 3_600_000 } }).turns.maxWallMs, 3_600_000)
+  assert.throws(() => plugin.Config!({ turns: { maxWallMs: 30_000 } }), /60/u, 'the ceiling cannot be switched off through a tiny value')
+  // Above Node's longest timer the deadline timer would fire at once and spin, so the bound is part of the schema.
+  assert.equal(plugin.Config!({ turns: { maxWallMs: MAX_TIMER_MS } }).turns.maxWallMs, MAX_TIMER_MS, 'the bound itself is kept')
+  assert.throws(() => plugin.Config!({ turns: { maxWallMs: MAX_TIMER_MS + 1 } }), /2147483647/u, 'one ms over the longest timer is refused')
+  assert.throws(() => plugin.Config!({ turns: { maxWallMs: Number.POSITIVE_INFINITY } }), /2147483647/u, 'Infinity is refused like any other over-bound value')
 })
 
 test('apply registers the load marker, then the app effect (liveness + CLI routes even without storage) and logs the outage', async () => {

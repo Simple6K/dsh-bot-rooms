@@ -8,12 +8,14 @@
  * progress card (`client/cards/workerApprovals.ts`). A bot reply offers 「引用」 (quote it in the
  * composer); a post that quotes one shows the quote block. Design 004: the posts at or below the room's
  * clear point fold into one row above a divider (`./fold.ts`); a jump to a folded post unfolds it first.
+ * Design 008: a running turn with an activity ring shows `TurnActivityRunning` instead of the placeholder,
+ * and a reply / turn notice carries the turn's summary line (`./TurnActivity.tsx`).
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HoverCard, TextShimmer, Tooltip, UserMessageBubble, UserTextRun, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PostDto, ReplyRefDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
-import { selectThinkingBots } from '../store/reducer.ts'
+import { selectRunningTurns } from '../store/reducer.ts'
 import { NO_POSTS } from '../store/state.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
@@ -21,10 +23,12 @@ import { groupWorkerApprovals } from '../cards/workerApprovals.ts'
 import { agentNameOf } from '../panel/agentDraft.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
+import { createFailedTurnsIndex, NO_TURNS } from './activityModel.ts'
 import { foldPosts } from './fold.ts'
 import { quoteTargetOf, type QuoteTarget } from './quoteTarget.ts'
 import { RoomMarkdown, RoomMarkdownProvider, roomMarkdownLabels } from './RoomMarkdown.tsx'
 import { scrollToPost } from './scroll.ts'
+import { TurnActivityRunning, TurnActivitySummary } from './TurnActivity.tsx'
 
 export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTranslate }): ReactNode {
   const roomId = props.roomId
@@ -34,7 +38,7 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
   const store = useClientStore()
   const { notify } = useToast()
   const state = useClientState((snapshot) => snapshot)
-  const thinking = selectThinkingBots(state, roomId)
+  const running = selectRunningTurns(state, roomId)
   const bottom = useRef<HTMLDivElement>(null)
   const count = useRef(0)
   // Design 004 K6 / K7: the room's clear point folds the stream. `state.room` is undefined on the frame
@@ -58,11 +62,15 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
   }, [posts.length])
 
   // A failed turn has no reply post (F1), so its retry hangs on the post that caused it: the board
-  // entry carries that post id (`host/api/dto.ts` `boardEntryOf`).
-  const failedTurnsOf = (post: PostDto): readonly TurnBoardEntryDto[] => [...turns.values()].filter((entry) => entry.postId === post.id && (entry.state === 'failed' || entry.state === 'unknown'))
-  // F13: a turn triggered before the clear point is not retried (the host refuses too); the post keeps its failure badge.
-  const retryable = (post: PostDto): boolean => clearSeq === undefined || post.seq > clearSeq
-  const nameOf = (botId: string): string => bots.find((bot) => bot.id === botId)?.name ?? botId
+  // entry carries that post id (`host/api/dto.ts` `boardEntryOf`). Design 008 §4.3: the index hands out the
+  // same array while its entries are the same references, so an activity push (a new `turns` map) does not
+  // re-render every bot post with a failed turn through `memo(Message)`.
+  const [failedTurnsIndexOf] = useState(createFailedTurnsIndex)
+  const failedByPost = useMemo(() => failedTurnsIndexOf(turns), [failedTurnsIndexOf, turns])
+  const nameOf = useMemo(() => {
+    const names = new Map(bots.map((bot) => [bot.id, bot.name]))
+    return (botId: string): string => names.get(botId) ?? botId
+  }, [bots])
   const older = async (): Promise<void> => {
     const first = posts[0]?.seq
     if (first === undefined || first <= 1) return
@@ -90,7 +98,7 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
     // Rendered inside its worker card (`groupWorkerApprovals`), not as a row of its own.
     if (groups.nested.has(post.id)) return null
     const approvals = post.card?.type === 'worker' && post.dispatchId !== undefined ? groups.approvalsOf.get(post.dispatchId) : undefined
-    return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedTurnsOf(post)} retryable={retryable(post)} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
+    return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedByPost.get(post.id) ?? NO_TURNS} clearSeq={clearSeq} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
   })
 
   return (
@@ -117,25 +125,34 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
         )}
       </ol>
       </RoomMarkdownProvider>
-      {thinking.map((botId) => (
-        <div key={botId} className="br-thinking" data-bot-rooms-thinking={botId}>
-          <span className="br-ava br-ava--sm" style={{ background: bots.find((bot) => bot.id === botId)?.avatarColor }}>{nameOf(botId).slice(0, 1)}</span>
-          <TextShimmer active className="br-dim">{props.t('stream.thinking', { name: nameOf(botId) })}</TextShimmer>
-        </div>
-      ))}
+      {/* Design 008 §4.3: a delivered turn with a ring shows the activity block; a reserved turn (a retry still carrying the previous attempt's frozen ring) and a turn whose backend sends no signal (F1) keep the placeholder. */}
+      {running.map((entry) => (entry.state === 'delivered' && entry.activity !== undefined
+        ? <TurnActivityRunning key={entry.operationId} operationId={entry.operationId} name={nameOf(entry.botId)} t={props.t} />
+        : (
+          <div key={entry.operationId} className="br-thinking" data-bot-rooms-thinking={entry.botId}>
+            <span className="br-ava br-ava--sm" style={{ background: bots.find((bot) => bot.id === entry.botId)?.avatarColor }}>{nameOf(entry.botId).slice(0, 1)}</span>
+            <TextShimmer active className="br-dim">{props.t('stream.thinking', { name: nameOf(entry.botId) })}</TextShimmer>
+          </div>
+        )))}
       <div ref={bottom} />
     </div>
   )
 }
 
-function Message(props: {
+/**
+ * `memo` (design 008 §4.3): every prop is reference-stable across an activity push — `post` and `approvals`
+ * come from the memoized fold, `failedTurns` from the stable index, `nameOf` / `labels` from `useMemo`, and
+ * `retryable` is derived here from `clearSeq` — so a bot post's Markdown (itself unmemoized) does not re-render
+ * once per second per running turn.
+ */
+const Message = memo(function Message(props: {
   readonly post: PostDto
   /** For a worker card: the approval posts hung on it; `undefined` for every other post. */
   readonly approvals: readonly PostDto[] | undefined
   /** Turns this post caused that ended `failed` / `unknown` (one retry each). */
   readonly failedTurns: readonly TurnBoardEntryDto[]
-  /** Design 004 F13: false for a post at or below the clear point — no retry / retry-hand-off button (the host refuses those). */
-  readonly retryable: boolean
+  /** The room's clear point seq (design 004 F13: a post at or below it gets no retry / retry-hand-off button — the host refuses those). */
+  readonly clearSeq: number | undefined
   readonly t: BotRoomsTranslate
   readonly notify: ReturnType<typeof useToast>['notify']
   readonly store: ReturnType<typeof useClientStore>
@@ -143,8 +160,10 @@ function Message(props: {
   readonly labels: MarkdownLabels
 }): ReactNode {
   const { post, failedTurns, t } = props
+  // F13: a turn triggered before the clear point is not retried (the host refuses too); the post keeps its failure badge.
+  const retryable = props.clearSeq === undefined || post.seq > props.clearSeq
   if (post.kind === 'system') {
-    return <SystemPost post={post} retryable={props.retryable} store={props.store} notify={props.notify} t={t} />
+    return <SystemPost post={post} retryable={retryable} store={props.store} notify={props.notify} t={t} />
   }
   const bot = post.author.kind === 'bot' ? post.author : undefined
   const botInfo = bot === undefined ? undefined : props.store.getSnapshot().bots.find((entry) => entry.id === bot.botId)
@@ -163,6 +182,8 @@ function Message(props: {
   }
   const body = (
     <>
+      {/* Design 008 §4.3 mount ①: the turn's summary line sits above the reply (over the quote block and the meta line). */}
+      {post.turnOpId === undefined || bot === undefined ? null : <TurnActivitySummary operationId={post.turnOpId} t={t} />}
       {post.replyTo === undefined ? null : <QuoteBlock replyTo={post.replyTo} roomId={post.roomId} store={props.store} t={t} notify={props.notify} />}
       <div className="br-msg__meta">
         <b>{bot === undefined ? t('stream.you') : bot.name}</b>
@@ -174,7 +195,7 @@ function Message(props: {
         <CatchUpChip operationId={post.turnOpId} botName={bot.name} store={props.store} t={t} />
       )}
       {/* F13: the badge above stays as the record of the failure; the buttons go for a pre-clear post. */}
-      {!props.retryable ? null : failedTurns.map((failedTurn) => (
+      {!retryable ? null : failedTurns.map((failedTurn) => (
         <button
           key={failedTurn.operationId}
           type="button"
@@ -210,7 +231,7 @@ function Message(props: {
         : <div className="br-msg__body">{body}</div>}
     </li>
   )
-}
+})
 
 /**
  * The 「引用」 button of a post, when there is something to quote; under a message or a card (a row of
@@ -322,6 +343,8 @@ function SystemPost(props: {
   const target = quoteTargetOf(post, props.store.getSnapshot().turns, props.store.getSnapshot().bots)
   return (
     <li className="br-sys" data-bot-rooms-post={post.id} data-bot-rooms-notice={notice?.kind}>
+      {/* Design 008 §4.3 mount ②: a failed / cancelled / timed-out turn has no reply post, so its summary hangs on the notice. */}
+      {post.turnOpId === undefined ? null : <TurnActivitySummary operationId={post.turnOpId} t={props.t} />}
       <span>{post.text}</span>
       {notice !== undefined && (props.retryable || notice.kind !== 'handoff-incomplete') ? (
         <button

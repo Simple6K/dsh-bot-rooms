@@ -7,13 +7,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   adoptResyncSeq, applyEvent, applyResource, applySnapshot, beginSnapshot, collapseClear, dropRoom, expandClear, expandClearPost, mergePosts, selectPendingApprovals,
-  selectThinkingBots, selectRoom,
+  selectRunningTurns, selectRoom, selectTurnEntry,
 } from '../../client/store/reducer.ts'
 import { initialClientState, parseDirtyKey, dirtyKey } from '../../client/store/state.ts'
 import { foldPosts } from '../../client/stream/fold.ts'
 import { EVENT_BUS_RING } from '../../shared/protocol/constants.ts'
 import type { SseEventDto } from '../../shared/protocol/events.ts'
-import type { BotDto, PostDto, StateDto } from '../../shared/protocol/dto.ts'
+import type { BotDto, PostDto, StateDto, TurnActivityDto, TurnBoardEntryDto, TurnDto } from '../../shared/protocol/dto.ts'
 
 const E = 'epoch-1'
 
@@ -134,7 +134,7 @@ test('change events mark resources dirty; room / turn payloads are applied inlin
   state = applyEvent(state, change(8, 'turn', 'op2'))
   assert.equal(state.turns.has('op2'), false)
   assert.equal(state.dirty.has('turn:op2'), true)
-  assert.deepEqual(selectThinkingBots(state, 'r1'), ['b1'])
+  assert.deepEqual(selectRunningTurns(state, 'r1').map((entry) => entry.botId), ['b1'])
 })
 
 test('applyResource clears the dirty mark and merges posts by seq', () => {
@@ -275,4 +275,56 @@ test('design 004: expandClearPost unfolds only when the target post lies in the 
   state = expandClearPost(state, 'r1', 'p1')
   assert.notEqual(state, before)
   assert.deepEqual(state.expandedClears.get('r1'), { seq: 1, expanded: true })
+})
+
+/**
+ * Design 008 §4.1 ⑦ (S5): the ring rides on the board entry. A `kind='turn'` event replaces the whole entry
+ * (so the host's replacement notification without `activity` drops the ring), while a dirty refetch — which
+ * rebuilds the entry from a `TurnDto` that cannot carry a ring (N3) — keeps the previous entry's `activity`.
+ */
+const ring = (startedAt: number, steps: TurnActivityDto['steps'], extra: Partial<TurnActivityDto> = {}): TurnActivityDto =>
+  ({ startedAt, steps, dropped: 0, toolCalls: steps.length, ...extra })
+const runningEntry = (activity: TurnActivityDto, since: number): TurnBoardEntryDto => ({ operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'delivered', postId: 'p2', since, updatedAt: since, activity })
+const turnDto = (state: TurnDto['state'], updatedAt: number): TurnDto => ({ operationId: 'op1', roomId: 'r1', botId: 'b1', trigger: { kind: 'post', roomId: 'r1', postId: 'p2' }, state, attempts: 0, contextVersion: 0, runningMs: 42, handoffEvaluated: false, handedTo: [], depth: 0, createdAt: 1, updatedAt })
+
+test('design 008: a turn event with activity replaces the entry whole; the replacement without activity drops the ring; selectTurnEntry is a stable Map read', () => {
+  let state = applySnapshot(initialClientState, snapshot(0), 'r1')
+  const first = runningEntry(ring(1_000, [{ at: 1_000, text: 'tool: Read · a.ts', state: 'running' }]), 2_000)
+  state = applyEvent(state, change(1, 'turn', 'op1', { turn: first }))
+  assert.equal(selectTurnEntry(state, 'op1'), first)
+  assert.deepEqual(selectRunningTurns(state, 'r1'), [first], 'the running row is the entry itself')
+  // A 1/s push: a new entry with a new `since` (both exits pass now()) and the same `startedAt`.
+  const pushed = runningEntry(ring(1_000, [{ at: 1_000, text: 'tool: Read · a.ts', state: 'done' }]), 3_000)
+  state = applyEvent(state, change(2, 'turn', 'op1', { turn: pushed }))
+  assert.equal(selectTurnEntry(state, 'op1'), pushed)
+  assert.equal(state.turns.get('op1')?.since, 3_000)
+  assert.equal(state.turns.get('op1')?.activity?.startedAt, 1_000, 'the stopwatch base does not move with a push')
+  // Another turn's push copies the map; this entry's reference does not move (the TurnActivity selector).
+  const kept = selectTurnEntry(state, 'op1')
+  state = applyEvent(state, change(3, 'turn', 'op2', { turn: { operationId: 'op2', roomId: 'r1', botId: 'b1', state: 'reserved', since: 4_000, updatedAt: 4_000 } }))
+  assert.equal(selectTurnEntry(state, 'op1'), kept)
+  assert.deepEqual(selectRunningTurns(state, 'r1').map((entry) => entry.operationId), ['op1', 'op2'], 'a reserved turn queues behind the delivered one')
+  // The host's replacement notification (LRU eviction, a retry's markDelivered) is a full entry without the key
+  // (the JSON round trip drops the key the way the wire does).
+  const replaced = JSON.parse(JSON.stringify({ ...pushed, since: 5_000, activity: undefined })) as TurnBoardEntryDto
+  assert.equal('activity' in replaced, false)
+  state = applyEvent(state, change(4, 'turn', 'op1', { turn: replaced }))
+  assert.equal(state.turns.get('op1')?.activity, undefined, 'the old summary is gone')
+  assert.equal(state.turns.get('op1')?.since, 5_000)
+})
+
+test('design 008: a dirty refetch rebuilds the entry from the TurnDto and carries the previous activity over; nothing to carry without one', () => {
+  let state = applySnapshot(initialClientState, snapshot(0), 'r1')
+  const activity = ring(1_000, [{ at: 1_000, text: 'tool: Read · a.ts', state: 'done' }], { ranMs: 42 })
+  state = applyEvent(state, change(1, 'turn', 'op1', { turn: { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'done', postId: 'p2', since: 2_000, updatedAt: 1_042, activity } }))
+  // `event.turn === undefined` marks dirty; the page arrives as a TurnDto (no ring on the wire there).
+  state = applyEvent(state, change(2, 'turn', 'op1'))
+  assert.equal(state.dirty.has('turn:op1'), true)
+  state = applyResource(state, { kind: 'turn', turn: turnDto('done', 1_042) })
+  assert.deepEqual(state.turns.get('op1'), { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'done', postId: 'p2', since: 1_042, updatedAt: 1_042, activity }, 'the ring survives the refetch')
+  assert.equal(state.turns.get('op1')?.activity, activity, 'same reference: the summary component does not re-render')
+  // A refetch of a turn that never had a ring stays without one (F1 / after a restart).
+  state = applyResource(state, { kind: 'turn', turn: { ...turnDto('failed', 9_000), operationId: 'op7' } })
+  assert.equal(state.turns.get('op7')?.activity, undefined)
+  assert.equal('activity' in (state.turns.get('op7') ?? {}), false, 'no empty key either')
 })

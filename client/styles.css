@@ -273,6 +273,28 @@
 .br-divider .br-btn { color: var(--br-text3); padding: 0 6px; font-size: 11px; }
 .br-divider .br-btn:hover:not(:disabled) { color: var(--br-text); }
 .br-thinking { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 0; }
+/* Design 008 §4.3: the turn activity block (running) and the summary line above a reply / turn notice share the head
+   toggle and the step list. The marks live under .br-activity__steps only — the worker card renders the same
+   br-steps__* class names without CSS and keeps its look. The state is also said in a visually hidden span. */
+.br-activity { display: flex; flex-direction: column; gap: 2px; font-size: 12px; padding: 2px 0; }
+.br-activity__head { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 6px; border: 0; border-radius: var(--br-rs); background: transparent; color: var(--br-text2); text-align: left; overflow-wrap: anywhere; }
+.br-activity__head:not(.br-activity__head--plain):hover { background: var(--br-hover); color: var(--br-text); }
+/* A ring with no tool line has nothing to expand: the same head text, without the toggle's hover or chevron. */
+.br-activity__head--plain { cursor: default; }
+.br-activity__dot { color: var(--br-accent2); flex: none; }
+.br-activity__chevron { color: var(--br-text4); flex: none; font-size: 10px; }
+.br-activity__steps { list-style: none; padding-left: 22px; }
+/* A 120-unit unbroken detail (a path, a URL) must wrap inside the column, like the head does. */
+.br-activity__steps > li { position: relative; overflow-wrap: anywhere; }
+.br-activity__steps > li::before { position: absolute; left: -14px; }
+.br-activity__steps .br-steps__running::before { content: "▸" / ""; color: var(--br-amber); }
+.br-activity__steps .br-steps__done::before { content: "✓" / ""; color: var(--br-green); }
+.br-activity__steps .br-steps__failed::before { content: "✕" / ""; color: var(--br-red); }
+.br-activity--summary .br-activity__head { color: var(--br-text3); font-size: 11px; margin-bottom: 4px; }
+.br-activity--summary .br-activity__steps { text-align: left; margin-bottom: 4px; }
+.br-sys .br-activity { align-items: center; }
+.br-sys .br-activity__head { margin: 0; }
+.br-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .br-ava--sm { width: 18px; height: 18px; font-size: 10px; }
 /* HoverCard content portals under body, so it carries literal colors instead of --br-* variables. */
 .br-botcard { display: flex; flex-direction: column; gap: 3px; min-width: 160px; max-width: 260px; color: #f9fafb; font-size: 12px; line-height: 1.45; }

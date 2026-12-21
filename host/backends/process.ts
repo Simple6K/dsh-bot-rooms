@@ -63,6 +63,15 @@ export function stripInvisible(text: string): string {
 }
 
 /**
+ * The whole-token replace every text that can reach the room goes through when the child holds a minted CLI
+ * token (design 008 F5): the agent may print the token into a command, a title or a reason, and a cut before
+ * the replace would leave a fragment no replace can find. Without a token the text is returned as is.
+ */
+export function redactor(token: string | undefined): (text: string) => string {
+  return (text) => (token === undefined || token.length === 0 ? text : text.split(token).join('[token]'))
+}
+
+/**
  * The env of one spawn: the shared explicit env, the identity markers, and — when a registry is
  * wired — a token minted for exactly this process (`host/cli` `CliIdentityRegistry`). A per-spawn
  * token is the only credential the child holds, so it can never speak for another bot (design 3.4

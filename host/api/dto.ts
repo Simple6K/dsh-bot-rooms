@@ -4,7 +4,7 @@
  */
 import type { BotLight } from '../../shared/protocol/enums.ts'
 import type {
-  BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnDto, TurnBoardEntryDto,
+  BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnActivityDto, TurnDto, TurnBoardEntryDto,
 } from '../../shared/protocol/dto.ts'
 import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
 import type { AgentPermissionSettings, AgentRef, Bot, Dispatch, MemberPermission, Room } from '../../shared/domain/types.ts'
@@ -90,13 +90,15 @@ export function turnToDto(record: TurnRecord): TurnDto {
   }
 }
 
-export function boardEntryOf(record: TurnRecord, since: number = record.updatedAt): TurnBoardEntryDto {
+/** `activity` is the turn's ring as the host holds it (design 008 K6, the `/state` twin of `subscribe.ts`'s entry); absent when the turn has none. */
+export function boardEntryOf(record: TurnRecord, since: number = record.updatedAt, activity: TurnActivityDto | undefined = undefined): TurnBoardEntryDto {
   return {
     operationId: record.operationId, roomId: record.roomId, botId: record.botId, state: record.state,
     ...(record.trigger.kind === 'post' ? { postId: record.trigger.postId } : {}),
     since,
     updatedAt: record.updatedAt,
     ...(record.context ? { catchUpBytes: record.context.length } : {}),
+    ...(activity === undefined ? {} : { activity }),
   }
 }
 

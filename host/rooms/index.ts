@@ -508,14 +508,22 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     }
     const reason = cmd.error ?? 'unknown failure'
     const cancelled = cmd.state === 'cancelled' || cmd.state === undefined && (reason === 'cancelled by user' || reason === 'plugin disposed')
-    // F2: a timeout is settled `failed` (error light, retryable like F1); the notice says it was a timeout.
-    const timeout = !cancelled && cmd.state === 'failed' && reason === 'timeout'
+    const failed = !cancelled && cmd.state === 'failed'
+    // F2 / design 008 K12: both timeouts are settled `failed` (error light, retryable like F1); the notice says which deadline hit.
+    const idleTimeout = failed && reason === 'timeout'
+    const ceilingTimeout = failed && reason === 'ceiling'
     await settle_(cancelled ? { kind: 'cancelled', reason } : { kind: 'failed', reason })
     await cancelApprovalCardsOf(cmd.turnOpId, roomGone)
     if (roomGone) return
     await appendSystem(
       cmd.roomId,
-      cancelled ? `${name} 的回合已取消（${reason}）` : timeout ? `${name} 的回合已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟内未回复），可点「重试」` : `${name} 回合失败：${reason}`,
+      cancelled
+        ? `${name} 的回合已取消（${reason}）`
+        : idleTimeout
+          ? `${name} 的回合已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟没有新输出），可点「重试」`
+          : ceilingTimeout
+            ? `${name} 的回合已超时取消（超过运行时长上限），可点「重试」`
+            : `${name} 回合失败：${reason}`,
       undefined,
       cmd.turnOpId,
     )

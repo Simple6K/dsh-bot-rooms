@@ -92,6 +92,19 @@ export class ScriptedBackend implements BotBackend {
   async probeReply(): Promise<ProbeReply> {
     return this.probe
   }
+
+  /** Design 008: the bot's latest sink raises the signal, the way an adapter does per frame; a sink without `onActivity` drops it (N1). */
+  heartbeat(botId: string): void {
+    this.sinks.get(botId)?.onActivity?.({ type: 'heartbeat' })
+  }
+
+  toolStart(botId: string, callId: string, name: string, detail?: string): void {
+    this.sinks.get(botId)?.onActivity?.({ type: 'tool-start', callId, name, ...(detail === undefined ? {} : { detail }) })
+  }
+
+  toolEnd(botId: string, callId: string, outcome: 'done' | 'failed'): void {
+    this.sinks.get(botId)?.onActivity?.({ type: 'tool-end', callId, outcome })
+  }
 }
 
 export interface AppHarness {
@@ -109,6 +122,8 @@ const apps: BotRoomsApp[] = []
 export interface AppHarnessOptions {
   readonly log?: Log | undefined
   readonly turnRunMaxMs?: number | undefined
+  /** Design 008 K2: the delivery ceiling (`Config.turns.maxWallMs`); also the session-capacity wait bound (K11). */
+  readonly turnWallMaxMs?: number | undefined
   readonly maxOpenSessions?: number | undefined
   readonly forgetRoomSession?: ((botId: string, roomId: string) => Promise<void>) | undefined
   /** `BackendRegistry.openWorker`: a workers double (`tests/dispatch/helpers.ts` `FakeWorkers.openWorker`); absent → no worker backend. */
@@ -131,7 +146,12 @@ export async function createAppHarness(options: AppHarnessOptions = {}): Promise
       backendFor: () => backend, openWorker: options.openWorker, worktree: options.worktree,
       forgetBot: async (botId) => { await opened.backends.delete(botId) },
       ...(options.forgetRoomSession === undefined ? {} : { forgetRoomSession: options.forgetRoomSession }),
-    }, { log, sleep: async () => {}, ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }), ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }) })
+    }, {
+      log, sleep: async () => {},
+      ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
+      ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),
+      ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),
+    })
     apps.push(app)
     await app.recover()
   }

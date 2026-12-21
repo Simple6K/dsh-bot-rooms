@@ -4,7 +4,8 @@
  * persona as an agent-scoped `systemPrompt.section` (`packages/preset/persona/src/index.ts:55`),
  * memory injected before a turn (`agent.inject`, `runtime-types.ts:271`), delivery through
  * `agent.followup` (`runtime-types.ts:252`) + `whenIdle`, reply read from `session/event`
- * `assistant/message`, approvals from the scoped `approval/request` waterfall
+ * `assistant/message`, the turn's activity signals from the same events (design 008, `./activity.ts`),
+ * approvals from the scoped `approval/request` waterfall
  * (`docs/subsystems/approval.md:152-165`), cancel through `agent.cancel` (`runtime-types.ts:213`).
  * The `bot-rooms_*` tools reach the scope through the `ToolRegistrar` port: `setup` hands the agent's
  * session id and, for a worker session, its dispatch id over as the binding (`host/tools`, T1-4).
@@ -36,6 +37,7 @@ import {
   type ToolRegistrar, type TurnInput, type TurnOutput, type WorkerSession,
 } from '../../ports.ts'
 import { sessionKey } from '../session-key.ts'
+import { activityEventsOf, reportActivity } from './activity.ts'
 
 export interface DshAgentBackendOptions {
   readonly ctx: Context
@@ -82,6 +84,7 @@ interface AgentFailure {
 }
 
 interface Live {
+  readonly botId: string
   readonly handle: AgentHandle
   /** The directory the agent was created on (design 003 F3): a session cannot change it in place. */
   readonly cwd: string | undefined
@@ -179,6 +182,8 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
   ;(ctx as unknown as EventSource).on('session/event', (session: SessionLike, event: SessionEvent) => {
     for (const state of live.values()) {
       if (state.handle.agent.session.id !== session.id) continue
+      // Design 008 K9: only turn sessions are in `live` (a worker never is), so a worker sink sees no activity (F13).
+      for (const signal of activityEventsOf(event)) reportActivity(state.sink, signal, log, state.botId)
       const text = assistantText(event)
       if (text !== undefined) {
         state.output = text
@@ -271,7 +276,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       const message = error instanceof Error ? error.message : String(error)
       throw new BackendOpenError(/factory/iu.test(message) ? 'no-factory' : 'config', false, message)
     }
-    const state: Live = { handle, cwd: input.cwd, sink, turnOpId: '', output: '', lastMemory: memory }
+    const state: Live = { botId, handle, cwd: input.cwd, sink, turnOpId: '', output: '', lastMemory: memory }
     stateRef = state
     live.set(key, state)
     return state

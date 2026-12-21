@@ -3,7 +3,7 @@
  * Fake ACP agent for the cli-acp tests: JSON-RPC 2.0 over stdio (one message per line), the
  * method set of `@agentclientprotocol/sdk` 1.4 and a `--mode` that selects one behaviour:
  *
- *   echo            reply `turn <n>: <last line of the prompt>` after a thought + tool_call update
+ *   echo            reply `turn <n>: <last line of the prompt>` after a thought + a tool_call (with a rawInput) + its completion
  *   permission      ask `session/request_permission` (bash "run tests") before replying
  *                   `permission:<outcome>[:<optionId>]`; `--cancel` answers a cancel with stopReason cancelled
  *   permission-hold ask and never answer the prompt on cancel (the client must terminate us)
@@ -23,7 +23,8 @@
  *                  answer every `authenticate` with -32603 "Internal error" + data.details "Authentication
  *                  not implemented", like a real `ws acp` with no login), --cwd-out (print the session
  * cwd in every reply), --env-out <NAME> (print that env var in every reply), --echo-full (echo the
- * whole prompt instead of its last line).
+ * whole prompt instead of its last line), --token-in-tool (echo mode: the token env in the tool title
+ * and command, like an agent that printed its own env).
  */
 import { createInterface } from 'node:readline'
 import { spawnSync } from 'node:child_process'
@@ -61,7 +62,10 @@ function chunks(text) {
 function normalReply(id, promptText) {
   prompts += 1
   send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } } } })
-  send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', kind: 'execute', title: 'list files', status: 'pending' } } })
+  // Design 008 S4: a `rawInput` the host reads the recognisable field of (a real agent sends the tool's input object).
+  // `--token-in-tool`: an agent that echoes its own env into the tool title and command (the host must redact it).
+  const leaked = has('--token-in-tool') ? ` ${process.env.DSH_BOT_ROOMS_TOKEN ?? ''}` : ''
+  send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', kind: 'execute', title: `list files${leaked}`, status: 'pending', rawInput: { command: `ls -la src${leaked}` } } } })
   send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' } } })
   const lastLine = has('--echo-full') ? promptText : (promptText.trim().split('\n').filter((line) => line.trim().length > 0).at(-1) ?? '')
   const prefix = `${has('--cwd-out') ? `cwd=${sessionCwd} ` : ''}${arg('--env-out') !== undefined ? `env=${process.env[arg('--env-out')] ?? ''} ` : ''}`

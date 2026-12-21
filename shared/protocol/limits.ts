@@ -41,8 +41,20 @@ export const LIMITS = {
   askOpenTimeoutMs: 30_000,
   /** ask card write retries, driven by the items pump (design 1.3, C10). */
   askWriteRetryDelaysMs: [5_000, 15_000, 45_000] as const,
+  /**
+   * Design 008 K1: the SILENCE budget of a delivered turn — no activity signal for this long (and no tool
+   * call open) ends it `failed 'timeout'`. No longer a wall clock: the ceiling is `turnWallMaxMs`.
+   */
   turnRunMaxMs: 30 * 60_000,
   turnAttemptsMax: 3,
+  /** Design 008 K2: the absolute ceiling of one delivery (per attempt, a human's pause excluded); `Config.turns.maxWallMs` overrides it. The session-capacity wait (design 003 #8, K11) is bounded by the same number. */
+  turnWallMaxMs: 6 * 3600_000,
+  /** Design 008 N4: tool lines an activity ring keeps per turn; the ones shifted out count in `dropped`. */
+  turnActivityStepsMax: 50,
+  /** Design 008 N4: one activity line `tool: <name> · <detail>` in UTF-16 code units; the ring cuts by grapheme into this budget, and the DTO enforces the same count (zod's `.max()` alone counts code points). */
+  turnActivityTextMax: 120,
+  /** Design 008 N7: rings kept per (bot, room) in host memory, the least recently created evicted first. */
+  turnActivityHistoryMax: 10,
   workerRunMaxMs: 2 * 3600_000,
   memoryQueueMax: 16,
   memoryRetryDelaysMs: [1_000, 3_000, 9_000] as const,

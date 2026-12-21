@@ -93,6 +93,9 @@ describe('final review · scheduler (I17 / F1 / F2 / F3 / F4 / F17 / I20)', () =
       await waitFor(() => facade.turns.get(opId)?.state, (state) => state === 'failed', 'timeout settled as failed')
       assert.equal(h.app().turns.recordOf(opId)?.error, 'timeout')
       const posts = await waitFor(() => systemPosts(h, room.id), (list) => list.some((post) => post.text.includes('已超时取消')), 'timeout notice')
+      // Design 008 K12: the idle wording names the silence budget, and the ceiling has a wording of its own.
+      assert.ok(posts.some((post) => post.text.includes(`已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟没有新输出），可点「重试」`)))
+      assert.equal(posts.some((post) => post.text.includes('超过运行时长上限')), false)
       assert.equal(posts.some((post) => post.text.includes('已取消（timeout）')), false)
       // Like any failed turn, a human may retry it.
       h.backend.script = () => 'made it'
