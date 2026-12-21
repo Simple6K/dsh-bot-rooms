@@ -6,3 +6,6 @@ lib/
 # Acceptance screenshots and raw session logs stay private (they show the desktop UI of the machine that ran them).
 verification/
 docs/verification/
+
+# Worker worktrees (design 001: .agents/worktrees/<branch>) are local checkouts, never part of the repo
+.agents/
