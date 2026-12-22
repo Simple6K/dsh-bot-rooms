@@ -194,7 +194,7 @@ describe('rooms.clearHistory (design 004 S3, C1–C6)', () => {
     }
   })
 
-  it('replyOf survives the clear: the pending hand-off evaluation of a pre-clear done turn runs after it without throwing (a cleared replyOf would be InternalError)', async () => {
+  it('replyOf survives the clear: the pending hand-off evaluation of a pre-clear done turn runs after it without throwing (a cleared replyOf would be InternalError); its target turn is cancelled at delivery (design 009 K11)', async () => {
     const h = await createAppHarness()
     let filled = 0
     try {
@@ -225,7 +225,12 @@ describe('rooms.clearHistory (design 004 S3, C1–C6)', () => {
       await facade.rooms.enqueue({ type: 'handoff-eval', roomId, turnOpId: adaOp }, 'user')
       await waitFor(() => turns.get(adaOp)?.handoffEvaluated, (evaluated) => evaluated === true, 'the hand-off committed')
       assert.deepEqual(turns.get(adaOp)?.handedTo, [bob])
-      await waitFor(() => turns.list(roomId).filter((turn) => turn.botId === bob && turn.state === 'done').length, (count) => count === 1, 'Bob woken once')
+      // Design 009 K11: the target's turn hangs on a pre-clear reply, so the delivery-time guard ends it before a session opens.
+      const bobTurn = await waitFor(() => turns.list(roomId).find((turn) => turn.botId === bob && turn.trigger.kind === 'handoff'), (turn) => turn !== undefined, 'Bob\'s hand-off turn reserved') as { readonly operationId: string }
+      await waitFor(() => turns.get(bobTurn.operationId)?.state, (state) => state === 'cancelled', 'cancelled at delivery')
+      assert.equal(turns.recordOf(bobTurn.operationId)?.error, 'history cleared')
+      assert.equal(h.backend.deliveries.some((delivery) => delivery.botId === bob), false, 'Bob was never delivered')
+      await waitFor(async () => (await facade.posts.page(roomId)).some((post_) => post_.text === 'Bob 的回合已取消（history cleared）'), (landed) => landed, 'the cancel notice lands')
       assert.equal(h.logs.slice(clearIndex + 1).some((entry) => entry.event === 'handoff.incomplete'), false, 'no second 交接未完成 after the clear')
       assert.equal(turns.pendingCount(), 0)
     } finally {

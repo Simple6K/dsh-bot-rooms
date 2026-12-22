@@ -6,6 +6,10 @@
  * F12 budget: host/dispatch's timer settles `failed` + a `terminated` card exactly once, whichever of
  * the two timers (the adapter's own or dispatch's) fires first — the adapter never reports for it.
  *
+ * Design 009: every such settlement also reserves the bot's `worker_failed` receipt turn through the rooms
+ * executor, before `dispatch.settled` is logged — so the bot's fake CLI runs a turn in the room afterwards; the
+ * receipt itself is `worker-receipt.test.ts`'s, and the reads here wait for the log instead of racing it.
+ *
  * A ccb-dev bot cannot start a dispatch itself (the CLI has no verb for it — only the dsh-agent tool
  * or the Facade do), so the test makes the Facade call the `bot-rooms` tool makes for a bot. The
  * worker_done round trip (the worker calling `bot-rooms worker-done` back into the host over the
@@ -127,7 +131,8 @@ describe('I · a ccb-dev worker through the real composition root: dispatch → 
     assert.ok(steps.length >= 1, `the worker's progress reached the card: ${JSON.stringify(steps)}`)
     assert.ok(steps.some((step) => step.text.includes('tool: Write')), 'a tool_use of the worker is on the card')
     assert.ok(steps.some((step) => step.text.includes('permission refused by the CLI')), "the CLI's own refusal is on the card")
-    assert.ok(logs.some((entry) => entry.event === 'dispatch.settled' && entry.data.state === 'unknown'))
+    // Design 009: the settlement tells the bot through the rooms executor before it logs (the receipt is the next system command after the card patch).
+    await waitFor(() => logs.some((entry) => entry.event === 'dispatch.settled' && entry.data.state === 'unknown'), (done) => done, 'the settlement logged', 15_000)
     assert.deepEqual(app!.dispatch.openWorkOf('item-none'), { workers: [] })
   })
 
@@ -165,6 +170,7 @@ describe('I · a ccb-dev worker through the real composition root: dispatch → 
       assert.match(settled?.reason ?? '', /worker run exceeded 400 ms/u)
       const card = await workerCard(room.id, dispatch.id)
       assert.equal(card?.card?.state, 'terminated', 'the card follows the record')
+      await waitFor(() => logs.some((entry) => entry.event === 'dispatch.settled'), (done) => done, 'the settlement logged (after its receipt command)', 15_000)
       const settles = logs.filter((entry) => entry.event === 'dispatch.settled')
       assert.deepEqual(settles.map((entry) => entry.data.state), ['failed'], 'exactly one settlement, and it is F12')
       assert.equal(logs.some((entry) => entry.event === 'dispatch.settleFailed' || entry.event === 'dispatch.settleSkipped'), false)

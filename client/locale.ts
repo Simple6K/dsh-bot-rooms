@@ -29,6 +29,7 @@ export type BotRoomsLocaleKey =
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'stream.quote' | 'stream.quoteCancel' | 'stream.quoteOf' | 'stream.quoteJump' | 'stream.quoteMissing'
+  | 'stream.receipt.notified' | 'stream.receipt.absent' | 'stream.receipt.declined' | 'stream.receipt.failed' | 'stream.receipt.failedUnnamed' | 'stream.receipt.targetGone'
   | 'activity.working' | 'activity.step' | 'activity.seconds' | 'activity.minutesSeconds' | 'activity.hoursMinutes'
   | 'activity.done' | 'activity.doneIn' | 'activity.toolCalls' | 'activity.failed' | 'activity.stopped'
   | 'activity.stepsOmitted' | 'activity.stepsLabel' | 'activity.expand' | 'activity.collapse' | `activity.state.${'running' | 'done' | 'failed'}`
@@ -181,6 +182,12 @@ export const DICTIONARY = {
     'stream.quoteOf': '引用 {name} 的回复',
     'stream.quoteJump': '跳到被引用的消息',
     'stream.quoteMissing': '被引用的消息不在已加载的记录里，点「加载更早的消息」后再试',
+    'stream.receipt.notified': '已通知 {name}',
+    'stream.receipt.absent': '{name} 已不在房间，未通知',
+    'stream.receipt.declined': '{target} 此前已拒绝这次交接（拒绝回执已交给 {name}）',
+    'stream.receipt.failed': '未能通知 {name}（{detail}）；可直接 @{name} 告知',
+    'stream.receipt.failedUnnamed': '未能通知派发者（{detail}）',
+    'stream.receipt.targetGone': '已通知 {name}；{target} 已被删除，不可重试',
     'activity.working': '{name} 正在工作',
     'activity.step': '第 {count} 步',
     'activity.seconds': '{n} 秒',
@@ -453,6 +460,12 @@ export const DICTIONARY = {
     'stream.quoteOf': 'Quoting {name}',
     'stream.quoteJump': 'Jump to the quoted message',
     'stream.quoteMissing': 'The quoted message is not among the loaded messages; load older messages and try again',
+    'stream.receipt.notified': 'Notified {name}',
+    'stream.receipt.absent': '{name} is no longer in the room; not notified',
+    'stream.receipt.declined': '{target} had already declined this hand-off (the refusal went to {name})',
+    'stream.receipt.failed': 'Could not notify {name} ({detail}); you can @{name} directly',
+    'stream.receipt.failedUnnamed': 'Could not notify the dispatcher ({detail})',
+    'stream.receipt.targetGone': 'Notified {name}; {target} has been deleted and cannot be retried',
     'activity.working': '{name} is working',
     'activity.step': 'step {count}',
     'activity.seconds': '{n}s',

@@ -121,6 +121,8 @@ const apps: BotRoomsApp[] = []
 
 export interface AppHarnessOptions {
   readonly log?: Log | undefined
+  /** The host clock (`now` of every module); default `Date.now`. A test that reads a settlement time passes a controllable one. */
+  readonly now?: (() => number) | undefined
   readonly turnRunMaxMs?: number | undefined
   /** Design 008 K2: the delivery ceiling (`Config.turns.maxWallMs`); also the session-capacity wait bound (K11). */
   readonly turnWallMaxMs?: number | undefined
@@ -148,6 +150,7 @@ export async function createAppHarness(options: AppHarnessOptions = {}): Promise
       ...(options.forgetRoomSession === undefined ? {} : { forgetRoomSession: options.forgetRoomSession }),
     }, {
       log, sleep: async () => {},
+      ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
       ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),
       ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),

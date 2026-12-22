@@ -11,7 +11,7 @@ import type { ApprovalOutcome } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
 import {
-  buildTurnBody, catchUpLines, cutTailAtCodeUnits, fitCatchUp, operationIdFor,
+  buildTurnBody, catchUpLines, cutTailAtCodeUnits, fitCatchUp, operationIdFor, receiptSinceThenOf,
   type ItemStatus, type Post, type RoomMessage, type Turn, type TurnBodyInput, type TurnState, type TurnTrigger,
 } from '../../shared/domain/index.ts'
 import { causeOf } from '../backends/process.ts'
@@ -21,7 +21,7 @@ import {
   BackendOpenError, TurnCancelled, TurnFailed,
   type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type HistoryReader, type QuestionOutcome, type TurnActivityEvent, type TurnInput,
 } from '../ports.ts'
-import { toTurn, turnKey, type Storage, type TurnRecord } from '../storage/index.ts'
+import { toTurn, turnKey, type DispatchRecord, type Storage, type TurnRecord } from '../storage/index.ts'
 import { withStorageRetry, type Sleeper, type RetryOptions } from '../storage/retry.ts'
 import { createActivityRing, type ActivityRing } from './activity.ts'
 
@@ -54,6 +54,8 @@ export interface TurnsDeps {
   readonly postOf: (postId: string) => Post | undefined
   readonly mailOf: (mailId: string) => MailInfo | undefined
   readonly wakeOf: (eventId: string) => WakeInfo | undefined
+  /** Design 009 DW2: the dispatch record a `worker_failed` turn reads its body from at delivery (settled records are immutable). */
+  readonly dispatchOf: (dispatchId: string) => DispatchRecord | undefined
   /** The adapter for the bot's `AgentRef`; undefined = no backend for that kind. */
   readonly backendFor: (bot: BotBackendInput['bot']) => BotBackend | undefined
   /** `rooms.enqueue(cmd, 'system')`; never awaited from inside an executor (I18). */
@@ -149,6 +151,12 @@ export interface TurnsModule extends TurnsFacade {
    * (a wake) or whose posts are gone is not refused.
    */
   refuseRetryBeforeClear(operationId: string): void
+  /**
+   * Design 009 K6: whether `retry` would refuse this turn for the clear-point reason (the judgement of
+   * `refuseRetryBeforeClear`, without its throw). The failure post's notice asks it, so a turn whose trigger sits under
+   * the clear point gets no 「重试」 button the client's own post-seq gate would still show.
+   */
+  retryRefused(operationId: string): boolean
 }
 
 interface Runtime {
@@ -339,20 +347,77 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
       }
+      case 'handoff_failed': {
+        // Design 009 §4.1 ⑤ / F21: the facts live in the trigger; the mail, the target's record and its ring only refine the body, so none of them may throw when gone.
+        const targetId = targetTurnIdOf(turn.trigger)
+        const mail = deps.mailOf(turn.trigger.mailId)
+        const sinceThen = receiptSinceThenOf(turn.trigger, recordOf(targetId))
+        const original: RoomMessage = { id: turn.trigger.mailId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: '', createdAt: now(), turns: [] }
+        const body = buildTurnBody({
+          roomName, botName: name, original, catchUp, members,
+          handoffFailed: {
+            targetName: mail === undefined ? turn.trigger.targetName : botName(mail.toBotId),
+            outcome: turn.trigger.outcome,
+            error: turn.trigger.error,
+            // N4: once the target was retried its ring belongs to the retry, so the failed attempt's steps are not quoted.
+            lastSteps: sinceThen === undefined ? (module.activityOf(targetId)?.steps ?? []).map((step) => step.text) : [],
+            ...(sinceThen === undefined ? {} : { sinceThen }),
+            depthCapped: turn.depth >= LIMITS.handoffDepthMax,
+          },
+        })
+        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
+      }
+      case 'worker_failed': {
+        // Design 009 §4.2 ③ / WF21: the record and the card are read back at delivery (a settled dispatch is immutable); a missing one degrades the body, never throws.
+        const record = deps.dispatchOf(turn.trigger.dispatchId)
+        const card = turn.trigger.cardPostId === undefined ? undefined : deps.postOf(turn.trigger.cardPostId)?.card
+        const original: RoomMessage = { id: turn.trigger.dispatchId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: '', createdAt: now(), turns: [] }
+        const body = buildTurnBody({
+          roomName, botName: name, original, catchUp, members,
+          workerFailed: {
+            dispatchId: turn.trigger.dispatchId,
+            task: record?.task ?? '(record gone)',
+            outcome: turn.trigger.outcome,
+            reason: record?.reason ?? 'unknown failure',
+            ...(record?.branch === undefined ? {} : { branch: record.branch }),
+            ...(record?.worktreePath === undefined ? {} : { worktreePath: record.worktreePath }),
+            ...(record?.itemId === undefined ? {} : { itemId: record.itemId }),
+            lastSteps: card?.type === 'worker' ? (card.steps ?? []).map((step) => step.text) : [],
+          },
+        })
+        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
+      }
     }
   }
 
+  /** The hand-off target's own turn (its record is read for the receipt's depth, seq anchor and `sinceThen`); the id scheme is `host/handoff`'s. */
+  const targetTurnIdOf = (trigger: { readonly mailId: string }): string => `turn:mail:${trigger.mailId}`
+
   function turnDepth(trigger: TurnTrigger): number {
-    if (trigger.kind !== 'handoff' && trigger.kind !== 'handoff_result') return 0
-    const mail = deps.mailOf(trigger.mailId)
-    const source = mail === undefined ? undefined : recordOf(mail.srcTurnOpId)
-    return trigger.kind === 'handoff' ? (source?.depth ?? 0) + 1 : source?.depth ?? 0
+    switch (trigger.kind) {
+      case 'handoff':
+      case 'handoff_failed': {
+        // Design 009 K4 / N3: a receipt continues the chain — the asker's turn depth + 1, capped by `handoffTargets` as before.
+        const mail = deps.mailOf(trigger.mailId)
+        const source = mail === undefined ? undefined : recordOf(mail.srcTurnOpId)
+        return (source?.depth ?? 0) + 1
+      }
+      case 'handoff_result': {
+        const mail = deps.mailOf(trigger.mailId)
+        const source = mail === undefined ? undefined : recordOf(mail.srcTurnOpId)
+        return source?.depth ?? 0
+      }
+      default:
+        // post / wake / worker_failed: nobody @-ed the bot (N8 — a worker receipt is the bot's own turn).
+        return 0
+    }
   }
 
   /**
    * Design 004 F13: the seq of the post a turn was triggered through — the post itself, the reply a hand-off
-   * was requested from (`fromPostId`), or the original turn of a `handoff_result` mail. Undefined for a wake
-   * (no post) and when the post or the source turn is gone: nothing names a cleared line then.
+   * was requested from (`fromPostId`), or the original turn of a `handoff_result` mail. Design 009 N6: a
+   * hand-off receipt hangs on its target's trigger post, a worker receipt on the worker card. Undefined for a
+   * wake (no post) and when the post or the source turn is gone: nothing names a cleared line then.
    */
   function triggerSeqOf(trigger: TurnTrigger): number | undefined {
     switch (trigger.kind) {
@@ -365,19 +430,29 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const source = mail === undefined ? undefined : recordOf(mail.srcTurnOpId)
         return source === undefined ? undefined : triggerSeqOf(source.trigger)
       }
+      case 'handoff_failed': {
+        const target = recordOf(targetTurnIdOf(trigger))
+        return target === undefined ? undefined : triggerSeqOf(target.trigger)
+      }
+      case 'worker_failed':
+        return trigger.cardPostId === undefined ? undefined : deps.postOf(trigger.cardPostId)?.seq
       default:
         return undefined
     }
+  }
+
+  /** Design 004 F13 / 009 K11: whether the post a trigger came through sits at or under the room's clear point; an unknown seq never does (a wake, a card-less dispatch). */
+  function underClearPoint(roomId: string, trigger: TurnTrigger): boolean {
+    const clearPoint = deps.roomClearPoint(roomId)
+    const seq = triggerSeqOf(trigger)
+    return clearPoint !== undefined && seq !== undefined && seq <= clearPoint.seq
   }
 
   /** Design 004 F13: judged on the room's current clear point, so a second clear moves the line for the same turn. */
   function refuseRetryBeforeClear(operationId: string): void {
     const record = recordOf(operationId)
     if (record === undefined) return
-    const clearPoint = deps.roomClearPoint(record.roomId)
-    if (clearPoint === undefined) return
-    const seq = triggerSeqOf(record.trigger)
-    if (seq !== undefined && seq <= clearPoint.seq) {
+    if (underClearPoint(record.roomId, record.trigger)) {
       throw new BotRoomsError('invalidRequest', `${operationId} was triggered before the room history was cleared`)
     }
   }
@@ -878,6 +953,11 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       await endUndelivered(turn, { kind: 'cancelled', reason: members === undefined ? 'room removed' : 'bot left the room' }, false)
       return
     }
+    // Design 009 K11 (N6): a history clear does not run through the executor, so a system turn reserved between its C2 and C5 (or after a clear) is caught only here — at delivery, before a session opens, the clear point is certain to exist.
+    if (turn.trigger.kind !== 'post' && underClearPoint(turn.roomId, turn.trigger)) {
+      await endUndelivered(turn, { kind: 'cancelled', reason: 'history cleared' }, false)
+      return
+    }
     let session: BackendSession | undefined
     try {
       session = await openSession(bot, turn.roomId, turn.operationId)
@@ -1256,6 +1336,11 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     },
 
     refuseRetryBeforeClear,
+
+    retryRefused: (operationId) => {
+      const record = recordOf(operationId)
+      return record !== undefined && underClearPoint(record.roomId, record.trigger)
+    },
 
     // Design 008 K5 / K6: a fresh copy each call — the caller may hold it while the ring moves on; frozen once
     // the turn ended (N5), absent for a turn that never signalled, was evicted (N7) or predates this process (N3).

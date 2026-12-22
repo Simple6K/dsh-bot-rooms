@@ -220,6 +220,12 @@ export type RoomCommand =
   | { readonly type: 'handoff-result'; readonly roomId: string; readonly mailId: string }
   /** Items pump → wake the owner bot of an item event (F26 / F32). */
   | { readonly type: 'wake'; readonly roomId: string; readonly itemId: string; readonly eventId: string; readonly botId: string }
+  /**
+   * Design 009 DW1 / DW7: `host/dispatch` settled a worker without success → the executor reserves the `worker_failed`
+   * receipt turn for `botId` (= the dispatch's bot) and appends the receipt line; `cardPostId` anchors the clear-point
+   * guard and is absent for a dispatch that never got a card (WF6 / WF21). Never throws.
+   */
+  | { readonly type: 'worker-failed'; readonly roomId: string; readonly dispatchId: string; readonly botId: string; readonly cardPostId?: string | undefined; readonly outcome: 'failed' | 'cancelled' | 'unknown'; readonly task: string }
   /** The only write path for card state: executor applies `posts.mutateCard` (ADR-5). */
   | { readonly type: 'card-patch'; readonly roomId: string; readonly postId: string; readonly patch: CardPatchInfo }
   /**

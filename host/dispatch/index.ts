@@ -11,6 +11,12 @@
  * (F14) and a human decides. `worker_done` for a dispatch linked to an item appends a `commented`
  * event that owes the item owner a wake (ADR-8 mail pump), so the bot continues after its worker.
  *
+ * Design 009 (link 2): a settlement that is not a success — the F12 budget, a run that ended without a report, a
+ * failed `worker_done`, the human's cancel, a restart — also tells the dispatch's bot through the rooms executor
+ * (`worker-failed` → a `worker_failed` receipt turn, DW3); the failed item event stays in the item's history but owes no
+ * mail (DW4). A dispatch that never started (failOpen) and a structural cancel (room removed / cleared, bot removed)
+ * tell nobody: the first error already reached the bot's own call, the second has nobody left to tell.
+ *
  * Worker permission requests (product rule, `DECISIONS.md` B): a worker cannot ask a question, but a
  * permission request reaches the room as an approval card attached to the dispatch (the `approval-requested`
  * command with `dispatchId`); the Promise returned to the adapter is resolved by `resolveApproval` when the
@@ -22,7 +28,7 @@ import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ApprovalOutcome } from '../../shared/protocol/enums.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { repoAllowed, validateWorkerDone, type OpenWork, type WorkerDoneInput } from '../../shared/domain/index.ts'
+import { repoAllowed, validateWorkerDone, type OpenWork, type WorkerDoneInput, type WorkerReceiptOutcome } from '../../shared/domain/index.ts'
 import type { BotsFacade, DispatchFacade, ItemEventInput } from '../facade.ts'
 import { newId } from '../ids.ts'
 import type { ApprovalRequest, BotBackendInput, GitWorktree, ProgressStep, WorkerInput, WorkerSession } from '../ports.ts'
@@ -38,6 +44,12 @@ export interface DispatchDeps {
   readonly enqueueSystem: (roomId: string, cmd: RoomCommand) => Promise<unknown>
   /** Appends the `worker_done` event to the linked item and owes its owner a wake (late-bound: items is built after dispatch). */
   readonly noteItem?: ((itemId: string, event: ItemEventInput) => Promise<unknown>) | undefined
+  /**
+   * Design 009 DW4: the item a dispatch is linked to, for `start`'s Orca guard (the tool path's rule, now on the module
+   * face for the CLI too). Late-bound like `noteItem`; the owner must be the dispatching bot because a failed worker's
+   * event owes no mail — only its receipt turn wakes the bot.
+   */
+  readonly itemOf: (itemId: string) => { readonly ownerId: string; readonly roomId: string } | undefined
   /** F12 budget; default `LIMITS.workerRunMaxMs` (tests inject a short one). */
   readonly workerRunMaxMs?: number | undefined
   readonly now?: (() => number) | undefined
@@ -50,14 +62,15 @@ export interface DispatchModule extends DispatchFacade {
   openWorkOf(itemId: string): OpenWork
   /**
    * A human ends a `running` dispatch (the worker card's 「取消派工」): the F12 settlement by hand — the dispatch
-   * is `failed` with the reason and the card `terminated`, then the worker is cancelled (nothing is reported for it).
-   * Throws UnknownDispatch / AlreadyReported.
+   * is `failed` with the reason and the card `terminated`, then the worker is cancelled (nothing is reported for it)
+   * and the bot is told through its receipt turn (design 009 DW3 / WF5). Throws UnknownDispatch / AlreadyReported.
    */
   cancel(dispatchId: string, reason?: string | undefined): Promise<void>
   /**
-   * Design 002 R4: every `running` dispatch of the room goes through `cancel` (the record is `failed`,
-   * the card `terminated`, the worker cancelled); the records stay for R5 to delete. A cancel that
-   * lost the race to a report is logged, never thrown.
+   * Design 002 R4: every `running` dispatch of the room is ended the same way (the record is `failed`,
+   * the card `terminated`, the worker cancelled), but silently — the bot is not told (design 009 DW3 / WF8: the room
+   * is going or was just cleared); the records stay for R5 to delete. A cancel that lost the race to a report is
+   * logged, never thrown.
    */
   cancelRoom(roomId: string, reason?: string): Promise<void>
   /** Design 002 B3: the same for every `running` dispatch of the bot. */
@@ -68,7 +81,7 @@ export interface DispatchModule extends DispatchFacade {
    * is read, when a record is judged (the startup sweep passes a live view of the `rooms` table).
    */
   purgeOrphans(roomIds: Pick<ReadonlySet<string>, 'has'>): Promise<number>
-  /** 5.3: `running` records with no live worker after a restart become `unknown` (F14). */
+  /** 5.3: `running` records with no live worker after a restart become `unknown` (F14) and their bots are told (design 009 WF6). */
   recover(): Promise<void>
   /**
    * The human's decision on a worker's approval card (`approval-resolved` with `dispatchId`): resolves the
@@ -154,9 +167,15 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     timers.set(dispatchId, timer)
   }
 
+  /**
+   * Never fatal (WF12): a refused patch — the system queue is full, the plugin is disposed — is the log's, so the
+   * approval patches, the receipt and the worker cancel that follow a settlement still run; the human then has the
+   * card's last state and the receipt's own refusal in the log.
+   */
   async function settleCard(record: DispatchRecord, state: 'done' | 'failed' | 'terminated' | 'unknown'): Promise<void> {
     if (record.progressPostId === undefined) return
     await deps.enqueueSystem(record.roomId, { type: 'card-patch', roomId: record.roomId, postId: record.progressPostId, patch: { state } })
+      .catch((error: unknown) => { log('dispatch.cardPatchFailed', { dispatchId: record.id, state, reason: String(error) }) })
   }
 
   const releaseWorker = (dispatchId: string): void => {
@@ -221,12 +240,30 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   }
 
   /**
+   * Design 009 §4.2 ① (DW3 / DW7): the settlement that won tells the dispatch's bot, through the rooms executor
+   * (`worker-failed`, the system queue the card patch takes; the receipt turn and its post are reserved there). Never
+   * throws: a rejected enqueue (WF12) or a handler that failed on its post (WF13) is the log's — the record is settled.
+   */
+  const notifyReceipt = async (record: DispatchRecord, outcome: WorkerReceiptOutcome | undefined): Promise<void> => {
+    if (outcome === undefined) return
+    try {
+      await deps.enqueueSystem(record.roomId, {
+        type: 'worker-failed', roomId: record.roomId, dispatchId: record.id, botId: record.botId,
+        ...(record.progressPostId === undefined ? {} : { cardPostId: record.progressPostId }), outcome, task: record.task,
+      })
+    } catch (error) {
+      log('dispatch.receiptFailed', { dispatchId: record.id, code: error instanceof BotRoomsError ? error.code : error instanceof Error ? error.name : 'Error', error: String(error) })
+    }
+  }
+
+  /**
    * Ends a `running` dispatch outside `report`; a dispatch that already settled is left alone (I8). The state is checked
    * again *inside* the write (the domain write chain serialises it): two settlements that both saw `running` before their
    * flush await — the F12 timer and a status landing at the same moment — must not overwrite each other's record and
-   * leave a card in the other state; the second one is a logged no-op.
+   * leave a card in the other state; the second one is a logged no-op. `receipt` names the outcome the bot is told
+   * (undefined = a silent path, DW3); only the winning settlement reaches it.
    */
-  const settleWithoutReport = async (dispatchId: string, state: 'failed' | 'unknown', reason: string, card: 'terminated' | 'unknown'): Promise<void> => {
+  const settleWithoutReport = async (dispatchId: string, state: 'failed' | 'unknown', reason: string, card: 'terminated' | 'unknown', receipt: WorkerReceiptOutcome | undefined = undefined): Promise<void> => {
     const current = table.get(dispatchId)
     if (current === undefined) return
     // The resolvers are answered here, before any await; their cards follow the settlement.
@@ -251,13 +288,27 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     }
     await settleCard(settled, card)
     await approvalPatches
+    await notifyReceipt(settled, receipt)
     log('dispatch.settled', { dispatchId, state, reason })
   }
 
-  /** `cancelRoom` / `cancelBot`: each `running` dispatch goes through the human cancel path, one failure never stops the rest. */
+  /**
+   * The cancel settlement shared by the human's `cancel` and the structural `cancelRoom` / `cancelBot` (design 009 DW3):
+   * the same record, card and worker outcome; `receipt` decides whether the bot is told — only the human's own cancel
+   * leaves a bot that can still be told (a removed room / bot cannot, a just-cleared room should not be woken).
+   */
+  const cancelDispatch = async (dispatchId: string, reason: string, receipt: WorkerReceiptOutcome | undefined): Promise<void> => {
+    requireRunning(dispatchId)
+    // Taken before the settlement: `settleWithoutReport` releases the worker (the map entry), the child must still be ended.
+    const session = workers.get(dispatchId)
+    await settleWithoutReport(dispatchId, 'failed', `cancelled by the human${reason === undefined || reason.trim().length === 0 ? '' : `: ${reason.trim()}`}`, 'terminated', receipt)
+    if (session !== undefined) await session.cancel('cancelled by the human').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
+  }
+
+  /** `cancelRoom` / `cancelBot`: each `running` dispatch is ended silently, one failure never stops the rest. */
   const cancelRunning = async (pick: (record: DispatchRecord) => boolean, reason: string): Promise<void> => {
     for (const record of table.list().filter((entry) => entry.state === 'running' && pick(entry))) {
-      await module.cancel(record.id, reason).catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: record.id, reason: String(error) }) })
+      await cancelDispatch(record.id, reason, undefined).catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: record.id, reason: String(error) }) })
     }
   }
 
@@ -279,6 +330,14 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       // An explicit repo is the bot's to choose among its own directories and the room's.
       // An explicit repo must be the room's directory or below it, or one of the bot's own directories or below it (N4, relaxed 2026-12-18).
       if (input.repo !== undefined && !repoAllowed(input.repo, room.defaultWorkingDir, bot.workingDirs)) throw new BotRoomsError('NotYourRepo', input.repo)
+      // Design 009 DW4 (the tool path's Orca rule, `host/tools/botTools.ts`, now for every caller): a failed worker's item
+      // event owes no mail, so the item's owner must be the bot the receipt turn goes to; an item of another room is a wrong argument.
+      if (input.itemId !== undefined) {
+        const item = deps.itemOf(input.itemId)
+        if (item === undefined) throw new BotRoomsError('ItemNotFound', input.itemId)
+        if (item.ownerId !== botId) throw new BotRoomsError('NotOwner', input.itemId)
+        if (item.roomId !== input.roomId) throw new BotRoomsError('invalidRequest', 'item_id belongs to another room; pass that room as room_id')
+      }
       const live = table.list().filter((record) => record.state === 'running')
       const liveForBot = live.filter((record) => record.botId === botId).length + [...reservedSlots.values()].filter((owner) => owner === botId).length
       if (liveForBot >= LIMITS.workersPerBotMax) throw new BotRoomsError('TooManyWorkers', `${botId} >= ${LIMITS.workersPerBotMax}`)
@@ -334,7 +393,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
                 onStatus: (state) => {
                   if (state.kind === 'open') return
                   const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
-                  void settleWithoutReport(id, 'unknown', reason, 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
+                  void settleWithoutReport(id, 'unknown', reason, 'unknown', 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
                 },
                 // A worker cannot ask a question (the adapter denies it); a permission request becomes an approval card on this dispatch.
                 onApproval: (request) => raiseApproval(id, request),
@@ -357,8 +416,13 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
           workers.set(id, session)
           // F12: the budget is ours, so the dispatch and its card settle even when the adapter only aborts its prompt.
           const timer = setTimeout(() => {
+            // The worker is cancelled whatever the settlement ended in (a storage error that escaped it is logged like the sink path does).
             void (async () => {
-              await settleWithoutReport(id, 'failed', `worker run exceeded ${String(workerRunMaxMs)} ms`, 'terminated')
+              try {
+                await settleWithoutReport(id, 'failed', `worker run exceeded ${String(workerRunMaxMs)} ms`, 'terminated', 'failed')
+              } catch (error) {
+                log('dispatch.settleFailed', { dispatchId: id, reason: String(error) })
+              }
               await (workers.get(id) ?? session).cancel('timeout').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
             })()
           }, workerRunMaxMs)
@@ -403,13 +467,15 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       await settleCard(record, validation.outcome === 'succeeded' ? 'done' : 'failed')
       await cancelApprovalsOf(dispatchId, { roomId: record.roomId })
       releaseWorker(dispatchId)
+      // Design 009 DW4: a failed worker wakes its bot through the receipt turn, not through the item's mail (one wake, one envelope); success keeps the pump.
+      await notifyReceipt(record, state === 'failed' ? 'failed' : undefined)
       log('dispatch.done', { dispatchId, state })
       if (record.itemId !== undefined && deps.noteItem !== undefined) {
         try {
           await deps.noteItem(record.itemId, {
             kind: 'commented',
             data: { note: `worker ${state}: ${workerDone.subject}`, dispatchId, outcome: state, subject: workerDone.subject, ...(workerDone.body === '' ? {} : { body: workerDone.body }) },
-            mail: true,
+            mail: state === 'succeeded',
           })
         } catch (error) {
           // The dispatch is settled (I8); the wake is the part that failed, so the human sees it in the room.
@@ -439,11 +505,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     },
 
     async cancel(dispatchId, reason) {
-      requireRunning(dispatchId)
-      // Taken before the settlement: `settleWithoutReport` releases the worker (the map entry), the child must still be ended.
-      const session = workers.get(dispatchId)
-      await settleWithoutReport(dispatchId, 'failed', `cancelled by the human${reason === undefined || reason.trim().length === 0 ? '' : `: ${reason.trim()}`}`, 'terminated')
-      if (session !== undefined) await session.cancel('cancelled by the human').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
+      await cancelDispatch(dispatchId, reason ?? '', 'cancelled')
     },
 
     async cancelRoom(roomId, reason = 'room removed') {
@@ -481,6 +543,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         if (record.state !== 'running' || workers.has(record.id)) continue
         await withStorageRetry(() => table.update(record.id, (current) => ({ ...current, state: 'unknown', settledAt: now(), reason: 'host restarted' })), retry)
         await settleCard(record, 'unknown')
+        // Design 009 WF6: the bot that waited on this worker hears it from here (rooms recovered first, so the executor answers).
+        await notifyReceipt(record, 'unknown')
       }
     },
 

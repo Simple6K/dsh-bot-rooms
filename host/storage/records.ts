@@ -153,6 +153,15 @@ export const ReplyRefRecordSchema = z.object({
 })
 export type ReplyRefRecord = z.infer<typeof ReplyRefRecordSchema>
 
+/** Design 009 §3 (same shape as the wire's `ReceiptDtoSchema`): what became of telling the direct dispatcher about a failure. */
+export const ReceiptRecordSchema = z.object({
+  botName: z.string(),
+  targetName: z.string().optional(),
+  state: z.enum(['notified', 'absent', 'declined', 'failed', 'targetGone']),
+  detail: z.string().optional(),
+})
+export type ReceiptRecord = z.infer<typeof ReceiptRecordSchema>
+
 export const PostRecordSchema = z.object({
   id,
   roomId: id,
@@ -170,10 +179,13 @@ export const PostRecordSchema = z.object({
   turnOpId: id.optional(),
   /** Only on human message posts that quote a bot's reply; optional so older posts still parse (ADR-3). */
   replyTo: ReplyRefRecordSchema.optional(),
-  /** System posts that offer a retry (F31 / F26); optional so posts written before it existed still parse (ADR-3). */
+  /** System posts that offer a retry (F31 / F26) or carry a failure receipt (design 009); optional so posts written before either existed still parse (ADR-3). */
   notice: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('handoff-incomplete'), turnOpId: id }),
     z.object({ kind: z.literal('mail-failed'), itemId: id, eventId: id }),
+    z.object({ kind: z.literal('turn-failed'), turnOpId: id, receipt: ReceiptRecordSchema.optional() }),
+    z.object({ kind: z.literal('turn-cancelled'), turnOpId: id, receipt: ReceiptRecordSchema }),
+    z.object({ kind: z.literal('worker-failed'), dispatchId: id, receipt: ReceiptRecordSchema }),
   ]).optional(),
 })
 export type PostRecord = z.infer<typeof PostRecordSchema>
@@ -200,11 +212,17 @@ export function parseChunkKey(key: string): { readonly roomId: string; readonly 
 /* ---------------------------------------------------------------------------------------------
  * turns — key `turnKey(operationId)`
  * ------------------------------------------------------------------------------------------- */
+/** Design 009: the two receipt kinds are members of the same union (user-approved, ADR-3: no new table, field or semantics). */
 export const TurnTriggerRecordSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('post'), roomId: id, postId: id }),
   z.object({ kind: z.literal('handoff'), roomId: id, mailId: id, fromPostId: id }),
   z.object({ kind: z.literal('handoff_result'), roomId: id, mailId: id }),
   z.object({ kind: z.literal('wake'), roomId: id, eventId: id }),
+  z.object({
+    kind: z.literal('handoff_failed'), roomId: id, mailId: id, targetName: z.string(), outcome: z.enum(['failed', 'cancelled']),
+    error: z.string(), attempts: z.number().int().nonnegative(), settledAt: ms,
+  }),
+  z.object({ kind: z.literal('worker_failed'), roomId: id, dispatchId: id, cardPostId: id.optional(), outcome: z.enum(['failed', 'cancelled', 'unknown']) }),
 ])
 
 export const TurnRecordSchema = z.object({

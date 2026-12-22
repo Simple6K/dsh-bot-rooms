@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CommandDtoSchema, UpdateBotCommandSchema } from '../../shared/protocol/commands.ts'
-import { PostDtoSchema } from '../../shared/protocol/dto.ts'
+import { PostDtoSchema, TurnTriggerDtoSchema } from '../../shared/protocol/dto.ts'
+import { TRIGGER_KINDS } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 
 const commandId = 'cmd-0123456789'
@@ -42,4 +43,40 @@ test('a system post may carry the notice that names its retry command; the two k
   assert.equal(PostDtoSchema.safeParse({ ...post, notice: { kind: 'handoff-incomplete' } }).success, false)
   assert.equal(PostDtoSchema.safeParse({ ...post, notice: { kind: 'mail-failed', itemId: 'i1' } }).success, false)
   assert.equal(PostDtoSchema.safeParse({ ...post, notice: { kind: 'anything', turnOpId: 'turn_1' } }).success, false)
+})
+
+test('design 009: the three receipt notices round-trip with their receipt; a turn-failed without one parses, a receipt-less cancelled / worker one does not', () => {
+  const post = { id: 'p1', roomId: 'r1', seq: 1, author: { kind: 'system' }, kind: 'system', text: 'notice', createdAt: 1 }
+  const receipt = { botName: 'Alice', targetName: 'Bob', state: 'notified' }
+  const failed = PostDtoSchema.parse({ ...post, notice: { kind: 'turn-failed', turnOpId: 'turn:p1:b1', receipt } })
+  assert.deepEqual(failed.notice, { kind: 'turn-failed', turnOpId: 'turn:p1:b1', receipt })
+  // A post-triggered failure post carries the button but no result line (its retry already lives on the trigger post).
+  assert.deepEqual(PostDtoSchema.parse({ ...post, notice: { kind: 'turn-failed', turnOpId: 'turn:p1:b1' } }).notice, { kind: 'turn-failed', turnOpId: 'turn:p1:b1' })
+  const cancelled = PostDtoSchema.parse({ ...post, notice: { kind: 'turn-cancelled', turnOpId: 'turn:p1:b1', receipt: { botName: '', state: 'declined' } } })
+  assert.deepEqual(cancelled.notice, { kind: 'turn-cancelled', turnOpId: 'turn:p1:b1', receipt: { botName: '', state: 'declined' } })
+  const worker = PostDtoSchema.parse({ ...post, dispatchId: 'disp_1', turnOpId: 'turn:dispatch:disp_1', notice: { kind: 'worker-failed', dispatchId: 'disp_1', receipt: { botName: 'Ada', state: 'failed', detail: 'GlobalTurnQueueFull' } } })
+  assert.deepEqual(worker.notice, { kind: 'worker-failed', dispatchId: 'disp_1', receipt: { botName: 'Ada', state: 'failed', detail: 'GlobalTurnQueueFull' } })
+  for (const bad of [
+    { kind: 'turn-cancelled', turnOpId: 'turn:p1:b1' }, { kind: 'worker-failed', dispatchId: 'disp_1' },
+    { kind: 'worker-failed', receipt }, { kind: 'turn-failed', turnOpId: 'turn:p1:b1', receipt: { botName: 'Alice', state: 'existing' } },
+    { kind: 'turn-failed', turnOpId: 'turn:p1:b1', receipt: { state: 'notified' } },
+  ]) {
+    assert.equal(PostDtoSchema.safeParse({ ...post, notice: bad }).success, false, JSON.stringify(bad))
+  }
+})
+
+test('design 009: the two receipt trigger kinds are on the wire with their frozen facts; the four older kinds parse as before', () => {
+  assert.deepEqual([...TRIGGER_KINDS], ['post', 'handoff', 'handoff_result', 'wake', 'handoff_failed', 'worker_failed'])
+  const handoffFailed = { kind: 'handoff_failed', roomId: 'r1', mailId: 'turn:p1:alice:bob', targetName: 'Bob', outcome: 'cancelled', error: 'cancelled by user', attempts: 1, settledAt: 1_700 }
+  assert.deepEqual(TurnTriggerDtoSchema.parse(handoffFailed), handoffFailed)
+  const workerFailed = { kind: 'worker_failed', roomId: 'r1', dispatchId: 'disp_1', outcome: 'unknown' }
+  assert.deepEqual(TurnTriggerDtoSchema.parse(workerFailed), workerFailed)
+  assert.deepEqual(TurnTriggerDtoSchema.parse({ ...workerFailed, cardPostId: 'p_1' }), { ...workerFailed, cardPostId: 'p_1' })
+  assert.deepEqual(TurnTriggerDtoSchema.parse({ kind: 'wake', roomId: 'r1', eventId: 'e1' }), { kind: 'wake', roomId: 'r1', eventId: 'e1' })
+  for (const bad of [
+    { ...handoffFailed, outcome: 'unknown' }, { ...handoffFailed, attempts: -1 }, { ...handoffFailed, settledAt: 1.5 },
+    { kind: 'handoff_failed', roomId: 'r1', mailId: 'm1' }, { ...workerFailed, outcome: 'failed:1' }, { kind: 'receipt', roomId: 'r1' },
+  ]) {
+    assert.equal(TurnTriggerDtoSchema.safeParse(bad).success, false, JSON.stringify(bad))
+  }
 })

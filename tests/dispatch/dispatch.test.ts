@@ -301,6 +301,8 @@ describe('host/dispatch', () => {
     assert.match(app.facade.dispatch.get(dispatch.id)?.reason ?? '', /exceeded 40 ms/)
     // The record is settled first; the card patch goes through the room executor a beat later (I8 ordering, F-9).
     await waitFor(async () => (await workerCard(app, roomId, dispatch.id))?.card?.state, (state) => state === 'terminated', 'terminated card')
+    // Design 009: the settlement tells the bot (its receipt turn) before the budget's own cancel of the worker, so the cancel is awaited here.
+    await waitFor(() => workers.opened[0]?.cancels, (cancels) => cancels?.length === 1, 'the worker cancelled by the budget')
     assert.deepEqual(workers.opened[0]?.cancels, ['timeout'])
   })
 

@@ -9,7 +9,7 @@ import { UNIT_NAME_RE, defineStorageDomain, storageTable } from '../../host/stor
 import {
   AllowlistRecordSchema, BackendRecordSchema, BotRecordSchema, CommandRecordSchema, DispatchRecordSchema, ItemRecordSchema,
   MailRecordSchema, PostChunkRecordSchema, RoomRecordSchema, TurnRecordSchema, assertSafeKey, chunkKey, parseChunkKey, toBot, toPost,
-  toRoom, turnKey,
+  toRoom, toTurn, turnKey,
 } from '../../host/storage/records.ts'
 import { STORAGE_DOMAIN_NAME, STORAGE_TABLES, botRoomsSpec } from '../../host/storage/spec.ts'
 import { z } from 'zod'
@@ -128,6 +128,44 @@ test('turn, mail, item, dispatch, allowlist, command and backend records validat
   assert.equal(ItemRecordSchema.safeParse({ ...item, status: 'archived' }).success, false)
 })
 
+test('design 009 · receipt triggers and notices: a turn / post row written before them parses unchanged; the new members round-trip and map to the domain as written', () => {
+  const base = { roomId: 'r1', botId: 'b1', state: 'reserved', attempts: 0, contextVersion: 0, runningMs: 0, handoffEvaluated: false, handedTo: [], depth: 0, createdAt: 1, updatedAt: 1 }
+  // ADR-3: the four older kinds get no new key and no default.
+  for (const trigger of [
+    { kind: 'post', roomId: 'r1', postId: 'p1' }, { kind: 'handoff', roomId: 'r1', mailId: 'm1', fromPostId: 'p1' },
+    { kind: 'handoff_result', roomId: 'r1', mailId: 'm1' }, { kind: 'wake', roomId: 'r1', eventId: 'e1' },
+  ]) {
+    const row = { operationId: 'turn:old', ...base, trigger }
+    assert.deepEqual(TurnRecordSchema.parse(row), row, trigger.kind)
+  }
+  const handoffFailed = { kind: 'handoff_failed', roomId: 'r1', mailId: 'turn:p1:alice:bob', targetName: 'Bob', outcome: 'cancelled', error: 'cancelled by user', attempts: 1, settledAt: 1_700 }
+  const receiptTurn = TurnRecordSchema.parse({ operationId: 'turn:mail:turn:p1:alice:bob:failed:1:1700', ...base, trigger: handoffFailed })
+  assert.deepEqual(receiptTurn.trigger, handoffFailed)
+  assert.equal(toTurn(receiptTurn).trigger.kind, 'handoff_failed')
+  const workerFailed = { kind: 'worker_failed', roomId: 'r1', dispatchId: 'disp_1', outcome: 'unknown' }
+  assert.deepEqual(TurnRecordSchema.parse({ ...base, operationId: 'turn:dispatch:disp_1', trigger: workerFailed }).trigger, workerFailed)
+  assert.deepEqual(TurnRecordSchema.parse({ ...base, operationId: 'o', trigger: { ...workerFailed, cardPostId: 'p_1' } }).trigger, { ...workerFailed, cardPostId: 'p_1' })
+  assert.equal(TurnRecordSchema.safeParse({ ...base, operationId: 'o', trigger: { ...handoffFailed, outcome: 'unknown' } }).success, false)
+  assert.equal(TurnRecordSchema.safeParse({ ...base, operationId: 'o', trigger: { kind: 'worker_failed', roomId: 'r1' } }).success, false)
+
+  const post = { id: 'p1', roomId: 'r1', seq: 1, author: { kind: 'system' }, kind: 'system', text: 't', createdAt: 1 }
+  const old = PostChunkRecordSchema.shape.posts.element.parse(post)
+  assert.equal('notice' in old, false, 'a post written before any notice existed gets no key')
+  for (const notice of [
+    { kind: 'handoff-incomplete', turnOpId: 'turn_1' }, { kind: 'mail-failed', itemId: 'i1', eventId: 'evt_1' },
+    { kind: 'turn-failed', turnOpId: 'turn:p1:b1' },
+    { kind: 'turn-failed', turnOpId: 'turn:p1:b1', receipt: { botName: 'Alice', targetName: 'Bob', state: 'notified' } },
+    { kind: 'turn-cancelled', turnOpId: 'turn:p1:b1', receipt: { botName: '', state: 'declined' } },
+    { kind: 'worker-failed', dispatchId: 'disp_1', receipt: { botName: 'Ada', state: 'failed', detail: 'GlobalTurnQueueFull' } },
+  ]) {
+    const row = { ...post, ...(notice.kind === 'worker-failed' ? { dispatchId: 'disp_1' } : {}), notice }
+    const parsed = PostChunkRecordSchema.shape.posts.element.parse(row)
+    assert.deepEqual(parsed.notice, notice, notice.kind)
+    assert.deepEqual(toPost(parsed).notice, notice, 'the record maps to the domain notice as written')
+  }
+  assert.equal(PostChunkRecordSchema.shape.posts.element.safeParse({ ...post, notice: { kind: 'worker-failed', dispatchId: 'disp_1' } }).success, false)
+  assert.equal(PostChunkRecordSchema.shape.posts.element.safeParse({ ...post, notice: { kind: 'turn-cancelled', turnOpId: 't', receipt: { botName: 'A', state: 'existing' } } }).success, false)
+})
 test('I1 · agent bindings: a record written before claude-code / ccb-dev existed reads back byte for byte, the new kinds parse without any default, and nothing else does', () => {
   // Backward compatible (ADR-3, no version bump): the two old shapes get no default and no new key.
   const oldBuiltIn = { id: 'b0', name: 'Ada', avatarColor: '#123456', homeDir: '/tmp/home/b0', workingDirs: [], agent: { kind: 'dsh-agent' }, paused: false }

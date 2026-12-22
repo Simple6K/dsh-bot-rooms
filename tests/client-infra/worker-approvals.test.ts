@@ -2,12 +2,14 @@
  * `client/cards/workerApprovals`: a worker's permission request is an approval-card post that names its
  * dispatch (`post.dispatchId`, the link the worker card already carries); it renders inside that dispatch's
  * progress card, in `seq` order, and is not a row of its own. A turn's approval card (no `dispatchId`) is
- * never grouped; a worker approval whose progress card is not loaded stays a top-level card.
+ * never grouped; a worker approval whose progress card is not loaded stays a top-level card. Design 009: the
+ * worker-failed receipt line (a system post with a `worker-failed` notice) nests the same way.
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { groupWorkerApprovals } from '../../client/cards/workerApprovals.ts'
-import type { PostDto } from '../../shared/protocol/dto.ts'
+import type { PostDto, ReceiptDto } from '../../shared/protocol/dto.ts'
 
 const post = (seq: number, extra: Partial<PostDto>): PostDto => ({
   id: `p${String(seq)}`, roomId: 'r1', seq, author: { kind: 'bot', botId: 'b1', name: 'B' }, kind: 'card', text: '', createdAt: seq, ...extra,
@@ -57,4 +59,60 @@ test('posts without a card or without a dispatch id are ignored; an empty list g
   const groups = groupWorkerApprovals([plain, worker(2, 'd1')])
   assert.equal(groups.approvalsOf.size, 0)
   assert.deepEqual([...groupWorkerApprovals([]).nested], [])
+  assert.equal(groups.receiptOf.size, 0)
+  assert.equal(groupWorkerApprovals([]).receiptOf.size, 0)
+})
+
+/**
+ * Design 009 DW5 / WF9: the worker-failed receipt line (a system post whose `notice` names the dispatch) nests
+ * into that dispatch's progress card like an approval; the stream hands it to `WorkerCard` as `receiptOf`.
+ */
+const receiptLine = (seq: number, dispatchId: string, state: ReceiptDto['state'] = 'notified'): PostDto =>
+  post(seq, { dispatchId, kind: 'system', author: { kind: 'system' }, text: `派工「do it」失败：boom`, card: undefined, notice: { kind: 'worker-failed', dispatchId, receipt: { botName: 'B', state } } })
+
+test('a worker-failed system post of the dispatch hangs on its worker card as the receipt line, and leaves the top level', () => {
+  const w = worker(1, 'd1')
+  const line = receiptLine(2, 'd1')
+  const ask = approval(3, 'd1')
+  const groups = groupWorkerApprovals([w, line, ask])
+  assert.equal(groups.receiptOf.get('d1'), line, 'the very post reference, so memo(Message) holds')
+  assert.deepEqual(groups.approvalsOf.get('d1'), [ask], 'approvals and the receipt line group apart')
+  assert.deepEqual([...groups.nested].sort(), ['p2', 'p3'])
+  assert.ok(!groups.nested.has('p1'), 'the worker card itself stays a row')
+  assert.deepEqual([...groups.receiptOf.keys()], ['d1'])
+})
+
+test('a receipt line whose worker card is not among the loaded posts stays a top-level system row (WF21: a dispatch without a card)', () => {
+  const orphan = receiptLine(5, 'd9')
+  const groups = groupWorkerApprovals([worker(1, 'd1'), orphan])
+  assert.equal(groups.receiptOf.size, 0)
+  assert.equal(groups.nested.size, 0)
+  // Another dispatch's card does not adopt it.
+  const other = groupWorkerApprovals([worker(1, 'd1'), receiptLine(2, 'd2')])
+  assert.equal(other.receiptOf.size, 0)
+  assert.equal(other.nested.size, 0)
+})
+
+test('two receipt lines of one dispatch (WF9): the larger seq nests, the older one stays a row', () => {
+  const first = receiptLine(2, 'd1')
+  const second = receiptLine(3, 'd1', 'failed')
+  const groups = groupWorkerApprovals([worker(1, 'd1'), first, second])
+  assert.equal(groups.receiptOf.get('d1'), second)
+  assert.deepEqual([...groups.nested], ['p3'])
+  // Order of the input does not decide: the seq does.
+  assert.equal(groupWorkerApprovals([second, worker(1, 'd1'), first]).receiptOf.get('d1'), second)
+})
+
+test('a system post without a worker-failed notice is never a receipt line, even with a dispatchId', () => {
+  const plain = post(2, { dispatchId: 'd1', kind: 'system', author: { kind: 'system' }, text: '已交接给 B', card: undefined })
+  const groups = groupWorkerApprovals([worker(1, 'd1'), plain])
+  assert.equal(groups.receiptOf.size, 0)
+  assert.equal(groups.nested.size, 0)
+})
+
+test('the stream groups over `fold.visible` inside one useMemo and hands the receipt to WorkerCard: unchanged input, unchanged groups', () => {
+  const source = readFileSync(new URL('../../client/stream/Stream.tsx', import.meta.url), 'utf8')
+  assert.ok(source.includes('const groups = useMemo(() => groupWorkerApprovals(fold.visible), [fold.visible])'))
+  assert.ok(source.includes('const receipt = dispatchId === undefined ? undefined : groups.receiptOf.get(dispatchId)'))
+  assert.ok(source.includes('<WorkerCard post={post} approvals={props.approvals} receipt={props.receipt} t={t} />'))
 })

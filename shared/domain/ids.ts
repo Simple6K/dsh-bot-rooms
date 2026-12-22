@@ -5,7 +5,12 @@
 import { exhaustive } from './protocol-mapping.ts'
 import type { TurnTrigger } from './types.ts'
 
-/** `turn:<postId>:<botId>` | `turn:mail:<mailId>` | `turn:wake:<eventId>:<botId>`; the bot is part of the id where one post wakes several. */
+/**
+ * `turn:<postId>:<botId>` | `turn:mail:<mailId>` | `turn:mail:<mailId>:failed:<attempts>:<settledAt>` |
+ * `turn:dispatch:<dispatchId>` | `turn:wake:<eventId>:<botId>`; the bot is part of the id where one post wakes several.
+ * Design 009: a hand-off receipt is per failed settlement (N1) — the two outcomes that leave `attempts` alone are told
+ * apart by the settlement time; a dispatch settles once, so its receipt needs no counter.
+ */
 export function operationIdFor(trigger: TurnTrigger, botId?: string): string {
   switch (trigger.kind) {
     case 'post':
@@ -14,6 +19,10 @@ export function operationIdFor(trigger: TurnTrigger, botId?: string): string {
     case 'handoff':
     case 'handoff_result':
       return `turn:mail:${trigger.mailId}`
+    case 'handoff_failed':
+      return `turn:mail:${trigger.mailId}:failed:${String(trigger.attempts)}:${String(trigger.settledAt)}`
+    case 'worker_failed':
+      return `turn:dispatch:${trigger.dispatchId}`
     case 'wake':
       requireBot(botId, trigger.kind)
       return `turn:wake:${trigger.eventId}:${botId}`

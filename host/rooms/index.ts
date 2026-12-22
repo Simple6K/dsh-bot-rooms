@@ -10,12 +10,12 @@ import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ReplyMode } from '../../shared/protocol/enums.ts'
 import { MemberPermissionSchema } from '../../shared/protocol/permission.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { askText, audience, isOwnMessage, isQuotable, isQuotableNotice, operationIdFor, replyRefOf, type MemberInfo, type Post, type ReplyRef, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
+import { askText, audience, cutTailAtCodeUnits, isOwnMessage, isQuotable, isQuotableNotice, operationIdFor, receiptDetailOf, receiptOutcomeOf, replyRefOf, turnEndNoticeOf, workerReceiptPost, type MemberInfo, type Post, type Receipt, type ReceiptEnd, type ReceiptOutcome, type ReplyRef, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
 import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
 import type { DispatchModule } from '../dispatch/index.ts'
 import { answerNote, type ItemsModule } from '../items/index.ts'
-import type { HandoffModule } from '../handoff/index.ts'
+import { resultMailId, type HandoffModule, type MailFacts } from '../handoff/index.ts'
 import type { PostsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
 import { toRoom, type MemberPermissionRecord, type RoomRecord, type Storage } from '../storage/index.ts'
@@ -23,14 +23,14 @@ import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
 import type { TurnsModule } from '../turns/index.ts'
 
 export interface RoomServices {
-  readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion' | 'cancelRoom' | 'purgeOrphans' | 'forgetRoom' | 'forgetSession'>
-  readonly handoff: Pick<HandoffFacade, 'plan' | 'commit'> & Pick<HandoffModule, 'purgeOrphans'>
+  readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion' | 'cancelRoom' | 'purgeOrphans' | 'forgetRoom' | 'forgetSession' | 'retryRefused'>
+  readonly handoff: Pick<HandoffFacade, 'plan' | 'commit'> & Pick<HandoffModule, 'purgeOrphans' | 'infoOf'>
   readonly items: Pick<ItemsModule, 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo' | 'purgeOrphans'>
   readonly approval: ApprovalModule
   /** `handoff-result`: the target bot of a peer mail. */
   readonly mailTarget: (mailId: string) => string | undefined
-  /** A worker's approval card (`approval-requested` with `dispatchId`): its resolver lives in `host/dispatch`. */
-  readonly dispatch: Pick<DispatchModule, 'resolveApproval' | 'cancelRoom' | 'purgeOrphans' | 'list'>
+  /** A worker's approval card (`approval-requested` with `dispatchId`): its resolver lives in `host/dispatch`; `get` reads a settled dispatch's reason for its receipt post (design 009). */
+  readonly dispatch: Pick<DispatchModule, 'resolveApproval' | 'cancelRoom' | 'purgeOrphans' | 'list' | 'get'>
 }
 
 export interface RoomsDeps {
@@ -67,6 +67,9 @@ interface Executor {
   readonly waiting: Entry[]
   busy: boolean
 }
+
+/** A `handoff` turn: the only kind whose failure owes its asker a receipt (design 009 N2). */
+type HandoffTurn = Turn & { readonly trigger: Extract<TurnTrigger, { readonly kind: 'handoff' }> }
 
 const AUDIENCE_CODE: Record<'unavailable' | 'ambiguous' | 'notMember', ErrorCode> = {
   unavailable: 'MentionInvalid',
@@ -120,6 +123,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   }
 
   const toRoom_ = (record: RoomRecord): Room => toRoom(record)
+  const nameOf = (botId: string): string => deps.bots.get(botId)?.name ?? botId
   const requireRoom = (roomId: string): RoomRecord => {
     const record = table.get(roomId)
     if (record === undefined) throw new BotRoomsError('RoomNotFound', roomId)
@@ -241,11 +245,12 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   /**
    * `notice` marks the system posts that offer a retry button (F31); the kind, not the prose, selects it.
    * Design 002 review B: a room whose row is gone never gets another post chunk (D2) — `undefined` then.
+   * `dispatchId` is set only by the worker receipt line (design 009 DW5: the client nests it into that dispatch's card).
    */
-  async function appendSystem(roomId: string, text: string, notice?: SystemNotice, turnOpId?: string): Promise<Post | undefined> {
+  async function appendSystem(roomId: string, text: string, notice?: SystemNotice, turnOpId?: string, dispatchId?: string): Promise<Post | undefined> {
     if (table.get(roomId) === undefined) return undefined
     // A turn notice carries its turn so the client and the host can address the bot for a quote.
-    return deps.posts.append(roomId, { id: newId('p'), roomId, author: { kind: 'system' }, kind: 'system', text, createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId, ...(notice === undefined ? {} : { notice }) })
+    return deps.posts.append(roomId, { id: newId('p'), roomId, author: { kind: 'system' }, kind: 'system', text, createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId, turnOpId, ...(notice === undefined ? {} : { notice }) })
   }
 
   async function handle(cmd: RoomCommand): Promise<unknown> {
@@ -275,6 +280,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       }
       case 'wake':
         return wake(cmd)
+      case 'worker-failed':
+        return workerFailed(cmd)
       case 'card-patch':
         await deps.posts.mutateCard(cmd.postId, cmd.patch)
         return undefined
@@ -515,18 +522,81 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     await settle_(cancelled ? { kind: 'cancelled', reason } : { kind: 'failed', reason })
     await cancelApprovalCardsOf(cmd.turnOpId, roomGone)
     if (roomGone) return
+    // Design 009 K7: the receipt turn is reserved before the post, so the card's result line is true when it lands (N5).
+    const end: ReceiptEnd = { state: cancelled ? 'cancelled' : 'failed', error: reason }
+    const receipt = await handoffReceiptOf(turn, end)
+    // Design 009 K6: only the host knows whether `turn.retry` will be refused (the trigger sits under the clear point, the bot is gone) — the client's gate is the failure post's own seq, which lands above the point.
+    const retryRefused = deps.bots.get(turn.botId) === undefined || svc.turns.retryRefused(turn.operationId)
+    const retryHint = retryRefused ? '' : '，可点「重试」'
     await appendSystem(
       cmd.roomId,
       cancelled
         ? `${name} 的回合已取消（${reason}）`
         : idleTimeout
-          ? `${name} 的回合已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟没有新输出），可点「重试」`
+          ? `${name} 的回合已超时取消（${String(Math.round(LIMITS.turnRunMaxMs / 60_000))} 分钟没有新输出）${retryHint}`
           : ceilingTimeout
-            ? `${name} 的回合已超时取消（超过运行时长上限），可点「重试」`
+            ? `${name} 的回合已超时取消（超过运行时长上限）${retryHint}`
             : `${name} 回合失败：${reason}`,
-      undefined,
+      turnEndNoticeOf(turn, end, receipt, retryRefused),
       cmd.turnOpId,
     )
+  }
+
+  /**
+   * Design 009 §4.1 ②–③ (K3 / K7, N2 / N5 / N6): the receipt the asker of a settled hand-off turn is owed —
+   * `undefined` for any other turn and for a silent end; a target that declined before is a `declined` receipt
+   * without a reservation. The decision is `receiptOutcomeOf`; this only gathers its inputs.
+   */
+  async function handoffReceiptOf(turn: Turn, end: ReceiptEnd): Promise<Receipt | undefined> {
+    const svc = services_()
+    // The kind rule is `receiptOutcomeOf`'s (N2); this only narrows for the mail / post reads below.
+    if (turn.trigger.kind !== 'handoff') return undefined
+    const mail = svc.handoff.infoOf(turn.trigger.mailId)
+    const declined = svc.handoff.infoOf(resultMailId(turn.trigger.mailId)) !== undefined
+    const outcome = receiptOutcomeOf({
+      trigger: turn.trigger, end, declined,
+      clear: { clearSeq: table.get(turn.roomId)?.clearPoint?.seq, fromPostSeq: deps.posts.get(turn.trigger.fromPostId)?.seq },
+    })
+    if (outcome === undefined) {
+      return declined && mail !== undefined ? { botName: nameOf(mail.fromBotId), targetName: nameOf(mail.toBotId), state: 'declined' } : undefined
+    }
+    if (mail === undefined) {
+      log('handoff.receiptFailed', { mailId: turn.trigger.mailId, turnOpId: turn.operationId, code: 'MailNotFound' })
+      return { botName: '', state: 'failed', detail: 'hand-off mail not found' }
+    }
+    return queueHandoffReceipt({ ...turn, trigger: turn.trigger }, mail, outcome, end.error)
+  }
+
+  /**
+   * Never throws: the failure post is written after it and is the human's only backstop (N5), so the raw error
+   * goes to the log and its code to the card — `reserve` rethrows whatever its storage retries ended with, not
+   * only a BotRoomsError. A target whose bot row is gone still notifies the asker (`targetGone`: no retry button).
+   */
+  async function queueHandoffReceipt(turn: HandoffTurn, mail: MailFacts, outcome: ReceiptOutcome, reason: string): Promise<Receipt> {
+    const svc = services_()
+    const { mailId } = turn.trigger
+    const asker = nameOf(mail.fromBotId)
+    const targetName = nameOf(mail.toBotId)
+    const names = { botName: asker, targetName }
+    const failureOf = (error: unknown): Receipt => {
+      log('handoff.receiptFailed', { mailId, turnOpId: turn.operationId, code: error instanceof BotRoomsError ? error.code : error instanceof Error ? error.name : 'Error', error: String(error) })
+      return error instanceof BotRoomsError && error.code === 'NotMember'
+        ? { ...names, state: 'absent' }
+        : { ...names, state: 'failed', detail: receiptDetailOf(error instanceof BotRoomsError ? error.code : String(error)) }
+    }
+    try {
+      // Read back after the settle: the winning settlement's attempts and `updatedAt` are what the id is made of (N1).
+      await svc.turns.pushFifo(await reserveFresh({
+        kind: 'handoff_failed', roomId: turn.roomId, mailId, targetName, outcome,
+        error: cutTailAtCodeUnits(reason, LIMITS.handoffReceiptReasonMax),
+        attempts: svc.turns.get(turn.operationId)?.attempts ?? turn.attempts,
+        settledAt: svc.turns.updatedAtOf(turn.operationId) ?? now(),
+      }, [mail.fromBotId]))
+      log('handoff.receiptQueued', { mailId, turnOpId: turn.operationId, asker: mail.fromBotId, outcome })
+      return { ...names, state: deps.bots.get(mail.toBotId) === undefined ? 'targetGone' : 'notified' }
+    } catch (error) {
+      return failureOf(error)
+    }
   }
 
   /** handoff-eval: inline continuation, startup scan and the browser retry share this body (I5, F31, F34). */
@@ -612,6 +682,32 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       return { sent: false }
     }
     return { sent: true }
+  }
+
+  /**
+   * Design 009 §4.2 ② (DW1 / DW5, N5 / N8): the receipt a settled dispatch owes its bot — its turn is reserved first,
+   * then the human's line is written, so `receipt.state` is true when it lands. The reservation never throws out of
+   * here: the raw error goes to the log, its code to the post (NotMember = the bot left the room → `absent`).
+   */
+  async function workerFailed(cmd: Extract<RoomCommand, { type: 'worker-failed' }>): Promise<void> {
+    const svc = services_()
+    const botName = nameOf(cmd.botId)
+    const trigger: TurnTrigger = { kind: 'worker_failed', roomId: cmd.roomId, dispatchId: cmd.dispatchId, ...(cmd.cardPostId === undefined ? {} : { cardPostId: cmd.cardPostId }), outcome: cmd.outcome }
+    let turnOpId: string | undefined
+    let receipt: Receipt
+    try {
+      await svc.turns.pushFifo(await reserveFresh(trigger, [cmd.botId]))
+      receipt = { botName, state: 'notified' }
+      // Only a reserved receipt has a turn the line's quote can reach (a client quotes a notice through its turnOpId).
+      turnOpId = operationIdFor(trigger, cmd.botId)
+      log('dispatch.receiptQueued', { dispatchId: cmd.dispatchId, botId: cmd.botId, outcome: cmd.outcome })
+    } catch (error) {
+      const code = error instanceof BotRoomsError ? error.code : error instanceof Error ? error.name : 'Error'
+      log('dispatch.receiptFailed', { dispatchId: cmd.dispatchId, code, error: String(error) })
+      receipt = error instanceof BotRoomsError && error.code === 'NotMember' ? { botName, state: 'absent' } : { botName, state: 'failed', detail: receiptDetailOf(error instanceof BotRoomsError ? error.code : String(error)) }
+    }
+    const { text, notice } = workerReceiptPost(cmd.outcome, cmd.task, svc.dispatch.get(cmd.dispatchId)?.reason ?? 'unknown failure', receipt, cmd.dispatchId)
+    await appendSystem(cmd.roomId, text, notice, turnOpId, cmd.dispatchId)
   }
 
   /* ------------------------------------------------------------------ Facade */

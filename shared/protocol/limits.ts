@@ -55,6 +55,15 @@ export const LIMITS = {
   turnActivityTextMax: 120,
   /** Design 008 N7: rings kept per (bot, room) in host memory, the least recently created evicted first. */
   turnActivityHistoryMax: 10,
+  /**
+   * Design 009 K5 / DW10: failure-receipt turn bodies are bounded — the reason (both links, code units), the last
+   * activity steps of a failed hand-off turn (each already ≤ `turnActivityTextMax`), and the worker-card steps (each
+   * cut to `workerReceiptStepMax`); the task reuses `itemTitleMax`.
+   */
+  handoffReceiptReasonMax: 300,
+  handoffReceiptStepsMax: 10,
+  workerReceiptStepsMax: 5,
+  workerReceiptStepMax: 200,
   workerRunMaxMs: 2 * 3600_000,
   memoryQueueMax: 16,
   memoryRetryDelaysMs: [1_000, 3_000, 9_000] as const,

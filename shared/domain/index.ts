@@ -8,9 +8,13 @@ export { CATCH_UP_MAX, CATCH_UP_WINDOW, REPLY_TEXT_MAX, catchUpLines, cutTailAtC
 export {
   parseMentions, replyMentions, audience, draftAudience, formatAudience, type AudienceMode
 } from './mentions.ts'
-export { handoffTargets, mailId } from './handoff.ts'
+export {
+  handoffTargets, mailId, receiptOutcomeOf, receiptSinceThenOf, turnEndNoticeOf, RECEIPT_CANCEL_REASONS, RECEIPT_CANCEL_PREFIXES,
+  type HandoffFailedTrigger, type ReceiptEnd, type ReceiptOutcome,
+} from './handoff.ts'
 export { operationIdFor } from './ids.ts'
 export { buildTurnBody, HANDOFF_REPLY_TOOL } from './turnBody.ts'
+export { workerReceiptPost, receiptDetailOf, type WorkerFailedNotice, type WorkerReceiptOutcome } from './dispatch-receipt.ts'
 export { repoAllowed, withinDirectory } from './repos.ts'
 export { isOwnMessage, isQuotable, isQuotableNotice, quoteExcerpt, replyRefOf, quotedReplyText } from './quote.ts'
 export {

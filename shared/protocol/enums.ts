@@ -35,7 +35,8 @@ export type TurnState = (typeof TURN_STATES)[number]
 /** Terminal turn states: no further transition leaves them. */
 export const TURN_TERMINAL_STATES = ['done', 'failed', 'cancelled'] as const
 
-export const TRIGGER_KINDS = ['post', 'handoff', 'handoff_result', 'wake'] as const
+/** `handoff_failed` / `worker_failed` (design 009): system-triggered receipt turns for the direct dispatcher — never produced by a post. */
+export const TRIGGER_KINDS = ['post', 'handoff', 'handoff_result', 'wake', 'handoff_failed', 'worker_failed'] as const
 export type TriggerKind = (typeof TRIGGER_KINDS)[number]
 
 export const ITEM_STATUSES = ['planned', 'working', 'waiting', 'needs_you', 'done', 'canceled'] as const

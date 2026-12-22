@@ -326,6 +326,8 @@
 .br-link { background: transparent; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; }
 /* System notice with a command: the button sits after the prose (F31 / F26). */
 .br-sys .br-btn { margin-left: 8px; }
+/* Design 009: the receipt's result line (「 · 已通知 …」) after a notice text; a dispatcher who was not told is a warning. */
+.br-sys__receipt[data-state='failed'], .br-sys__receipt[data-state='absent'], .br-card__receipt[data-state='failed'], .br-card__receipt[data-state='absent'] { color: var(--br-amber); }
 /* The post a 「在消息流作答」 link scrolled to (prototype goAsk: violet edge for a moment). */
 .br-flash { outline: 1px solid var(--br-violet); outline-offset: 2px; border-radius: var(--br-r); }
 .br-editor { display: flex; flex-direction: column; min-height: 0; }
@@ -380,6 +382,8 @@
 /* ---- worker card: the worker's approval cards hang inside its progress card ---- */
 .br-card__approvals { display: flex; flex-direction: column; gap: 6px; }
 .br-card__approvals .br-card { max-width: none; background: var(--br-bg); }
+/* Design 009: the nested worker-failed line (outcome + reason + whether the bot was told); a reason can carry a long path. */
+.br-card__receipt { font-size: 11px; overflow-wrap: anywhere; }
 
 /* 「引用」: a bot reply's quote button sits at the end of its meta line and shows on hover or keyboard focus. */
 .br-msg__quote { opacity: 0; transition: opacity 0.12s; }

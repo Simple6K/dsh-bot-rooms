@@ -178,6 +178,8 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     // Late-bound: handoff / items are built after turns (they need `turns` and `rooms`).
     mailOf: (mailId) => handoffRef?.infoOf(mailId),
     wakeOf: (eventId) => itemsRef?.wakeInfo(eventId),
+    // Design 009 DW2: the dispatch record is read straight from storage (like `postOf`), not through host/dispatch.
+    dispatchOf: (dispatchId) => storage.dispatches.get(dispatchId),
     backendFor: backends.backendFor,
     enqueueSystem,
     // Design 003: a closed session of (bot, room) leaves the bot's `backends` row too.
@@ -207,6 +209,8 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
       if (itemsRef === undefined || current === undefined || !isOpenItem(current.status)) return
       await itemsRef.append(itemId, event, { kind: 'system' })
     },
+    // Design 009 DW4: `dispatch.start`'s Orca guard reads the linked item (items is built right below; start is only called later).
+    itemOf: (itemId) => itemsRef?.get(itemId),
     ...(options.workerRunMaxMs === undefined ? {} : { workerRunMaxMs: options.workerRunMaxMs }),
     now,
     retry,

@@ -4,9 +4,11 @@
  * marked as attributed data and never mixes with the instruction that follows it.
  */
 import { exhaustive } from './protocol-mapping.ts'
+import { LIMITS } from '../protocol/limits.ts'
 import { TOOL_NAME_PREFIX } from '../protocol/constants.ts'
 import type { RoomMessage, TurnBodyInput } from './types.ts'
 import { quotedReplyText } from './quote.ts'
+import { cutTailAtCodeUnits } from './catchUp.ts'
 
 /** Tool a woken bot calls to accept or decline (implementation-constraints C13, ADR-11 name). */
 export const HANDOFF_REPLY_TOOL = `${TOOL_NAME_PREFIX}handoff_reply`
@@ -35,7 +37,53 @@ function quotedLabel(authorName: string, botName: string): string {
   return authorName === botName ? "The human's message quotes your own earlier message" : `The human's message quotes an earlier message from ${authorName}`
 }
 
-export function buildTurnBody({ roomName, botName, original, catchUp, handoff, wake, handoffRejected, quoted, members }: TurnBodyInput): string {
+/** `steps` is the last lines of a settled turn / worker card; bounded here again so the body cannot grow past the design's budget whatever the caller passed. */
+function lastStepsOf(steps: readonly string[], max: number, label: string, placeholder: string): string {
+  const kept = steps.slice(-max)
+  return kept.length === 0 ? placeholder : `${label}\n${kept.map((step) => `- ${step}`).join('\n')}`
+}
+
+const SINCE_THEN: Readonly<Record<'done' | 'running' | 'failed', (target: string) => string>> = {
+  done: (target) => `The human has retried ${target} since, and that retry completed.`,
+  running: (target) => `The human has retried ${target} since; that retry is queued or running now.`,
+  failed: (target) => `The human has retried ${target} since, and that retry failed too.`,
+}
+
+/** Design 009 §4.1 ⑤ / K5: the receipt is self-sufficient (what, why, how far) and asks for at most one @ — every receipt is a fresh turn, so each @ in it would come back as another receipt. */
+function handoffFailedInstruction(failed: NonNullable<TurnBodyInput['handoffFailed']>): string {
+  const ended = failed.outcome === 'failed' ? 'failed' : 'was cancelled'
+  const steps = failed.sinceThen === undefined
+    ? lastStepsOf(failed.lastSteps, LIMITS.handoffReceiptStepsMax, 'Last steps of its turn:', '(No activity record of its turn survived.)')
+    : SINCE_THEN[failed.sinceThen](failed.targetName)
+  const capped = failed.depthCapped
+    ? `\n\nThis hand-off chain has reached its depth limit (${String(LIMITS.handoffDepthMax)}): an @ in your reply wakes nobody — do the work yourself or report it to the human in your reply.`
+    : ''
+  return `The turn you asked ${failed.targetName} to take with @${failed.targetName} ${ended} — ${cutTailAtCodeUnits(failed.error, LIMITS.handoffReceiptReasonMax)}.\n\n${steps}\n\nTake the work over yourself, or @ exactly one member to hand it to — do not @ everyone.${capped}`
+}
+
+const WORKER_OUTCOME_WORD: Readonly<Record<'failed' | 'cancelled' | 'unknown', string>> = {
+  failed: 'failed',
+  cancelled: 'was cancelled',
+  // A worker that ended without worker_done may have left half-finished work on its branch: the bot must not assume success.
+  unknown: 'ended with its result unknown — do not assume it succeeded, its branch may hold half-finished work',
+}
+
+/** Design 009 §4.2 ③ / DW9 / DW10: the receipt tells the bot what, why and how far, then discourages re-dispatching into the same failure and widening the loop. */
+function workerFailedInstruction(failed: NonNullable<TurnBodyInput['workerFailed']>): string {
+  const where = [
+    failed.branch === undefined ? '' : `branch ${failed.branch}`,
+    failed.worktreePath === undefined ? '' : `worktree ${failed.worktreePath}`,
+  ].filter((part) => part !== '').join(', ')
+  const facts = [
+    `Task: ${JSON.stringify(cutTailAtCodeUnits(failed.task, LIMITS.itemTitleMax))}`,
+    where === '' ? '' : `Where: ${where}`,
+    failed.itemId === undefined ? '' : `Item id: ${JSON.stringify(failed.itemId)}`,
+  ].filter((part) => part !== '')
+  const steps = lastStepsOf(failed.lastSteps.map((step) => cutTailAtCodeUnits(step, LIMITS.workerReceiptStepMax)), LIMITS.workerReceiptStepsMax, 'Last steps on its worker card:', '(No worker steps were recorded.)')
+  return `Your worker (dispatch ${JSON.stringify(failed.dispatchId)}) ${WORKER_OUTCOME_WORD[failed.outcome]} — ${cutTailAtCodeUnits(failed.reason, LIMITS.handoffReceiptReasonMax)}.\n\n${facts.join('\n')}\n\n${steps}\n\nDo not dispatch this task again unless you can change what made it fail; if a second worker fails at it too, do it yourself or report it to the human in your reply. Do not @ other members for this worker.`
+}
+
+export function buildTurnBody({ roomName, botName, original, catchUp, handoff, wake, handoffRejected, handoffFailed, workerFailed, quoted, members }: TurnBodyInput): string {
   // The addressable roster: a bot that has to guess a name writes 「大肥鱼一号」 in quotes or shortens it, and wakes nobody.
   const roster = members === undefined ? '' : members.length === 0
     ? ' You are the only member of this group: there is nobody to address.'
@@ -45,6 +93,11 @@ export function buildTurnBody({ roomName, botName, original, catchUp, handoff, w
   if (handoffRejected) {
     const why = handoffRejected.reason ? ` Reason: ${handoffRejected.reason}` : ''
     instruction = `${handoffRejected.fromName} declined the hand-off you asked for in your reply.${why} Take the work back or hand it to someone else.`
+  } else if (handoffFailed) {
+    // The receipt is not a hand-off, so unlike the handoff branch it carries no handoff_reply instruction.
+    instruction = handoffFailedInstruction(handoffFailed)
+  } else if (workerFailed) {
+    instruction = workerFailedInstruction(workerFailed)
   } else if (wake) {
     // The item id rides along: an external-CLI bot has no item_list tool, and the dispatch / item verbs need the id (its wake names only the title).
     instruction = `Update to your work item ${JSON.stringify(wake.itemTitle)}, now ${wake.itemStatus}${wake.itemId === undefined ? '' : ` (item id: ${JSON.stringify(wake.itemId)})`}:\n${wake.note || '(No further detail.)'}`

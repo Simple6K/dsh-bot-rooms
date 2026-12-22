@@ -102,3 +102,29 @@ test('the turn activity copy of design 008 is complete in both languages with th
     assert.notEqual(en[`activity.state.${state}`].trim(), '')
   }
 })
+
+test('the receipt copy of design 009 is complete in both languages: five result lines for the dispatcher, plus the nameless F18 one', () => {
+  // Five states → five sentences (K10: 「已通知 Alice」 / 「Alice 已不在房间，未通知」 / 「未能通知 Alice（…）；可直接 @Alice 告知」 /
+  // 「Bob 此前已拒绝这次交接（…）」 / 「已通知 Alice；Bob 已被删除，不可重试」); the sixth is F18's line without a name.
+  const keys = ['stream.receipt.notified', 'stream.receipt.absent', 'stream.receipt.declined', 'stream.receipt.failed', 'stream.receipt.failedUnnamed', 'stream.receipt.targetGone'] as const
+  for (const key of keys) {
+    assert.ok(key in zh, `${key} zh`)
+    assert.ok(key in en, `${key} en`)
+    assert.equal(new Set([zh[key], en[key]].map((text) => text.trim())).size, 2, `${key}: the two languages say it in their own words`)
+  }
+  assert.equal(zh['stream.receipt.notified'], '已通知 {name}')
+  assert.equal(zh['stream.receipt.absent'], '{name} 已不在房间，未通知')
+  assert.equal(zh['stream.receipt.declined'], '{target} 此前已拒绝这次交接（拒绝回执已交给 {name}）')
+  assert.equal(zh['stream.receipt.failed'], '未能通知 {name}（{detail}）；可直接 @{name} 告知')
+  assert.equal(zh['stream.receipt.failedUnnamed'], '未能通知派发者（{detail}）')
+  assert.equal(zh['stream.receipt.targetGone'], '已通知 {name}；{target} 已被删除，不可重试')
+  assert.deepEqual(placeholders(zh['stream.receipt.notified']), ['name'])
+  assert.deepEqual(placeholders(zh['stream.receipt.absent']), ['name'])
+  assert.deepEqual(placeholders(zh['stream.receipt.declined']), ['name', 'target'])
+  assert.deepEqual(placeholders(zh['stream.receipt.failed']), ['detail', 'name', 'name'], 'the @ tail names the dispatcher a second time')
+  assert.deepEqual(placeholders(zh['stream.receipt.failedUnnamed']), ['detail'], 'no name → no @ tail')
+  assert.deepEqual(placeholders(zh['stream.receipt.targetGone']), ['name', 'target'])
+  // The 「重试」 the turn-failed notice offers is the existing Message retry label (K6), not a new key.
+  assert.equal(zh['stream.retry'], '重试')
+  assert.equal(en['stream.retry'], 'Retry')
+})

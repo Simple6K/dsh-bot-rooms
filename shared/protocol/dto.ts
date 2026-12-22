@@ -126,10 +126,22 @@ export type ApprovalCardDto = z.infer<typeof ApprovalCardDtoSchema>
 export type QuestionCardDto = z.infer<typeof QuestionCardDtoSchema>
 export type WorkerCardDto = z.infer<typeof WorkerCardDtoSchema>
 
-/** The retry a system post offers (F31 / F26 / F32); the client renders the button from the kind, never from `text`. */
+/** Design 009 §3: what became of telling the direct dispatcher about a failure; the client renders the result line from `state` alone. */
+export const ReceiptDtoSchema = z.object({
+  botName: z.string(),
+  targetName: z.string().optional(),
+  state: z.enum(['notified', 'absent', 'declined', 'failed', 'targetGone']),
+  detail: z.string().optional(),
+})
+export type ReceiptDto = z.infer<typeof ReceiptDtoSchema>
+
+/** The retry a system post offers (F31 / F26 / F32); the client renders the button from the kind, never from `text`. Design 009 K6 / DW5 add the three receipt-bearing kinds. */
 export const SystemNoticeDtoSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handoff-incomplete'), turnOpId: id }),
   z.object({ kind: z.literal('mail-failed'), itemId: id, eventId: id }),
+  z.object({ kind: z.literal('turn-failed'), turnOpId: id, receipt: ReceiptDtoSchema.optional() }),
+  z.object({ kind: z.literal('turn-cancelled'), turnOpId: id, receipt: ReceiptDtoSchema }),
+  z.object({ kind: z.literal('worker-failed'), dispatchId: id, receipt: ReceiptDtoSchema }),
 ])
 export type SystemNoticeDto = z.infer<typeof SystemNoticeDtoSchema>
 
@@ -163,11 +175,17 @@ export const PostDtoSchema = z.object({
 })
 export type PostDto = z.infer<typeof PostDtoSchema>
 
+/** Design 009: `handoff_failed` / `worker_failed` are receipt turns (system-triggered, for the direct dispatcher); their facts are frozen here (K2) or read back at delivery (DW2). */
 export const TurnTriggerDtoSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('post'), roomId: id, postId: id }),
   z.object({ kind: z.literal('handoff'), roomId: id, mailId: id, fromPostId: id }),
   z.object({ kind: z.literal('handoff_result'), roomId: id, mailId: id }),
   z.object({ kind: z.literal('wake'), roomId: id, eventId: id }),
+  z.object({
+    kind: z.literal('handoff_failed'), roomId: id, mailId: id, targetName: z.string(), outcome: z.enum(['failed', 'cancelled']),
+    error: z.string(), attempts: z.number().int().nonnegative(), settledAt: ms,
+  }),
+  z.object({ kind: z.literal('worker_failed'), roomId: id, dispatchId: id, cardPostId: id.optional(), outcome: z.enum(['failed', 'cancelled', 'unknown']) }),
 ])
 export type TurnTriggerDto = z.infer<typeof TurnTriggerDtoSchema>
 

@@ -157,12 +157,31 @@ export interface ReplyRef {
 export type PostKind = 'message' | 'system' | 'card'
 
 /**
+ * Design 009 §3: what became of telling the direct dispatcher (the hand-off's asker, the dispatch's bot) about a
+ * failure. `botName` is '' when the hand-off mail is gone. The client renders the result line from `state` alone
+ * (C-9's spirit: never from the prose).
+ */
+export interface Receipt {
+  readonly botName: string
+  /** The hand-off target's name at settlement time; absent on a worker receipt. */
+  readonly targetName?: string | undefined
+  readonly state: 'notified' | 'absent' | 'declined' | 'failed' | 'targetGone'
+  /** Why `failed`: the error's code / message, one line. */
+  readonly detail?: string | undefined
+}
+
+/**
  * A system post that names the one command its human reader can click (F31 「重试交接」, F26 / F32
  * 「重发」). The kind — never the prose — selects the button, so the client does not parse `text`.
+ * Design 009 K6 / DW5: `turn-failed` offers 「重试」 for every non-post turn's failure post and carries the
+ * receipt; `turn-cancelled` and `worker-failed` carry a receipt and no command.
  */
 export type SystemNotice =
   | { readonly kind: 'handoff-incomplete'; readonly turnOpId: string }
   | { readonly kind: 'mail-failed'; readonly itemId: string; readonly eventId: string }
+  | { readonly kind: 'turn-failed'; readonly turnOpId: string; readonly receipt?: Receipt | undefined }
+  | { readonly kind: 'turn-cancelled'; readonly turnOpId: string; readonly receipt: Receipt }
+  | { readonly kind: 'worker-failed'; readonly dispatchId: string; readonly receipt: Receipt }
 
 /** A room-stream entry. After it is written only `card` may change, and only via `posts.mutateCard` (I14). */
 export interface Post {
@@ -184,11 +203,36 @@ export interface Post {
   readonly replyTo?: ReplyRef | undefined
 }
 
+/** Design 009 §3: how a hand-off target's turn ended, as its receipt states it. */
+export type ReceiptOutcome = 'failed' | 'cancelled'
+
 export type TurnTrigger =
   | { readonly kind: 'post'; readonly roomId: string; readonly postId: string }
   | { readonly kind: 'handoff'; readonly roomId: string; readonly mailId: string; readonly fromPostId: string }
   | { readonly kind: 'handoff_result'; readonly roomId: string; readonly mailId: string }
   | { readonly kind: 'wake'; readonly roomId: string; readonly eventId: string }
+  /**
+   * Design 009 K2: the hand-off target's turn failed / was cancelled and the asker gets this receipt turn. The
+   * facts are frozen here because a retry puts the target's record back to `reserved` and clears its `error`;
+   * `attempts` + `settledAt` make the id (one receipt per failed settlement, N1).
+   */
+  | {
+    readonly kind: 'handoff_failed'
+    readonly roomId: string
+    readonly mailId: string
+    readonly targetName: string
+    readonly outcome: ReceiptOutcome
+    /** Already cut to `handoffReceiptReasonMax` code units. */
+    readonly error: string
+    readonly attempts: number
+    /** The `updatedAt` the winning `settle` wrote on the target's record; only the id reads it. */
+    readonly settledAt: number
+  }
+  /**
+   * Design 009 DW2: a worker settled without success and its bot gets this receipt turn. The dispatch record is
+   * immutable once settled, so the body reads it back at delivery; `cardPostId` anchors the clear-point guard.
+   */
+  | { readonly kind: 'worker_failed'; readonly roomId: string; readonly dispatchId: string; readonly cardPostId?: string | undefined; readonly outcome: 'failed' | 'cancelled' | 'unknown' }
 
 export interface Turn {
   readonly operationId: string
@@ -276,6 +320,30 @@ export interface TurnBodyInput {
   readonly wake?: { readonly itemTitle: string; readonly itemStatus: ItemStatus; readonly note: string; readonly itemId?: string | undefined } | undefined
   /** Present for `handoff_result` turns: the target declined; the catch-up is empty for these (3.4). */
   readonly handoffRejected?: { readonly fromName: string; readonly reason: string | undefined } | undefined
+  /**
+   * Present for `handoff_failed` turns (design 009 §4.1 ⑤). `sinceThen` = the human retried the target since
+   * this settlement (`done` / `running` / failed again), in which case `lastSteps` is empty: the activity ring
+   * belongs to the retry. `depthCapped` = an @ in the reply wakes nobody.
+   */
+  readonly handoffFailed?: {
+    readonly targetName: string
+    readonly outcome: ReceiptOutcome
+    readonly error: string
+    readonly lastSteps: readonly string[]
+    readonly sinceThen?: 'done' | 'running' | 'failed' | undefined
+    readonly depthCapped: boolean
+  } | undefined
+  /** Present for `worker_failed` turns (design 009 §4.2 ③): the bot's own worker settled without success; every fact is read back from the settled dispatch. */
+  readonly workerFailed?: {
+    readonly dispatchId: string
+    readonly task: string
+    readonly outcome: 'failed' | 'cancelled' | 'unknown'
+    readonly reason: string
+    readonly branch?: string | undefined
+    readonly worktreePath?: string | undefined
+    readonly itemId?: string | undefined
+    readonly lastSteps: readonly string[]
+  } | undefined
   /** Present when the human post quotes a bot's reply: that reply is repeated as quoted data after the instruction. */
   readonly quoted?: { readonly postId: string; readonly authorName: string; readonly text: string } | undefined
   /**

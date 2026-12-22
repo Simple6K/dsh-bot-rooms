@@ -17,6 +17,7 @@ import type { PostDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientStore } from '../store/react.tsx'
 import { runCommand } from '../panel/CreateForms.tsx'
+import { noticeReceiptOf, receiptLineOf } from '../stream/receiptLine.ts'
 import { useToast } from '../panel/toast.tsx'
 
 export function ApprovalCard(props: {
@@ -134,6 +135,11 @@ export function WorkerCard(props: {
   readonly post: PostDto
   /** The worker's permission requests, hung on this card (`groupWorkerApprovals`); resolved ones stay as a record. */
   readonly approvals: readonly PostDto[] | undefined
+  /**
+   * Design 009 DW5: the worker-failed system post of this dispatch (`groupWorkerApprovals`), shown as the card's
+   * outcome line — reason and whether the bot was told — because a settled card carries no reason of its own.
+   */
+  readonly receipt: PostDto | undefined
   readonly t: BotRoomsTranslate
 }): ReactNode {
   const card = props.post.card
@@ -148,11 +154,19 @@ export function WorkerCard(props: {
   }
   // The badge is translated: a bot reading the room took the raw English "Done" for something else (real-machine round).
   const stateLabel = props.t(`card.worker.${card.state}`)
+  const receipt = noticeReceiptOf(props.receipt?.notice)
+  const line = receipt === undefined ? undefined : receiptLineOf(receipt)
   return (
     <section className="br-card br-card--worker" data-bot-rooms-card="worker" data-state={card.state}>
       <header className="br-card__head"><b>{props.t('card.workerTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{stateLabel}</span></header>
       <div className="br-card__task">{card.task}</div>
       {card.branch !== undefined ? <div className="br-dim">{card.branch}</div> : null}
+      {props.receipt === undefined ? null : (
+        <div className="br-card__receipt br-dim" data-bot-rooms-worker-receipt={dispatchId ?? ''} data-state={receipt?.state}>
+          {props.receipt.text}
+          {line === undefined ? null : <> · {props.t(line.key, line.params)}</>}
+        </div>
+      )}
       {props.approvals !== undefined && props.approvals.length > 0 ? (
         <div className="br-card__approvals" data-bot-rooms-worker-approvals={dispatchId ?? ''}>
           {props.approvals.map((approval) => <ApprovalCard key={approval.id} post={approval} variant="worker" t={props.t} />)}

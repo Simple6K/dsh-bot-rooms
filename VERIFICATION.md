@@ -582,3 +582,48 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 ### 用户验收结果（2026-12-21，桌面客户端，dsh 0.3.0-rc.1）
 
 用户 ⌘Q 重开应用后按清单操作，回报「验收是 ok 的」（活动行、回复上方的摘要行、取消后的「已停止 · N 步」三项为主；第 6–13 行的可选项未逐条回报）。
+
+## 设计 009 · 失败反馈给直接派发者（2026-12-21）
+
+设计 `docs/arch/009-handoff-failure-receipt.md`，实现决定见 `DECISIONS.md` G。协议 / 存储 / turns / rooms / dispatch 的两条回执链与客户端纯函数由自动化覆盖；**界面这一半（失败帖上的「重试」按钮与结果行、worker 卡内的回执行、折叠区、旧客户端降级）还没有在真实客户端上看过**，组件在 Node 里也渲染不了。非真实全量 864 / 864，约 15 s；`pnpm typecheck` 0 错；`pnpm build` 通过。S1–S4 每片的关键实现都做过变异验证（S1 id 的 attempts / settledAt、kind 守卫、清空守卫；S2 depth / triggerSeqOf / 投递守卫；S3 id 两个分量、declined 守卫、捕获 unknown；S4a cancelRunning 归「发」、succeeded 也发、只捕 BotRoomsError、先写帖再预约、recover 不发、Orca 守卫），去掉即对应用例失败；S5 的按钮 / 结果行映射靠源码钉死与纯函数用例。评审后追加并做过变异验证：G-21 卡补丁不致命（去掉 `settleCard` 的 catch → (p)(p') 失败）、G-22 `retryRefused`（rooms 改传 false → (e)(m'') 失败；`turnEndNoticeOf` 忽略参数 → domain 用例失败）、结果行的 `data-state`（去掉 → client-infra 用例失败）、G-23 `receiptDetailOf`（去掉折叠 → domain 用例失败）。
+
+### 自动化覆盖了什么
+
+| 不变量 / 失败路径 | 测试 | 覆盖 |
+|---|---|---|
+| N1 / D2：回执 id `turn:mail:<id>:failed:<attempts>:<settledAt>`——同 (mailId, attempts, settledAt) 恒等，任一分量不同则不同；与 `turn:mail:<id>` / `<id>:result` / wake / post 回合不撞 | `tests/domain/handoff-receipt.test.ts`、`tests/domain/dispatch-receipt.test.ts` | 纯函数层恒等 / 相异；`turn:dispatch:<disp_…>` 与其它 id 空间不撞；每次失败一条由 S3 (d)(d')(o'') 钉死 |
+| K3：`receiptOutcomeOf`——handoff + failed 任意原因 → failed；cancelled 只对 `cancelled by user` / `bot left the room` / `cancelled by the agent` / `agent aborted the turn (…)`；非 handoff 触发、declined、清空点之下 → undefined；清空点有而触发帖 seq 未知 → 不拦 | `tests/domain/handoff-receipt.test.ts`、`tests/domain/receipt-paths.test.ts` | **源码钉死**：host/ 每处 `TurnCancelled` / `.abort(` / cancelled-settle 行按去空白后的源码行归「回执 / 静默 / failed / 非回合 / 转发」五类，原因字面量与 `RECEIPT_CANCEL_REASONS` 逐字相等；host/dispatch 每处 settle / failOpen / `cancelDispatch` 归「发 / 不发 / 定义」，`notifyReceipt(` 调用点恰 3 处——新增路径不决定就红 |
+| K5 / DW10：两种回执体——目标 / 任务、结局词、原因（截 300）、≤ 10 行 × 120 / ≤ 5 行 × 200、无步骤占位、sinceThen 三种措辞、封顶句只在 depthCapped、任务截 200、分支 / worktree / item id 只在给时出现、「只 @ 一位」/「不要再派除非…」/「不要为这个 worker @ 其他成员」、不含 handoff_reply | `tests/domain/handoff-receipt.test.ts`、`tests/domain/dispatch-receipt.test.ts` | `buildTurnBody` 两分支的每个断言；`handoffRejected` 仍优先于 `handoffFailed`；`workerReceiptPost` 三种 zh 文案 + notice 形状；`turnEndNoticeOf`（failed 非 post → turn-failed，cancelled 且有回执 → turn-cancelled，post → 无）；`receiptSinceThenOf` |
+| 协议 / 存储加法：`TRIGGER_KINDS`、TurnTrigger 三层两个变体、SystemNotice 三个变体 + `Receipt`、四个 LIMITS 键；旧行可解析 | `tests/protocol/notice-resend.test.ts`、`tests/storage/domain-spec.test.ts`、`tests/domain/contract.test.ts` | 三个 notice 往返与旧行可解析；旧回合记录（无新 kind）仍解析、新 kind 往返；纯层文件清单含 `dispatch-receipt` |
+| N3 / N4 / N8 / F13 / F14 / F16 / F21 / K11（turns 侧） | `tests/turns/handoff-receipt-body.test.ts` (p)(h)(q) | 回执 depth = 源 + 1、`handoffEvaluated=false`、正文各段；重试回执保持 `handoffEvaluated=false` 与 depth、清 error、清空后被拒；B 此后被重试 → sinceThen 存在且不读环（done / running / failed-again）；mail 缺失 → targetName 取 trigger、B 记录缺失 → 省略注记，都不抛；depth 3 封顶、A 的 @ 不唤醒任何人；**清空点之后预约的回执在投递时被取消 `'history cleared'`（不开会话、pendingCount 0、turn-finished 入队），handoff_result 同样，wake 永不** |
+| N8 / WF19 / WF21 / K11（turns 侧，链 2） | `tests/turns/worker-receipt-body.test.ts` (r)(s) | depth 0、`handoffEvaluated=false`、正文读记录与卡；截断与降级不抛；worker 卡在清空点之下 → 投递时取消；重试保持 depth 0 |
+| N1 / N2 / N5 / N6 / K7 / K9（rooms 侧，链 1） | `tests/handoff/handoff-receipt.test.ts` (a)–(j)、`tests/handoff/handoff-receipt-edges.test.ts` (k)(f')(m)(m')(m'')(n)(o)(o')(o'')(q') | 真组合根 + ScriptedBackend：B 失败 → A 的回执 id 含 `:failed:1:`、depth 1、失败帖 notice `turn-failed` + `receipt notified`；超时 → `'timeout'`、既有文案不变；人类取消 → `turn-cancelled` + notified；每次失败一条（attempts 1/2/3，第 4 次重试被拒）；重复 turn-finished 仍 1 条；清空点之下无回执（含迟到的前清空回合的失败报告：帖不带回执、**不挂 notice、不提「重试」**，`turn.retry` 被拒 invalidRequest——G-22；wake 回合的 bot 行被删 → failed「bot removed」帖同样无 notice，retry 被拒 BotNotFound）；A 不在房间 → absent；全局满 / 存储抛 TypeError → failed + 日志、帖照落、`turnFinished` 不抛；A 在回执里再 @ → depth 2，到 3 封顶；A 的回执回合失败 → 无新回执；B 被重试并完成 → sinceThen done、无步骤；declined → 无回执、`declined` 行；mail 缺失 → failed 无名；wake / handoff_result 回合失败 → 普通帖、无回执；暂停的 A 仍收；B 投递前被移出 → cancelled 回执；B 行被删经 deliver → `targetGone`；重试后投递前被移出 → 第二条回执（settledAt 区分）；排队中的回执被 C2 取消 |
+| N7 / DW3 / DW4 / DW6 / DW8 / WF1–WF14 / WF16–WF18（dispatch + rooms 侧，链 2） | `tests/dispatch/worker-receipt.test.ts` (a)–(e)(h)–(k)(d)(f)(g)(m)(n)(o)(u)、`tests/dispatch/worker-receipt-edges.test.ts` (l)(p)(p')(q)(r)(s)(t) | 真组合根 + ScriptedBackend + FakeWorkers：F12 → failed + terminated 卡 + B 的 `worker_failed` 回合（trigger / id / depth 0 / 正文来自记录与卡）+ 带 dispatchId / turnOpId 的回执行（引用解析到 B）；sink idle → unknown「不要假设成功」；sink error → unknown + 原因截 300；worker_done:failed → 回执 + 工单事件 `mail === null` + 无 wake 回合，succeeded 不发；人类 cancel → cancelled 回执「已取消」；结构性取消（clearHistory / bots.remove / room.remove）→ 不发；起不来 → 抛给调用方、不发；B 不在房间 → absent；全局满 / TypeError → failed + 日志、结算不抛；重复命令 → 1 条回执；B 正忙 → FIFO 排队后投递；重启 → running 转 unknown 并发回执、reserved 回执重放投递、dispose 不发；暂停的 B 仍收；**C2–C5 之间预约的回执在投递时被取消**（C3 用 `turns.forgetSession` 门夹住）；Orca 守卫经 CLI 动词 → NotOwner / ItemNotFound / invalidRequest，无 worktree / worker / 记录；B 的回执回合失败 → 无新回执；系统队列满 → 卡补丁与回执命令各被拒、`cardPatchFailed` + `receiptFailed` 各一条、结算不抛（带卡的派工，G-21）；同一情境下的 F12 计时器 → 记录 failed、worker 仍被取消、无未处理拒绝；A 从不收到；B 在回执里 @C → depth 1 交接；B 再派工 → 新回执；帖写失败 → 回合仍在、日志 |
+| 既有行为的改动 | `tests/app/clear-history.test.ts`、`tests/dispatch/dispatch.test.ts`、`tests/dispatch/worker-stream-json.test.ts` | 清空后从清空点之前的帖子预约的交接回合不再投递（K11，G-11）；F12 预算的 `session.cancel('timeout')` 现在跟在回执命令之后；stream-json 真 CLI 路径的 bot 也跑一条回执回合 |
+| K6 / K10 / DW11：客户端纯函数 | `tests/client-infra/notice-action.test.ts`、`worker-approvals.test.ts`、`locale.test.ts` | turn-failed → 与重试按钮**同一个** `turn.retry`（源码钉死）+ label / toast；`!retryable` → 无；targetGone / turn-cancelled / worker-failed / 无 notice → 无；handoff-incomplete / mail-failed 与以前逐字相同；`receiptLineOf` 五个 state → 句子与参数、空 botName 省略名字与尾句（F18）；`noticeReceiptOf`；结果行的 span 带 `data-state`，与 `styles.css` 的琥珀色选择器对上（源码钉死）；有同 dispatchId 的卡 → nested 且 `receiptOf` 命中、无卡 → 不嵌套、两张取 seq 大的、输入引用不变时输出引用稳定；zh / en 6 个新键 parity |
+
+### 待用户在真实客户端验证
+
+先 ⌘Q 完全退出应用再打开（后台一半改了：turns、rooms、dispatch、存储记录；刷新页面不够）。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 链 1 | 两个 bot 同房间：让 A 回复时 @ B（或引用 B 的帖），并让 B 的回合失败（如 B 没配好后端、或让它跑一个必然失败的工具后出错） | B 的失败帖「…处理失败…」末尾多一行 `· 已通知 A`，帖上有「重试」按钮（以前交接回合的失败帖没有按钮）；**A 随后自己开一个回合**并回复（它拿到了 B 的失败原因与最后几步），A 的回复上方有活动行 / 摘要行 |
+| 2 链 1 重试 | 在 B 的失败帖上点「重试」，让 B 再次失败 | 第二张失败帖同样写 `· 已通知 A`，A 再跑一个回合（第二次是「人类已重试、再次失败」的注记）；点下去的那一刻旧失败帖的按钮停用 |
+| 3 链 1 取消 | ⚠️ 界面今天没有「停止 bot 回合」的入口（issue #27：`turns.cancel` 只有测试在调），本行等 #27 补上按钮后再验；自动化已覆盖（`tests/handoff/handoff-receipt.test.ts` (c)） | 「已取消」帖带结果行 `· 已通知 A`，**没有**「重试」按钮；A 仍被叫醒 |
+| 4 链 1 降级 | 把 A 移出房间后再让 B 失败；或 A 正在跑一个长回合时让 B 失败 | 前者：`· A 已不在房间，未通知`（琥珀色），A 没有回合；后者：回执等 A 的当前回合结束后才投递 |
+| 5 链 1 暂停 | 暂停 A，再让 B 失败 | A 仍收到回执并跑一个回合（用户决定，G-6） |
+| 6 链 2 超时 | 让 bot B 派一个会跑很久的 worker（或把 `workers.runMaxMs` 调小） | worker 卡变「已终止」，卡内（分支行与审批之间）多一行「派工「…」失败：… · 已通知 B」；B 随后自己开一个回合，回复里知道原因与卡上最后几步 |
+| 7 链 2 取消 | 在 worker 卡上点「取消派工」 | 卡内回执行写「已取消：… · 已通知 B」，B 被叫醒 |
+| 8 链 2 自报失败 | 让 worker 以失败结束（`worker_done --outcome failed`） | 卡内回执行「失败：<原因> · 已通知 B」；工单事件仍在工单历史里（mail 列为空），B 只被叫醒一次 |
+| 9 链 2 B 的回合失败 | 让 B 的回执回合失败 | 普通「处理失败」帖 + 「重试」按钮（重试的是 B 的回执回合），不再产生任何回执；A 没有回合 |
+| 10 清空 | 清空房间聊天记录 | 之前已预约、未投递的回执被取消；清空后不再出现任何回执；清空点之前的失败帖按钮停用（既有清空点门） |
+| 11 旧客户端 | 不刷新页面的旧界面（或 ⌘Q 之前的界面）下发生一次回执 | 旧客户端把回执行当普通系统行（无结果行、无按钮）；`/state` 若因新 kind 解析失败则 ⌘R 恢复（F19） |
+| 12 CLI | 用随包 CLI `dispatch --item-id <别的 bot 的工单>` | 被拒 NotOwner（以前能挂上，G-17）；自己的工单照常 |
+| 13 可选 | 回合失败帖上 hover 看引用；worker 卡内回执行 hover | 失败帖有「引用」（隐式 @B）；卡内回执行没有自己的「引用」按钮（卡的引用行已指向 B） |
+
+### 用户验收结果（2026-12-22，桌面客户端）
+
+真机一次跑通链 1 的完整环路（房间成员 ccb + 测试）：ccb 交接给「测试」→「测试」回合失败（`backend open failed … session: ConnectionClosed: peer closed the stream`，cli-acp 后端，该 bot 的 agent 进程建立会话时即退出——与「ws acp」真实 CLI 的老症状相同，属 bot 配置 / 凭据问题，不是插件逻辑）→ 失败帖带「· 已通知 ccb」与「重试」按钮 → ccb 自己开了回执回合（回复上方有 008 摘要行），说明失败原因并**再 @「测试」改派**（depth 2）→ 第二次失败帖同样带「已通知 ccb」→ ccb 再收一条回执（「已重试、再次失败」），向人报告并停止。对应清单 1、2 ✅；第 3 行（取消）等 #27；其余行未逐条回报。
+
+本轮发现：cli-acp 开会话失败时错误里没有子进程 stderr 尾巴 / 退出码，用户只看到「peer closed the stream」，无法自查原因（待记 issue）。

@@ -5,7 +5,9 @@
  * (design "保留「思考中」占位"), a retry button on a failed turn (F1), and the two system notices
  * that carry a command of their own: 「重试交接」 (F31) and 「重发」 (F26 / F32). A worker's approval
  * card (an approval post carrying the dispatch id) is not a row of its own: it hangs on that dispatch's
- * progress card (`client/cards/workerApprovals.ts`). A bot reply offers 「引用」 (quote it in the
+ * progress card (`client/cards/workerApprovals.ts`), as does the worker-failed receipt line (design 009).
+ * Design 009: a turn's failure notice offers 「重试」 and shows the receipt's result line (「已通知 …」)
+ * from the notice's `receipt` (`./noticeAction.ts`, `./receiptLine.ts`). A bot reply offers 「引用」 (quote it in the
  * composer); a post that quotes one shows the quote block. Design 004: the posts at or below the room's
  * clear point fold into one row above a divider (`./fold.ts`); a jump to a folded post unfolds it first.
  * Design 008: a running turn with an activity ring shows `TurnActivityRunning` instead of the placeholder,
@@ -26,6 +28,8 @@ import { useToast } from '../panel/toast.tsx'
 import { createFailedTurnsIndex, NO_TURNS } from './activityModel.ts'
 import { foldPosts } from './fold.ts'
 import { quoteTargetOf, type QuoteTarget } from './quoteTarget.ts'
+import { noticeActionOf } from './noticeAction.ts'
+import { noticeReceiptOf, receiptLineOf } from './receiptLine.ts'
 import { RoomMarkdown, RoomMarkdownProvider, roomMarkdownLabels } from './RoomMarkdown.tsx'
 import { scrollToPost } from './scroll.ts'
 import { TurnActivityRunning, TurnActivitySummary } from './TurnActivity.tsx'
@@ -95,10 +99,12 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
     </li>
   )
   const rows = (list: readonly PostDto[]): ReactNode => list.map((post) => {
-    // Rendered inside its worker card (`groupWorkerApprovals`), not as a row of its own.
+    // Rendered inside its worker card (`groupWorkerApprovals`): an approval, or the dispatch's worker-failed receipt line (design 009).
     if (groups.nested.has(post.id)) return null
-    const approvals = post.card?.type === 'worker' && post.dispatchId !== undefined ? groups.approvalsOf.get(post.dispatchId) : undefined
-    return <Message key={post.id} post={post} approvals={approvals} failedTurns={failedByPost.get(post.id) ?? NO_TURNS} clearSeq={clearSeq} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
+    const dispatchId = post.card?.type === 'worker' ? post.dispatchId : undefined
+    const approvals = dispatchId === undefined ? undefined : groups.approvalsOf.get(dispatchId)
+    const receipt = dispatchId === undefined ? undefined : groups.receiptOf.get(dispatchId)
+    return <Message key={post.id} post={post} approvals={approvals} receipt={receipt} failedTurns={failedByPost.get(post.id) ?? NO_TURNS} clearSeq={clearSeq} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
   })
 
   return (
@@ -149,6 +155,8 @@ const Message = memo(function Message(props: {
   readonly post: PostDto
   /** For a worker card: the approval posts hung on it; `undefined` for every other post. */
   readonly approvals: readonly PostDto[] | undefined
+  /** For a worker card: the worker-failed system post nested into it (design 009 DW5); `undefined` otherwise. */
+  readonly receipt: PostDto | undefined
   /** Turns this post caused that ended `failed` / `unknown` (one retry each). */
   readonly failedTurns: readonly TurnBoardEntryDto[]
   /** The room's clear point seq (design 004 F13: a post at or below it gets no retry / retry-hand-off button — the host refuses those). */
@@ -174,7 +182,7 @@ const Message = memo(function Message(props: {
       <li className="br-msg br-msg--card" data-bot-rooms-post={post.id}>
         {post.card.type === 'approval' ? <ApprovalCard post={post} t={t} /> : null}
         {post.card.type === 'question' ? <QuestionCard post={post} t={t} /> : null}
-        {post.card.type === 'worker' ? <WorkerCard post={post} approvals={props.approvals} t={t} /> : null}
+        {post.card.type === 'worker' ? <WorkerCard post={post} approvals={props.approvals} receipt={props.receipt} t={t} /> : null}
         {/* A card is the bot's speech too (2026-12-18): a terminated worker card can be quoted like a reply. */}
         <QuoteRow target={target} roomId={post.roomId} store={props.store} t={t} />
       </li>
@@ -314,17 +322,18 @@ function CatchUpChip(props: {
 }
 
 /**
- * A system notice is plain text, except the two whose `notice` names the command a person can
- * click: `handoff-incomplete` → 「重试交接」 (`handoff.retry`, F31) and `mail-failed` → 「重发」
- * (`item.resend`, F26 / F32). The kind on the post selects the button, never the prose. The host
+ * A system notice is plain text, except that its `notice` may name the command a person can click and the
+ * result line under it: 「重试交接」 (`handoff.retry`, F31), 「重发」 (`item.resend`, F26 / F32) and — design 009 —
+ * 「重试」 (`turn.retry`) on a failed turn's notice plus 「已通知 …」, what became of telling the dispatcher.
+ * Both come from the notice (`./noticeAction.ts`, `./receiptLine.ts`), never from the prose. The host
  * answers an accepted click with a new post (「已交接给 …」 or the next notice), so the button
  * rests after one acceptance; a refusal leaves it clickable and is toasted. A notice at or below the
- * room's clear point offers no 「重试交接」 (design 004 F13: the host refuses it); 「重发」 is not a turn
- * retry and stays.
+ * room's clear point offers no 「重试交接」 / 「重试」 (design 004 F13: the host refuses them); 「重发」 is not
+ * a turn retry and stays.
  */
 function SystemPost(props: {
   readonly post: PostDto
-  /** Design 004 F13: false for a post at or below the clear point — no 「重试交接」 button. */
+  /** Design 004 F13: false for a post at or below the clear point — no 「重试交接」 / 「重试」 button. */
   readonly retryable: boolean
   readonly store: ReturnType<typeof useClientStore>
   readonly notify: ReturnType<typeof useToast>['notify']
@@ -333,28 +342,30 @@ function SystemPost(props: {
   const { post } = props
   const notice = post.notice
   const [sent, setSent] = useState(false)
+  const action = noticeActionOf(notice, props.retryable)
   const act = async (): Promise<void> => {
-    if (notice === undefined) return
-    const accepted = notice.kind === 'handoff-incomplete'
-      ? await runCommand(props.store, props.notify, { type: 'handoff.retry', turnOpId: notice.turnOpId }, props.t, props.t('toast.handoffRetrySent'))
-      : await runCommand(props.store, props.notify, { type: 'item.resend', itemId: notice.itemId, eventId: notice.eventId }, props.t, props.t('toast.resendSent'))
-    if (accepted) setSent(true)
+    if (action === undefined) return
+    if (await runCommand(props.store, props.notify, action.command, props.t, props.t(action.doneKey))) setSent(true)
   }
   const target = quoteTargetOf(post, props.store.getSnapshot().turns, props.store.getSnapshot().bots)
+  const receipt = noticeReceiptOf(notice)
+  const line = receipt === undefined ? undefined : receiptLineOf(receipt)
   return (
     <li className="br-sys" data-bot-rooms-post={post.id} data-bot-rooms-notice={notice?.kind}>
       {/* Design 008 §4.3 mount ②: a failed / cancelled / timed-out turn has no reply post, so its summary hangs on the notice. */}
       {post.turnOpId === undefined ? null : <TurnActivitySummary operationId={post.turnOpId} t={props.t} />}
       <span>{post.text}</span>
-      {notice !== undefined && (props.retryable || notice.kind !== 'handoff-incomplete') ? (
+      {/* Design 009 K10: the result line rides after the notice text, joined like the activity parts (「 · 」). */}
+      {line === undefined || receipt === undefined ? null : <span className="br-sys__receipt" data-state={receipt.state} data-bot-rooms-receipt={receipt.state}> · {props.t(line.key, line.params)}</span>}
+      {action === undefined || notice === undefined ? null : (
         <button
           type="button"
           className="br-btn br-btn--ghost br-btn--sm"
           data-bot-rooms-notice-action={notice.kind}
           disabled={sent}
           onClick={() => { void act() }}
-        >{props.t(notice.kind === 'handoff-incomplete' ? 'stream.retryHandoff' : 'stream.resend')}</button>
-      ) : null}
+        >{props.t(action.labelKey)}</button>
+      )}
       {/* A turn notice is quoted to the bot whose turn it was (2026-12-18): 「为什么失败」 reaches it. */}
       <QuoteRow target={target} roomId={post.roomId} store={props.store} t={props.t} inline />
     </li>
