@@ -870,3 +870,23 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 在任一 bot 会话（工程师 / 审查者 / 维护者）里**不加 `env -u`** 直接跑非真实全量：全绿，不再出现「this token is bound to bot_…」那一红。
 - `tests/real/`（真实 ccb-dev / ws）经同一替身拉起，改后子进程 env 与生产 seam 一致（凭据名 + `DSH_*` 清掉）；本轮未跑，建议用户跑一次 `node --test tests/real/`。
+
+## 问题修复 #32 · 随包 CLI 加 `item-add`（2026-12-26）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 协议（`tests/protocol`） | `tests/protocol/cli-verbs.test.ts`「#32」 | body 形状（botId / roomId 按名或按 id / title，description 可选）；标题 1..itemTitleMax、描述 ≤ itemDescriptionMax；缺房间、缺 botId 拒；未知键剥掉；`item-add` 是注册动词、路由路径正确 |
+| 组合根（`tests/cli-acp`） | `tests/cli-acp/cli-routes.test.ts`「#32」 | 按 id 与按精确房名各建一条（`planned`、owner 是调用方、名字、标题 trim、序号按房间递增）；存储行与事件只有 `made`；非成员 `NotMember`、未知房间 `RoomNotFound`、别人的令牌 `unauthorized`、空 / 全空白 / 超长标题 `invalidRequest`；拒绝不留痕 |
+| bin 端到端（`tests/cli-acp`） | `tests/cli-acp/cli-routes.test.ts`「bin/bot-rooms.mjs」 | `item-add --room-id <房名>` 经真 HTTP 路由到达门面（答里的 id 在门面可查）；非成员 → exit 1 且 stderr 含 `NotMember`；缺 `--title` → exit 2 不发请求；`--help` 列出 `item-add` |
+| 提示（`tests/backends`） | `tests/backends/cli-prompt.test.ts` | `cliSection` 有 `item-add --bot-id <id> --room-id … --title` 行，且在 `item-update` 行之前 |
+
+变异验证：去掉 `host/cli` 的 `NotMember` 守卫 → dispatcher 与 bin 两例红；bin `VERBS` 去掉 `item-add` → bin 例红（均改回后全绿）。
+
+### 待用户在真实客户端验证
+
+主机改了 `host/cli`、`host/backends/cli-prompt.ts`、`host/backends/claude-stream-json/index.ts`，需 ⌘Q 重开；界面无改动。
+
+- 「issue 修复」房间的维护者（ccb-dev）新建一张工单：`node bin/bot-rooms.mjs item-add --bot-id <自己> --room-id issue 修复 --title "<标题>"` 返回 `{ ok: true, result: { id, status: "planned", … } }`；房间的「工单」页签出现它；它随后的 `item-update --item-id <该 id>` 能改状态。
+- 同一维护者对不在的房间 / 不是成员的房间调用 → `RoomNotFound` / `NotMember`，不建单。

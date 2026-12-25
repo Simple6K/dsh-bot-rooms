@@ -50,9 +50,10 @@ export function resourceUrl(query: ResourceQuery): string {
  * CLI verbs the ACP worker subprocess calls (design 3.5 tool reach, ADR-13); `prompt` is the per-child prompt MCP server's callback (S2);
  * `dispatch` lets an external-CLI bot start a worker of its own (the `bot-rooms` tool's reach for the kinds without model tools);
  * `dispatch-follow-up` is the same reach for design 010's bot tool (open the next round of a lineage), `prev-round` the same
- * reach for its worker tool (the previous round's facts, bound to the worker token's own dispatch).
+ * reach for its worker tool (the previous round's facts, bound to the worker token's own dispatch);
+ * `item-add` the same reach for `bot-rooms_item_add` (#32: a CLI-kind bot could only change items, never create one).
  */
-export const CLI_VERBS = ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply', 'prompt', 'dispatch', 'dispatch-follow-up', 'prev-round'] as const
+export const CLI_VERBS = ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply', 'prompt', 'dispatch', 'dispatch-follow-up', 'prev-round', 'item-add'] as const
 export type CliVerb = (typeof CLI_VERBS)[number]
 
 export function cliRoutePath(verb: CliVerb): string {

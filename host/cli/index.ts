@@ -19,6 +19,8 @@ import { roundOf } from '../../shared/domain/dispatch-lineage.ts'
 import { CLI_TOKEN_FILE, CLI_TOKEN_HEADER, parseCliRequest, type CliPromptReply } from '../../shared/protocol/cli.ts'
 import { CLI_PREFIX, LOG_PREFIX } from '../../shared/protocol/constants.ts'
 import { CLI_VERBS, type CliVerb } from '../../shared/protocol/routes.ts'
+import type { Room } from '../../shared/domain/types.ts'
+import type { RoomsFacade } from '../facade.ts'
 import type { BotRoomsApp } from '../app/index.ts'
 import { WorktreeFailed } from '../ports.ts'
 import { itemToDto } from '../api/dto.ts'
@@ -133,6 +135,18 @@ export interface CliDispatcherDeps {
 }
 
 /**
+ * The turn body names the room, not its id: an exact name that matches exactly one room is that room; anything else is
+ * taken as an id (the Facade's `RoomNotFound`) — unless it cannot be one (a storage key must be path-safe). Shared by
+ * the verbs that take `--room-id` (`dispatch`, `item-add`); throws `RoomNotFound`.
+ */
+function roomOf(facade: Pick<RoomsFacade, 'list' | 'get'>, requested: string): Room {
+  const byName = facade.list().filter((candidate) => candidate.name === requested)
+  const room = byName.length === 1 ? byName[0] : /^[a-zA-Z0-9_-]+$/u.test(requested) ? facade.get(requested) : undefined
+  if (room === undefined) throw new BotRoomsError('RoomNotFound', requested)
+  return room
+}
+
+/**
  * One Facade call per verb. With a bound `identity` (a subprocess token) the body's `botId` /
  * `dispatchId` may only repeat it: any other value is `unauthorized` before a Facade call, so one
  * bot's process can neither rewrite another bot's memory nor answer its hand-offs, and nobody
@@ -199,15 +213,25 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         if (deps.prompt === undefined) throw new BotRoomsError('BackendUnavailable', 'no claude-code / ccb-dev backend is running')
         return await deps.prompt(identity.botId, { toolName: request.tool_name, input: request.input, toolUseId: request.tool_use_id, dispatchId: identity.dispatchId, roomId: identity.roomId, turnOpId: identity.turnOpId })
       }
+      case 'item-add': {
+        // The same guards as `bot-rooms_item_add` (`host/tools` `resolveRoom` + `facade.items.create`): the caller sits in the
+        // room, then the Facade's own owner / limit / title checks. Like `item-update`, a worker's token is the bot's here.
+        const botId = asBot(request.botId)
+        const room = roomOf(facade.rooms, request.roomId)
+        if (!room.memberIds.includes(botId)) throw new BotRoomsError('NotMember', room.id)
+        const item = await facade.items.create({
+          roomId: room.id, ownerBotId: botId, title: request.title,
+          ...(request.description === undefined ? {} : { description: request.description }),
+          actor: { kind: 'bot', botId },
+        })
+        const record = app.items.recordOf(item.id)
+        return record === undefined ? { itemId: item.id, status: item.status } : itemToDto(record)
+      }
       case 'dispatch': {
         // A worker does not dispatch workers: its token is bound to a dispatch and is refused here, before any Facade call.
         if (identity?.dispatchId !== undefined) throw new BotRoomsError('unauthorized', 'a worker token cannot start a dispatch')
         const botId = asBot(request.botId)
-        // The turn body names the room, not its id: an exact name that matches exactly one room is that room; anything
-        // else is taken as an id (the Facade's `RoomNotFound`) — unless it cannot be one (a storage key must be path-safe).
-        const byName = facade.rooms.list().filter((candidate) => candidate.name === request.roomId)
-        const roomId = byName.length === 1 ? byName[0]!.id : /^[a-zA-Z0-9_-]+$/u.test(request.roomId) ? request.roomId : ''
-        if (roomId === '') throw new BotRoomsError('RoomNotFound', request.roomId)
+        const roomId = roomOf(facade.rooms, request.roomId).id
         const started = await facade.dispatch.start(botId, {
           roomId, ...(request.repo === undefined ? {} : { repo: request.repo }), task: request.task, ...(request.itemId === undefined ? {} : { itemId: request.itemId }),
         })

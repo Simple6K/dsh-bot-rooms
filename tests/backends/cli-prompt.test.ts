@@ -13,9 +13,12 @@ describe('backends/cli-prompt (one contract for cli-acp and claude-stream-json, 
   it('the bot section names every bot verb with --bot-id bound, and design 010\'s dispatch-follow-up right after dispatch', () => {
     const section = cliSection('bot-1', CLI)
     assert.match(section, /^## bot-rooms CLI \(local; already authenticated through the environment — never print the token\)/u)
-    for (const verb of ['memory-write', 'item-update', 'item-ask', 'handoff-reply', 'dispatch', 'dispatch-follow-up']) {
+    for (const verb of ['memory-write', 'item-add', 'item-update', 'item-ask', 'handoff-reply', 'dispatch', 'dispatch-follow-up']) {
       assert.ok(section.includes(`node "${CLI}" ${verb} --bot-id bot-1 `), verb)
     }
+    // #32: a CLI-kind bot could only change items; the create line comes first and names the room like dispatch does.
+    assert.match(section, /item-add --bot-id bot-1 --room-id .* --title/u)
+    assert.ok(section.indexOf('item-add --bot-id bot-1') < section.indexOf('item-update --bot-id bot-1'), 'the create line precedes the update line')
     assert.match(section, /dispatch --bot-id bot-1 --room-id/u)
     assert.ok(section.indexOf('dispatch --bot-id bot-1') < section.indexOf('dispatch-follow-up --bot-id bot-1'), 'the follow-up line follows the dispatch line')
     assert.match(section, /dispatch-follow-up --bot-id bot-1 --dispatch-id .* --revision ".*" --mode <resume\|fresh>/u)

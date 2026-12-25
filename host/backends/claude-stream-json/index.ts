@@ -584,7 +584,7 @@ export function personaPrompt(parts: { readonly soul: string; readonly memory: s
   if (parts.memory.trim().length > 0) sections.push(`## Persistent memory (MEMORY.md — change it only through the bot-rooms CLI)\n${parts.memory.trim()}`)
   sections.push([
     `You are "${parts.botName}", a member of a bot room in dsh-bot-rooms: several bots and a human share one room, and a turn of yours starts from a room message or a hand-off in it.`,
-    'Create and update work items, answer hand-offs, remember things and report worker progress / results through the bundled bot-rooms CLI (verbs: item-update, worker-done, memory-write, progress, handoff-reply, item-ask). '
+    'Create and update work items, answer hand-offs, remember things and report worker progress / results through the bundled bot-rooms CLI (verbs: item-add, item-update, worker-done, memory-write, progress, handoff-reply, item-ask). '
       + 'The CLI is already authenticated for you: its token is in the environment variable DSH_BOT_ROOMS_TOKEN and the script path in DSH_BOT_ROOMS_CLI. Never print, quote or log the token.',
     'A hand-off names its handoff_id in the turn text: answer it with the handoff-reply verb (accept or decline) rather than only in prose.',
   ].join('\n'))
