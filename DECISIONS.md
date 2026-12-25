@@ -1055,6 +1055,8 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 
 ## O · 交接链深度：上限从未生效 + 嵌套 id 撑爆文件名（2026-12-25，真机 room_f70904a9a1c8）
 
+> 深度怎么算（根 / 交接 +1 / 拒绝不变 / 失败回执 / 上限），以房间「issue 修复」2026-12-25 21:21–21:40 的真实链为例：[交接链深度图](images/001/handoff-chain-depth.svg)。
+
 真机现象（issue 修复房间，维护者 → 工程师 → 维护者 → 审查者 → …）：16 条交接回合记录**全是 `depth: 1`**；回合记录的存储文件名 43 → 73 → 103 → … → 253 字节，直到 handoff-eval 抛 `ENAMETOOLONG: name too long, rename …/turns/<uuid>.tmp -> …/turns/turn__mail__turn__mail__…json`，房间显示「交接未完成（Error: ENAMETOOLONG …），可点「重试交接」」。两个根因、一个配置键；契约加法登记在 `CONTRACT-CHANGE-REQUESTS.md`「Real-machine fix 2026-12-25」；验收在 `VERIFICATION.md`「交接链深度」。字母取法同 M：N 是不变量（N1–N13）、P 是 C 节的条目前缀（P-1…P-10），本节取紧随 M 之后第一个既不是节名也不是条目前缀、也不与设计内部编号撞的字母 **O**。
 
 ### O.1 用户决定的落点

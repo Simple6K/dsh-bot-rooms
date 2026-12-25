@@ -1,0 +1,215 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 950" width="1600" height="950">
+<title>交接链深度怎么算：根（depth 0）、交接 +1、拒绝 / 失败回执、上限 depthMax，以及房间「issue 修复」21:21–21:40 深度到 10 的真实链</title>
+<desc>主面板按机器人分行（人、维护者、工程师A·B·C、审查者），从左到右是房间「issue 修复」2026-12-25 的真实回合记录：人的帖子是根 depth 0，维护者首条回合也是 d0，之后派活、汇报、转审、结论每一跳 +1，21:40 维护者的回合 depth 10。右侧标出上限 32（d11–d31 省略）：到顶后再 @ 唤不醒任何人，直到人再发一帖成为新根 d0。下方五张规则卡：根 depth 0、交接 +1、拒绝回执不变、失败回执取失败回合自身的深度、上限 depthMax（默认 3，本房间 32，配置 handoffs.depthMax），以及历史注记：2026-12-25 前因查表顺序 bug 所有交接回合记成 depth 1，已在提交 61441cc 修复。</desc>
+<defs>
+<marker id="mk_bot" markerWidth="12" markerHeight="12" refX="11" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L12,6 L0,12 Z" fill="#2563eb"/></marker>
+<marker id="mk_root" markerWidth="12" markerHeight="12" refX="11" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L12,6 L0,12 Z" fill="#0f766e"/></marker>
+<marker id="mk_cap" markerWidth="12" markerHeight="12" refX="11" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L12,6 L0,12 Z" fill="#b91c1c"/></marker>
+</defs>
+<rect width="1600" height="950" fill="#ffffff"/>
+<text x="40" y="46" font-size="24" fill="#1e293b" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">交接链深度怎么算 · 已实现（DECISIONS O，2026-12-25）· 例：房间『issue 修复』21:21–21:40 的真实链</text>
+<text x="1560" y="46" font-size="15" fill="#64748b" text-anchor="end" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">设计 001 · I5</text>
+
+<!-- ===== 主面板 ===== -->
+<rect x="24" y="100" width="1552" height="460" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+<rect x="24" y="100" width="5" height="460" fill="#2563eb"/>
+<text x="48" y="126" font-size="18" fill="#1e293b" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">一条根、10 次交接：为什么帖子发出去 20 分钟，深度就到了 10</text>
+<text x="48" y="150" font-size="15" fill="#475569" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">每根箭头 = 一次交接 = +1（派活、汇报、转审、结论都算）；箭头上的 dN 是它唤醒的那条回合的 depth。人的帖子与维护者的首条回合都是 d0（同一条根）。</text>
+<text x="1301" y="152" font-size="15" fill="#64748b" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">省略 d11–d31</text>
+
+<!-- 泳道 -->
+<rect x="120" y="162" width="1168" height="78" fill="#ffffff"/>
+<rect x="120" y="240" width="1168" height="86" fill="#f1f5f9"/>
+<rect x="120" y="326" width="1168" height="90" fill="#ffffff"/>
+<rect x="120" y="416" width="1168" height="84" fill="#f1f5f9"/>
+<line x1="120" y1="162" x2="120" y2="500" stroke="#cbd5e1" stroke-width="1"/>
+<line x1="120" y1="500" x2="1288" y2="500" stroke="#cbd5e1" stroke-width="1"/>
+<text x="40" y="208" font-size="17" fill="#334155" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">人</text>
+<text x="40" y="291" font-size="17" fill="#334155" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">维护者</text>
+<text x="40" y="376" font-size="17" fill="#334155" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">工程师A·B·C</text>
+<text x="40" y="461" font-size="17" fill="#334155" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">审查者</text>
+
+<!-- 根：人的帖子 -->
+<rect x="226" y="178" width="150" height="48" rx="8" fill="#0f766e"/>
+<text x="301" y="198" font-size="16" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">根 = 人的帖子</text>
+<text x="301" y="218" font-size="15" fill="#ffffff" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">depth 0 · 21:21</text>
+
+<!-- 箭头：人 → 维护者 -->
+<line x1="301" y1="226" x2="301" y2="266" stroke="#0f766e" stroke-width="2" marker-end="url(#mk_root)"/>
+<text x="311" y="251" font-size="15" fill="#0f766e" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">帖子 @维护者</text>
+
+<!-- 交接箭头（维护者 ⇄ 工程师 / 审查者） -->
+<line x1="315" y1="298" x2="381" y2="356" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="310" y1="302" x2="387" y2="437" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="411" y1="357" x2="477" y2="299" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="502" y1="302" x2="579" y2="437" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="598" y1="439" x2="675" y2="303" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="699" y1="298" x2="765" y2="356" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="795" y1="357" x2="861" y2="299" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="886" y1="302" x2="963" y2="437" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="982" y1="439" x2="1059" y2="303" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="1083" y1="298" x2="1149" y2="356" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+<line x1="1179" y1="357" x2="1245" y2="299" stroke="#2563eb" stroke-width="2" marker-end="url(#mk_bot)"/>
+
+<!-- 箭头标签 -->
+<rect x="324" y="307" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="366" y="323" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">派活 → d1</text>
+<rect x="333" y="397" width="74" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="370" y="413" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">@审查者</text>
+<rect x="403" y="317" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="445" y="333" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">汇报 → d2</text>
+<rect x="506" y="383" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="548" y="399" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">转审 → d3</text>
+<rect x="595" y="359" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="637" y="375" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">结论 → d4</text>
+<rect x="691" y="317" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="733" y="333" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">派活 → d5</text>
+<rect x="787" y="317" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="829" y="333" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">汇报 → d6</text>
+<rect x="883" y="359" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="925" y="375" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">转审 → d7</text>
+<rect x="979" y="359" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="1021" y="375" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">结论 → d8</text>
+<rect x="1071" y="317" width="84" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="1113" y="333" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">派活 → d9</text>
+<rect x="1167" y="317" width="92" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="1213" y="333" font-size="15" fill="#1d4ed8" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">汇报 → d10</text>
+
+<!-- 回合节点 -->
+<circle cx="301" cy="285" r="17" fill="#2563eb"/>
+<text x="301" y="290" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d0</text>
+<text x="282" y="291" font-size="15" fill="#64748b" text-anchor="end" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:22</text>
+
+<circle cx="397" cy="370" r="17" fill="#2563eb"/>
+<text x="397" y="375" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d1</text>
+<text x="418" y="375" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">工程师A·B·C</text>
+<text x="418" y="393" font-size="15" fill="#64748b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:22:57</text>
+
+<circle cx="397" cy="455" r="17" fill="#2563eb"/>
+<text x="397" y="460" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d1</text>
+<text x="397" y="491" font-size="15" fill="#64748b" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:22:57</text>
+
+<circle cx="493" cy="285" r="17" fill="#2563eb"/>
+<text x="493" y="290" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d2</text>
+<text x="473" y="291" font-size="15" fill="#64748b" text-anchor="end" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:24–25</text>
+
+<circle cx="589" cy="455" r="17" fill="#2563eb"/>
+<text x="589" y="460" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d3</text>
+<text x="589" y="491" font-size="15" fill="#64748b" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:25</text>
+
+<circle cx="685" cy="285" r="17" fill="#2563eb"/>
+<text x="685" y="290" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d4</text>
+<text x="665" y="291" font-size="15" fill="#64748b" text-anchor="end" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:27</text>
+
+<circle cx="781" cy="370" r="17" fill="#2563eb"/>
+<text x="781" y="375" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d5</text>
+<text x="781" y="406" font-size="15" fill="#334155" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">工程师C · 21:31</text>
+
+<circle cx="877" cy="285" r="17" fill="#2563eb"/>
+<text x="877" y="290" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d6</text>
+<text x="857" y="291" font-size="15" fill="#64748b" text-anchor="end" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:33</text>
+
+<circle cx="973" cy="455" r="17" fill="#2563eb"/>
+<text x="973" y="460" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d7</text>
+<text x="973" y="491" font-size="15" fill="#64748b" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:33</text>
+
+<circle cx="1069" cy="285" r="17" fill="#2563eb"/>
+<text x="1069" y="290" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d8</text>
+<text x="1069" y="258" font-size="15" fill="#64748b" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:38</text>
+
+<circle cx="1165" cy="370" r="17" fill="#2563eb"/>
+<text x="1165" y="375" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d9</text>
+<text x="1165" y="406" font-size="15" fill="#334155" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">工程师B·C · 21:38–39</text>
+
+<circle cx="1261" cy="285" r="17" fill="#2563eb"/>
+<text x="1261" y="290" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d10</text>
+<text x="1261" y="258" font-size="15" fill="#64748b" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:40</text>
+
+<!-- 时间括线 -->
+<line x1="301" y1="518" x2="1261" y2="518" stroke="#94a3b8" stroke-width="1.5"/>
+<line x1="301" y1="512" x2="301" y2="524" stroke="#94a3b8" stroke-width="1.5"/>
+<line x1="1261" y1="512" x2="1261" y2="524" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="781" y="542" font-size="15" fill="#475569" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">21:21 发帖 → 21:40 depth 10：约 20 分钟、10 次交接；每根箭头都是一次 +1，每一步都是正常工作（派活 / 汇报 / 转审 / 结论）</text>
+
+<!-- 断开标记 -->
+<rect x="1288" y="162" width="27" height="338" fill="#f8fafc"/>
+<line x1="1297" y1="162" x2="1289" y2="500" stroke="#94a3b8" stroke-width="1.5"/>
+<line x1="1311" y1="162" x2="1303" y2="500" stroke="#94a3b8" stroke-width="1.5"/>
+
+<!-- ===== 上限区域 ===== -->
+<rect x="1315" y="162" width="261" height="338" rx="6" fill="#fff7ed" stroke="#fdba74"/>
+<line x1="1315" y1="162" x2="1315" y2="500" stroke="#b45309" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="1331" y="190" font-size="16" fill="#9a3412" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">上限 depthMax = 32（本房间）</text>
+<text x="1331" y="210" font-size="15" fill="#475569" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">默认 3 · handoffs.depthMax</text>
+<text x="1331" y="238" font-size="15" fill="#1e293b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">到顶后再 @ 唤不醒任何人，</text>
+<text x="1331" y="256" font-size="15" fill="#1e293b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">直到人再发一帖。</text>
+
+<circle cx="1345" cy="300" r="19" fill="#b45309"/>
+<text x="1345" y="305" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d32</text>
+<text x="1372" y="296" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">维护者的回合 depth 32</text>
+<text x="1372" y="314" font-size="15" fill="#64748b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">约发帖 1 小时后到顶</text>
+
+<line x1="1345" y1="321" x2="1345" y2="354" stroke="#b91c1c" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#mk_cap)"/>
+<circle cx="1345" cy="368" r="9" fill="#ffffff" stroke="#b91c1c" stroke-width="2"/>
+<line x1="1340" y1="363" x2="1350" y2="373" stroke="#b91c1c" stroke-width="2"/>
+<line x1="1350" y1="363" x2="1340" y2="373" stroke="#b91c1c" stroke-width="2"/>
+<text x="1365" y="340" font-size="15" fill="#9a3412" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">@ 无人被唤醒；</text>
+<text x="1365" y="358" font-size="15" fill="#475569" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">回复仍落在房间里，</text>
+<text x="1365" y="376" font-size="15" fill="#475569" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">失败回执正文写明上限。</text>
+
+<rect x="1331" y="392" width="92" height="46" rx="8" fill="#0f766e"/>
+<text x="1377" y="411" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">人再发一帖</text>
+<text x="1377" y="430" font-size="15" fill="#ffffff" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">= 新根 d0</text>
+<line x1="1423" y1="415" x2="1498" y2="415" stroke="#0f766e" stroke-width="2" marker-end="url(#mk_root)"/>
+<text x="1462" y="404" font-size="15" fill="#0f766e" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">@维护者</text>
+<circle cx="1518" cy="415" r="17" fill="#2563eb"/>
+<text x="1518" y="420" font-size="15" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">d0</text>
+<text x="1518" y="451" font-size="15" fill="#334155" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">维护者 d0</text>
+<text x="1331" y="482" font-size="15" fill="#64748b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">深度从 0 重算，新链开始。</text>
+
+<!-- ===== 规则卡 · 第一行 ===== -->
+<rect x="24" y="580" width="496" height="150" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="24" y="580" width="5" height="150" fill="#0f766e"/>
+<text x="48" y="610" font-size="17" fill="#1e293b" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">① 根 · depth 0</text>
+<text x="48" y="640" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">没人 @ 它、自己被唤醒的回合：人的帖子、工作项唤醒、</text>
+<text x="48" y="664" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">worker 失败回执。人每发一帖 = 一条新根，深度从 0 重算；</text>
+<text x="48" y="688" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">之后所有机器人的回合都挂在这条根上。</text>
+
+<rect x="552" y="580" width="496" height="150" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="552" y="580" width="5" height="150" fill="#2563eb"/>
+<text x="576" y="610" font-size="17" fill="#1e293b" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">② 交接 +1</text>
+<text x="576" y="640" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">被 @ 的机器人回合 depth = 发起方回合 depth + 1。</text>
+<text x="576" y="664" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">每一跳都算：派活、汇报、转审、结论——方向与目的不影响计数。</text>
+<text x="576" y="688" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">分叉（设计 011）只是另一种触发方式，同样按此计数。</text>
+
+<rect x="1080" y="580" width="496" height="150" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="1080" y="580" width="5" height="150" fill="#2563eb"/>
+<text x="1104" y="610" font-size="17" fill="#1e293b" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">③ 拒绝回执 · 不变</text>
+<text x="1104" y="640" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">机器人拒接（handoff_reply accept=false）：唤醒发起方，</text>
+<text x="1104" y="664" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">depth = 发起方自己的 depth，不 +1。</text>
+<text x="1104" y="688" font-size="15" fill="#64748b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">发起方 dn ── 拒接 ──▶ 发起方被唤醒：depth 仍是 dn</text>
+
+<!-- ===== 规则卡 · 第二行 ===== -->
+<rect x="24" y="742" width="496" height="150" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="24" y="742" width="5" height="150" fill="#2563eb"/>
+<text x="48" y="772" font-size="17" fill="#1e293b" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">④ 失败回执 · 失败回合的 depth</text>
+<text x="48" y="802" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">目标回合失败 / 取消：唤醒发起方，</text>
+<text x="48" y="826" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">depth = 失败回合自己的 depth（链已经到达的那个数）。</text>
+<text x="48" y="850" font-size="15" fill="#64748b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">发起方 dn ── 交接 ──▶ 目标回合失败 ──▶ 发起方被唤醒，</text>
+<text x="48" y="872" font-size="15" fill="#64748b" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">唤醒的深度 = 失败回合自己的 depth</text>
+
+<rect x="552" y="742" width="496" height="150" rx="8" fill="#fff7ed" stroke="#fdba74"/>
+<rect x="552" y="742" width="5" height="150" fill="#b45309"/>
+<text x="576" y="772" font-size="17" fill="#9a3412" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">⑤ 上限 depthMax</text>
+<text x="576" y="802" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">交接方的回合 depth ≥ depthMax 时，它的 @ 唤不醒任何人；</text>
+<text x="576" y="826" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">回复仍落在房间里，失败回执正文写明上限。</text>
+<text x="576" y="850" font-size="15" fill="#334155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">配置 handoffs.depthMax：默认 3；房间「issue 修复」= 32。</text>
+
+<rect x="1080" y="742" width="496" height="150" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="6 4"/>
+<text x="1104" y="772" font-size="17" fill="#475569" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">历史注记 · 2026-12-25 修复</text>
+<text x="1104" y="802" font-size="15" fill="#475569" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">修复前，因查表顺序 bug，所有交接回合都记成 depth 1，</text>
+<text x="1104" y="826" font-size="15" fill="#475569" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">上限从未触发（DECISIONS O-1）。</text>
+<text x="1104" y="850" font-size="15" fill="#475569" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">已在提交 61441cc 修复；修复后新链才按上面的规则计数。</text>
+
+<text x="800" y="922" font-size="15" fill="#64748b" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC',sans-serif">设计 001 I5 · DECISIONS O · 2026-12-25 · 例：房间「issue 修复」21:21–21:40 的真实回合记录</text>
+</svg>
