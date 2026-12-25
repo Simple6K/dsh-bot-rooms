@@ -1,6 +1,6 @@
 # 设计 007 · dsh 会话窗口功能盘点与房间复用清单
 
-> 状态：**调研完成，未实现**（2026-12-16）。运行时版本：`@deepseek-ai/dsh` **0.3.0-rc.2**。
+> 状态：**第一批已实现**（2026-12-17，ab9f8d0；G1 只做了一半）。逐项结果见 §4.1 的「结果」列（#21，2026-12-26）；渲染器决定记 `DECISIONS.md` AB。调研时运行时版本 0.3.0-rc.2。
 > 路径缩写：`D/` = `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/`；`B/` = `/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/`；`P` = `D/dsh-client-ui-primitives/src/client`；`CH` = `D/dsh-client-ui-chat/src/client`；`CV` = `D/dsh-client-ui-conversation/src/client`。所有行号以 2026-12-16 的文件为准。
 
 ## 0. 一句话与摘要
@@ -141,12 +141,12 @@
 
 ### 4.1 第一批（现在就能做，纯前端，建议先做）
 
-| 顺序 | 项 | 涉及文件 | 预计规模 |
-|---|---|---|---|
-| 1 | **A1 正文 Markdown（方案 A）**：`MarkdownText` + `MarkdownDelegateProvider` + labels；含代码高亮/数学/代码卡片按钮；F1 先只做 Markdown 容器的 `--dsw-*` 令牌映射 | `B/client/stream/Stream.tsx`、新建 `B/client/stream/RoomMarkdown.tsx`、`B/client/locale.ts`、`B/client/styles.css`、`B/package.json`（仅新增 devDependency） | 约 150–250 行（与 006 一致） |
-| 2 | **A3 用户消息气泡 + 纯文本分段**：用 `UserMessageBubble`/`UserTextRun` 替换自写气泡样式，保持 dsh 会话的「用户纯文本、bot Markdown」语义 | `B/client/stream/Stream.tsx`、`B/client/styles.css` | 20–40 行 |
-| 3 | **E6 通用交互小件**：先接 `Tooltip`/`Toast`/`ConnectionIndicator`/`StateDot`/`TextShimmer`/`HoverCard`；连接 banner 已有状态可替换；`InlineEditor` 留给后续队列 | `B/client/panel/toast.tsx`、`B/client/shell/Shell.tsx`、`B/client/stream/Stream.tsx`、`B/client/styles.css` | 100–150 行 |
-| 4 | **G1 审批卡视觉统一 + G3 权限图标映射**：用 P 的 Button/Tooltip/PermissionIcon 统一审批卡的按钮与图标；权限图标先做语义映射或仅作图标使用 | `B/client/cards/Cards.tsx`、`B/client/styles.css`、`B/client/panel/PermissionFields.tsx`（若用于设置行） | 40–80 行 |
+| 顺序 | 项 | 涉及文件 | 预计规模 | 结果（2026-12-17） |
+|---|---|---|---|---|
+| 1 | **A1 正文 Markdown（方案 A）**：`MarkdownText` + `MarkdownDelegateProvider` + labels；含代码高亮/数学/代码卡片按钮；F1 先只做 Markdown 容器的 `--dsw-*` 令牌映射 | `B/client/stream/Stream.tsx`、新建 `B/client/stream/RoomMarkdown.tsx`、`B/client/locale.ts`、`B/client/styles.css`、`B/package.json`（仅新增 devDependency） | 约 150–250 行（与 006 一致） | ✅；F1 的全量 `--dsw-*` 映射随一批做完（原计划只做 Markdown 容器），见 006 §8 |
+| 2 | **A3 用户消息气泡 + 纯文本分段**：用 `UserMessageBubble`/`UserTextRun` 替换自写气泡样式，保持 dsh 会话的「用户纯文本、bot Markdown」语义 | `B/client/stream/Stream.tsx`、`B/client/styles.css` | 20–40 行 | ✅ `UserTextRun` + `UserMessageBubble`，`renderRich` 移除 |
+| 3 | **E6 通用交互小件**：先接 `Tooltip`/`Toast`/`ConnectionIndicator`/`StateDot`/`TextShimmer`/`HoverCard`；连接 banner 已有状态可替换；`InlineEditor` 留给后续队列 | `B/client/panel/toast.tsx`、`B/client/shell/Shell.tsx`、`B/client/stream/Stream.tsx`、`B/client/styles.css` | 100–150 行 | ✅ `Tooltip` / `Toast` / `ConnectionIndicator` / `StateDot` / `TextShimmer` / `HoverCard` 都在用 |
+| 4 | **G1 审批卡视觉统一 + G3 权限图标映射**：用 P 的 Button/Tooltip/PermissionIcon 统一审批卡的按钮与图标；权限图标先做语义映射或仅作图标使用 | `B/client/cards/Cards.tsx`、`B/client/styles.css`、`B/client/panel/PermissionFields.tsx`（若用于设置行） | 40–80 行 | 半：G3 ✅（`PermissionIcon`，6f66b97）；G1 只把卡片按钮换成 primitives `Button`，审批卡整体视觉统一未做 |
 
 第一批合计约 **310–520 行**，**不改 host/协议、不改 dsh**。F1 的全量主题改造不在第一批（见下）。
 
@@ -166,6 +166,8 @@
 - **暂缓（价值/风险不匹配，或与房间产品模型冲突）**：B6 会话专属行、B7 token/统计、B8 交付卡、D8 模型选择器（房间明确不预设模型：`B/docs/arch/001-architecture.md:236,275`）、F3 移动端、F4 密钥遮罩、G4 权限预设、G6 Plan、H1 子代理、H2 目标、H3 后台任务、H4 团队任务板、H5 Trajectory、I3 Turn 导航。
 
 ## 5. 易误解点（回答 ccb 的「停止/重试/编辑」等）
+
+- 清空点之前触发的回合**不可重试**（设计 004 F13，2026-12-16）：失败帖上没有「重试」/「重试交接」按钮，主机对 `turn.retry` / `handoff.retry` 答 `invalidRequest`；#2（2026-12-25）之后系统通知帖按 `triggerSeq` 判，与主机同口径。
 
 | 说法 | 事实与证据 |
 |---|---|

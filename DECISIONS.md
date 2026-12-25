@@ -1125,3 +1125,15 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | K-3 | 两端一份提示 | `cliSection` 在 `item-update` 行前加 `item-add` 行（`--room-id` 写法与 `dispatch` 同：回合正文里的房间名或 id）；stream-json 人设的动词清单加 `item-add`；`bin/bot-rooms.mjs` 头注释、`--help`、`VERBS`、`bodyFor` 各一处 | `host/backends/cli-prompt.ts:11`；`host/backends/claude-stream-json/index.ts:587`；`bin/bot-rooms.mjs` |
 | K-4 | 测试与变异 | `tests/protocol/cli-verbs.test.ts`「#32」：body 形状、标题 / 描述上下界、缺房间 / 缺 botId 拒、未知键剥掉、路由注册。`tests/cli-acp/cli-routes.test.ts`：「#32」经组合根——按 id 与按名各建一条（序号按房间递增）、字段与存储一致、只有 `made` 事件；非成员 `NotMember`、未知房间 `RoomNotFound`、别人的令牌 `unauthorized`、空 / 全空白 / 超长标题 `invalidRequest`，拒绝不留痕；bin 端到端按房间名建单 + 非成员 `NotMember`、缺 `--title` 退出 2、`--help` 列出。`tests/backends/cli-prompt.test.ts`：`item-add` 行在 `item-update` 前。两处契约锁定随契约更新：`tests/protocol/routes-errors.test.ts` 的 `CLI_VERBS` 清单 +1，`tests/scaffold/host-entry.test.ts` 的「无 Facade 时注册的 CLI 路由数」改为对照 `CLI_VERBS.length`（清单本身由前者锁死）。变异：去掉 `NotMember` 守卫 → dispatcher 与 bin 两例红；bin `VERBS` 去掉 `item-add` → bin 例红（均已改回）。非真实全量 **1107/1107** | 左列 |
 | 待定 | 单字母节名用尽 | T 之后 U–Z 全占，本节回绕取 K；K 之后再无一字母可用。下一节起需要新约定（双字母 `AA`…或按 issue 号），CLAUDE.md 文档约定 3 要相应补一句——由人定 | `CLAUDE.md` 文档约定 3；#15 |
+
+## AB · Markdown 渲染器的实现决定（2026-12-26 补记；实现于 2026-12-17，ab9f8d0）
+
+设计 006 / 007 是调研，第一批落地时没有记决定；#21 补记。节名按 K 节「待定」的双字母顺序。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AB-1 | 复用 dsh 的 `MarkdownText`，房间只给文案与外链委托 | `client/stream/RoomMarkdown.tsx`：`RoomMarkdownProvider`（`MarkdownDelegateProvider openExternalLink`，`window.open` 带 `noopener,noreferrer`）、`RoomMarkdown`（`.br-msg__md` 包 `MarkdownText`）；文案在纯模块 `client/stream/markdownLabels.ts`（`roomMarkdownLabels`），身份稳定让 memo 与流式缓存跨 store 更新存活 | `client/stream/RoomMarkdown.tsx`；`client/stream/markdownLabels.ts` |
+| AB-2 | 人消息同样走 dsh 原语 | `UserTextRun` + `UserMessageBubble`，自写 `renderRich` 全部移除——按 007 §4.1 第 2 项；006「人消息保持现状」的几处作废（006 §8） | `client/stream/Stream.tsx` |
+| AB-3 | 令牌映射选全局 | `client/styles.css` 全局 `--dsw-*` 映射约 60 处，不只 Markdown 容器——007 的 F1 随第一批做完 | `client/styles.css` |
+| AB-4 | 与 ui-primitives 的版本耦合，如实记 | 从包根导入 `@deepseek-ai/dsh-client-ui-primitives`（devDep 钉 0.3.0-rc.1）；`engines.dsh` 下限**未收窄**（仍 `>=0.2.2-rc.3 <0.4.0`）：`MarkdownText` 在下限版本是否可用没有核过，真机跑过的是 0.3.0-rc.1 及以后（V 节）。要收窄时改 `engines` 并在 README「Install」同步 | `package.json` |
+| AB-5 | 回归约束 | `tests/client-infra/markdown-labels.test.ts`（2）：两种语言的文案与字典逐键一致、`MarkdownLabels` 形状；适配器只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法、人消息走原语、`renderRich` 不在源码里。DOM 层（代码卡、数学、外链委托）只能真机——`VERIFICATION.md`「#21」 | 左列 |
