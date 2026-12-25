@@ -107,7 +107,6 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
           id: mailId(turnOpId, botId), type: 'handoff', state: 'sent', roomId: turn.roomId, fromBotId: turn.botId, toBotId: botId,
           srcTurnOpId: turnOpId, createdAt: now(),
           ...namesOf(turn.botId, botId),
-         
         })
       }
       // turns writes its own table (I16 / C1); handedTo only grows.
