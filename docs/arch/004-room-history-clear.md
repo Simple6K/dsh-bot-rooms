@@ -231,6 +231,15 @@ storage.posts.all(roomId).filter((post) => post.author.kind !== 'bot' && (clearP
 | K7 | 折叠是派生状态；展开记号在 store、按清空点 seq 匹配 | `QuoteBlock` / `ItemsTab` 能触发展开；再次清空自动回到折叠；不持久；按房间缓存的 seq 兜住 K6 那一帧 | `ClientState` 多一个 Map（值 `{ seq, expanded }`）、reducer / controller 各两个方法、`fold.ts` 一个纯函数（多返回 `visible`）；「重新收起」原砍掉，2026-12-17 验收反馈加回（§9、§4.5「收起」）——代价是 store 多一个 `collapseClear`（`expandClear` 的镜像） |
 | K8 | 确认层在 Shell；runner `runClearHistory` 复用 `remove` 的「404 即已消失」 | 盖住整个面板，与删除一致 | Shell 多一组 state 与一个层；`MembersTab` 多一个 prop；`client/panel/remove.ts` 旁多一个 runner |
 | K9 | 分页 / 计数 / 耗尽判据全不动 | `posts-chunks` 零改动；I1 保持 | 一旦将来做「真删清空点之前」，`service.ts:214` 与 `Stream.tsx:73` 必须改成 ≤ 清空点 |
+
+### 7.1 ⚖️ 三轴权衡矩阵（001 §6.2 的先例；#25 补）
+
+| 决策 | 性能 | 可用性 | 可演进性 |
+|---|---|---|---|
+| 清空点落字段 + 虚拟分割线（不删、不写帖） | 高：一次写 | 高：无 undo 风险（什么都没删） | 中：将来「真删」要改分页与计数 |
+| 先取消再忘会话（提交点在前） | 高 | 高：半清空由遗忘代数与清孤儿兜住 | 高：复用 002 / 003 原语 |
+| 折叠为派生状态、展开记号在 store | 高：不持久、不写 | 中：刷新后回到折叠（用户接受） | 高：渲染层自由换 |
+| 补课门控只在 `history.recent` | 高：一处 | 中：清空后前几轮补课更短 | 高：域函数不动 |
 | K10 | 不做撤销、不做 bot 正文里的「历史已清空」说明 | 零代码（§11-3 的落点即「—」） | 代价：清空后问 bot「刚才那个」它不知道——这正是「忘记」的语义，且**只对会话上下文成立**：bot 有真实 shell、帖子是磁盘文件，它能自己翻到（用户 2026-12-18 实测）；不加说明是用户决定 10 |
 
 ## 8. 垂直切片（每片可独立验证）
