@@ -6,6 +6,7 @@
 > 输入：`01/…` + 5 份取证 map。两者矛盾时以 map 为准。
 > 产品决定已锁定（见 A1.1），本文不再讨论其取舍，只讨论「怎么落」。
 > 2026-12-08 增补：用户拍板决定 10–13（多 @ 并行 / 指定成员移出降级 / 工作目录以 Orca 为准 / 家目录路径），Q10 / Q12 / Q13 / Q14 关闭。
+> **2026-12-26 现状索引（#9 / #10 / #11）**：本文是 2026-12-08 的架构时点。此后被设计 002（删除房间 / bot）、003（每 (bot, 房间) 一个会话、房间目录、「设置」页签）、004（清空）、005–007（工作区集成 / 渲染 / 对话功能）、008（回合活动、空闲超时）、009（失败回执）、010（续活）、011（分叉回合、每会话工作副本）扩展或取代——**现状以这些设计与 `CLAUDE.md`「领域不变量与高风险约束」为准**；下文凡有「已被 00N 取代 / 修订」注记处以注记为准，`路径:行号` 均为 12-08 时点。字段一名：本文的「房间默认路径」= 003 / 004 的「房间工作目录 / 房间目录」（同一个 `Room.defaultWorkingDir`）；本文的「成员」tab = 003 起的「设置」页签。后续设计新增概念的术语见附录 C。
 
 ---
 
@@ -35,13 +36,13 @@
 |---|---|
 | 1 | 新仓库 `dsh-bot-rooms`，包名同名。前缀 `bot-rooms` / `botRooms` 用于 tab id、存储域、路由、工具名、事件名 |
 | 2 | dsh 仓库外 bundle 插件。dsh `0.2.3-alpha.4`，Node ≥ `24.22.3` |
-| 3 | `dsh-better-sidebar` 是硬依赖。「Bot 工单」「成员」两 tab 经 `ctx.betterSidebar.registerTab` 注册 |
+| 3 | `dsh-better-sidebar` 是硬依赖。「Bot 工单」「成员」两 tab 经 `ctx.betterSidebar.registerTab` 注册（003 把「成员」改名「设置」） |
 | 4 | bot = 持久人设 + 记忆 + skills 家目录。只绑 agent，不预设模型 |
 | 5 | v1 四件事：群聊房间 / 交接与 peer mail / 派 worker / Bot 工单 |
 | 6 | 审批卡、提问卡、worker 进度卡都放消息流。右栏只做概览 |
 | 7 | 回复模式三选一。「指定成员」必须手选。房间头可改。输入框下实时显示「将唤醒谁」 |
 | 8 | 开头 `@` 不存在成员 → 拒发。代码块内 `@` 不解析 |
-| 9 | 成员 tab 显示每个成员的工作目录。点路径打开**系统文件管理器**（reveal）。这是对决定 9 的解释；better-sidebar 的文件 tab 需要会话 scope，v1 不做 |
+| 9 | 成员 tab 显示每个成员的工作目录。（003：改名「设置」页签，分「工作目录 / 成员」两段）点路径打开**系统文件管理器**（reveal）。这是对决定 9 的解释；better-sidebar 的文件 tab 需要会话 scope，v1 不做 |
 | 10 | 一帖同时 `@` 多个 bot：**并行**。被 `@` 的 bot 各跑一轮；每个 bot 同一时刻仍只跑一轮（槽位，I2）。同一帖的各轮互相看不到对方本轮回复，由下一轮补课 |
 | 11 | 「指定成员」模式的 bot 被移出房间：自动降级为 `mentions`（只回被 `@` 的），房间头提示一次。不做隐式改选其它成员 |
 | 12 | 工作目录以 Orca 为准：房间**没有**代码工作目录（Orca 房间只有挂聊天 tab 的隐藏 home，`orca/src/shared/bots/bot-group-record-schema.ts:108-112`），目录是 bot 级（「Hand to bot…」把 worktree 交给 bot，`orca/src/shared/bots/hand-over-workspace.ts:1-3,63`；`orca/src/main/bots/bot-handed-workspaces.ts:1-6`）。因此 `Bot.workingDirs` 是权威（可多个）；`Room.defaultWorkingDir` 是可选的「房间默认路径」，只作派 worker / 建会话时的默认值，不改变成员自己的目录。成员 tab 顶部显示房间默认路径，成员行显示自己的路径（没有则显示「用房间默认」） |
@@ -164,7 +165,7 @@ G1 自查：☑ 每条约束有数字 ☑ 每个写入点有档位 ☑ 砍掉的
 | 家目录 | `homeDir` | bot 的 SOUL.md / MEMORY.md / skills/ 目录。不放代码。路径 `$DSH_HOME/data/dsh-bot-rooms/bots/<id>/`（决定 13） | 文件系统 |
 | 工作目录 | `workingDirs` | bot 可动的仓库路径列表。**权威**，可多个（决定 12） | `Bot.workingDirs` |
 | 房间 | `Room` | 一组成员 + 回复模式 + 可选的房间默认路径。没有代码工作目录（决定 12） | 表 `rooms` |
-| 房间默认路径 | `defaultWorkingDir` | 房间可选的默认 cwd。只作派 worker / 建会话的默认值，不并入任何成员的 `workingDirs`（决定 12） | `Room.defaultWorkingDir` |
+| 房间默认路径 | `defaultWorkingDir` |（003 起统一叫「房间工作目录 / 房间目录」，字段不变；#11） 房间可选的默认 cwd。只作派 worker / 建会话的默认值，不并入任何成员的 `workingDirs`（决定 12） | `Room.defaultWorkingDir` |
 | 帖子 | `Post` | 房间流里的一条。人帖、bot 帖、系统帖、卡片帖 | 表 `posts`（分块） |
 | 卡片 | `Card` | 帖子上的可变负载：审批 / 提问 / 进度 | `Post.card` |
 | 回合 | `Turn` | 「一个 bot 对一个触发源的一次响应」。以 operationId 标识 | 表 `turns` |
@@ -191,7 +192,7 @@ G1 自查：☑ 每条约束有数字 ☑ 每个写入点有档位 ☑ 砍掉的
 | L3 | `host/bots` | bot 增删改、家目录读写、MEMORY 串行写队列、导入 | 表 `bots` + 家目录文件 |
 | L3 | `host/rooms` | 房间 CRUD、房间执行器（串行）、命令编排 | 表 `rooms`、`commands` |
 | L3 | `host/posts` | **帖子分块追加与卡态变更的唯一写入口** | 表 `posts` |
-| L3 | `host/turns` | 回合预留（wake / handoff / 重放在 `reserve` 入口做全局预占；post 由执行器 1.5 步预占后以 `preReserved` 传入，I17）、补课快照、每 bot 槽位与待投递 FIFO、投递、重放、审批 resolver 持有 | 表 `turns` + 内存 `Map<botId, opId>` + 内存全局预占计数 + 内存 `Map<callId, resolve>` |
+| L3 | `host/turns` | 回合预留（wake / handoff / 重放在 `reserve` 入口做全局预占；post 由执行器 1.5 步预占后以 `preReserved` 传入，I17）、补课快照、每 (bot, 房间) 槽位与待投递 FIFO（**已被 003 取代**：原「每 bot」；设计 011 再加分叉线表）、投递、重放、审批 resolver 持有 | 表 `turns` + 内存 `Map<botId, opId>` + 内存全局预占计数 + 内存 `Map<callId, resolve>` |
 | L3 | `host/handoff` | 回复里 `@` 识别、一帖一交、拒绝回流、peer mail。写 `handedTo` 经 `Facade.turns.markHanded` | 表 `mails` |
 | L3 | `host/items` | 工单事件追加、状态迁移、关闭守卫、owed 唤醒泵、ask 写卡重试 | 表 `items` |
 | L3 | `host/dispatch` | 建 worktree、拉 worker、worker_done 恰一次、进度合并 | 表 `dispatches` |
@@ -210,7 +211,7 @@ G1 自查：☑ 每条约束有数字 ☑ 每个写入点有档位 ☑ 砍掉的
 | L4 | `client/stream` | 消息流、补课标签、思考中占位 | 无 |
 | L4 | `client/cards` | 审批卡、提问卡、进度卡 | 无 |
 | L4 | `client/editor` | bot 编辑页（人设 / 记忆 / skills / 工作目录 / 导入） | 无 |
-| L4 | `client/tabs` | 「Bot 工单」「成员」两组件；工单徽标在组件头部自绘（两处入口共用） | 无 |
+| L4 | `client/tabs` | 「Bot 工单」「成员」两组件；（003：「成员」组件改名「设置」页签，内含工作目录与成员两段；原 `MembersTab` 名保留）；工单徽标在组件头部自绘（两处入口共用） | 无 |
 | L4 | `client/sidebar-bridge` | `ctx.betterSidebar.registerTab` 注册；reveal | 无 |
 
 > `sidebar-bridge` 在 client 半区。`betterSidebar` 只在客户端上下文 provide（`bsb/src/client/index.tsx:172-177`）。
@@ -301,10 +302,10 @@ Bot / Room 字段（决定 11 / 12 / 13 的落点）：
 | I13 | MEMORY.md 只有一个写者：`host/bots` 每 bot 串行队列，入口只有 `bot-rooms_memory_write` 工具 | `bots.appendMemory` |
 | I14 | Post 落盘后仅 `card` 字段可变；卡态迁移只能走 4.5 的表 | `posts.mutateCard` |
 | I15 | 四类模型的状态枚举集合相等（`Set(domain) ≡ Set(dto) ≡ …`） | 单测 `pnpm test protocol` |
-| I16 | 每个 `(table,key)` 只有一个写模块；已存在块的变更只经 `KvTable.update(key, fn)`，禁止 get+put；新块创建只经 `put`，且只在 rooms 执行器内（`posts.append` 按 `seq` 判定开新块）。`update` 对缺失 key 抛 `missing-key`（`domain.ts:103,379-386`），故第 201 帖必须走 `put` | 2.2 表 + code review |
+| I16 | 每个 `(table,key)` 只有一个写模块；已存在块的变更只经 `KvTable.update(key, fn)`，禁止 get+put；新块创建只经 `put`，且只在 rooms 执行器内（`posts.append` 按 `seq` 判定开新块）。`update` 对缺失 key 抛 `missing-key`（`domain.ts:103,379-386`），故第 201 帖必须走 `put` | 2.2 表 + code review；自动化只锁到一半（#11 注）：`tests/storage/table.test.ts`（`update` 对缺失 key 抛 `missing-key`）、`tests/storage/posts-chunks.test.ts`（新块只经 `append` 开）；「单一写模块」本身无断言 |
 | I17 | 全局待投递计数是「多写单读、原子操作」的内存状态：任一回合计入 FIFO 前必须先原子 `add` 成功（≤ 100），写盘 / 推 FIFO 任一失败必须 `sub` 回滚；只有计数 ≤ 100 时才允许推 FIFO。**每回合恰好一次 `add`、恰好一次 `sub`**：post 路径在 1.5 步由执行器 `add(受众数)`，随后 `turns.reserve(…, {preReserved:true})` 只断言不再 `add`；wake / handoff / 重放路径由 `reserve` 入口 `add(botIds.length)`。`add` 由谁做，`sub` 就由谁做：`reserve` 自己 `add` 的在自身写盘失败时自己回滚；`preReserved` 的在写盘失败时**不** `sub`，由调用者统一释放。最终计数以该次原子预占为准 | `turns.reserve`（含 `preReserved` 断言）/ `turns.pushFifo` / 各房间执行器 / 每 bot 调度器 |
-| I18 | 房间执行器内禁止向本房间任何队列 enqueue 并 await；续链后续动作一律内联同步完成。系统队列的生产者不含「执行器自身」 | `RoomScheduler.enqueue` 断言调用者 ≠ 执行器（system 类）+ code review |
-| I19 | 审批 resolver 只在 `host/turns` 持有（`Map<callId, resolve>`），元数据只在 `host/approval` 审批等待表；回合进入终态时所有未决 resolver 以 `cancelled` 结算，不悬挂 | `turns.settle`（F9） |
+| I18 | 房间执行器内禁止向本房间任何队列 enqueue 并 await；续链后续动作一律内联同步完成。系统队列的生产者不含「执行器自身」 | **#10 改正（2026-12-26）**：`enqueue` **没有**「调用者 ≠ 执行器」断言，靠 code review；有界性是：system 队列 16 且等待位 16，都满抛 `RoomQueueFull`（不丢弃、不无限阻塞；`host/rooms` `enqueue`；`tests/app/final-review.test.ts` 的 `RoomQueueFull` 用例） |
+| I19 | 审批 resolver 只在 `host/turns` 持有（`Map<callId, resolve>`），元数据只在 `host/approval` 审批等待表；回合进入终态时所有未决 resolver 以 `cancelled` 结算，不悬挂 | `turns.settle`（F9）。**#10 改正**：**worker** 的审批 resolver 在 `host/dispatch`（按 `dispatchId` 分流，`rooms` 的审批路由两处）；元数据仍在 `host/approval` |
 | I20 | `trigger.roomId` 必须存在且目标 bot 是该房间成员，否则 `turns.reserve` 抛 `NotMember`（post 路径在 1.5 步即拒；handoff 路径按 F31；wake 路径按 F26） | `turns.reserve` 前置 |
 | I21 | `Room.defaultWorkingDir` 只是默认值：任何路径都不得把它写入成员的 `Bot.workingDirs`；设 / 改 / 清空房间默认路径不触发 `bots` 表写入。成员 tab 的「用房间默认」是显示时派生，不是数据 | `rooms.setDefaultWorkingDir` 不调 `bots`；单测「设房间默认路径后 `bots` 表无写事件」 |
 | I22 | 一帖唤醒多个 bot = 每个 被 `@` 的 bot 恰一个回合（`turn:<postId>:<botId>`，I3），各自补课快照在同一 1.5 步冻结；各回合彼此不可见，回合内不得读同帖其它 bot 的回复 | 1.5 步按受众数一次 `add` + `turns.reserve(botIds[], snapshots, {preReserved:true})` 一次建全部回合 + `domain.fitCatchUp`（快照只含该帖之前的房间增量） |
@@ -315,7 +316,7 @@ G2 自查：☑ 职责一句话 ☑ 无跨模型共享可变结构 ☑ 无单场
 
 ## 🔗 A3 依赖方向与接口契约
 
-🎯 **一句话结论：L3 模块间只有「执行器 → 叶子」一条同步边；dsh 服务只在 L2 与 L4 出现（skills 例外已移到 L4）；后端是一份端口两个适配器。**
+🎯 **一句话结论：L3 模块间只有「执行器 → 叶子」一条同步边；dsh 服务只在 L2 与 L4 出现（skills 例外已移到 L4）；后端是一份端口两个适配器。**（**时点**：现为一份端口三个适配器、四种 agent kind——`claude-code` / `ccb-dev` 共用 stream-json 适配器，`DECISIONS.md` I1 / I2）
 
 ### 3.1 🧱 分层与依赖方向
 
@@ -424,7 +425,7 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 ```
 
 - 主面板：`ctx.slots.inject('main', …)` 内 `ctx.slots.register({ name:'main', key:'bot-rooms', … })`（`dsh/packages/client/ui-plugin-manager/src/client/index.ts:134-159`；`ui-renderer/src/client/registry.ts:213-228`）。侧栏入口走 `sidebar.panellist` 同 id 行（`01/…` s3.3）。
-- 两 tab：`ctx.effect(() => ctx.betterSidebar.registerTab({ id:'bot-rooms:items', title, order:40, single:true, component }))`；成员 tab `order:41`。**不传 `badge`**：`TabDescriptor.badge` 只在底部工作台 tab 条的 `tabBadgeOf` 内求值（`bsb/src/client/Sidebar.tsx:619-632`，经 `Sidebar.tsx:779` 传入），且要求 `shellScope` 已定义；原生右栏 chip `NativeTabTitle` 只画 icon + title + unread dot，不读 `badge`（`bsb/src/client/native/tab-adapter.tsx:664-721`）；求值只随 better-sidebar 自身 store 重渲染发生，我方 client store 变化不触发。徽标在 `client/tabs` 组件头部自绘（4.3）。`apply` 时校验 `ctx.betterSidebar.version >= '0.33.0'`，不满足 → `console.error` 且不注册。id 重复抛错（`bsb/src/client/service.ts:1148-1150`）。
+- 两 tab：`ctx.effect(() => ctx.betterSidebar.registerTab({ id:'bot-rooms:items', title, order:40, single:true, component }))`；成员 tab `order:41`。（003：改名「设置」，`dsh-bot-rooms:members` id 不变）**不传 `badge`**：`TabDescriptor.badge` 只在底部工作台 tab 条的 `tabBadgeOf` 内求值（`bsb/src/client/Sidebar.tsx:619-632`，经 `Sidebar.tsx:779` 传入），且要求 `shellScope` 已定义；原生右栏 chip `NativeTabTitle` 只画 icon + title + unread dot，不读 `badge`（`bsb/src/client/native/tab-adapter.tsx:664-721`）；求值只随 better-sidebar 自身 store 重渲染发生，我方 client store 变化不触发。徽标在 `client/tabs` 组件头部自绘（4.3）。`apply` 时校验 `ctx.betterSidebar.version >= '0.33.0'`，不满足 → `console.error` 且不注册。id 重复抛错（`bsb/src/client/service.ts:1148-1150`）。
 - reveal：`try { ctx.get('remote')?.session } catch { undefined }`——cordis 对未 inject 的嵌套属性读取会 throw，不只是 undefined（`bsb/src/client/open-in-app.ts:52-53,96-100`）。undefined 或 throw 一律按 F25 处理。取到则 `remote.session.openWorkspacePath({ path, action:'reveal' })`，按 `result.ok` 判定（`bsb/src/client/open-in-app.ts:89-100,196-204`）。
 - transport：命令与 SSE URL 一律经 `ctx.betterSidebar.hostRouteUrl('/dsh-bot-rooms/api/...')`（实现为相对路径按页面 base 解析，`bsb/src/client/host-route-url.ts:40-42`）；`features` 不含 `'hostRouteUrl'` 时回退 `document.baseURI`。
 
@@ -437,7 +438,7 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 | `Facade.rooms.addMember` / `removeMember` | `addMember(roomId, botId): void`；`removeMember(roomId, botId): {degraded: boolean}` | 房间存在；bot 存在 / 是成员；成员 ≤ 10 | 抛 `RoomNotFound` / `NotMember` / `RoomFull`。`removeMember` 时若 `replyMode='bot'` 且 `designatedBotId=botId` → 同一命令内置 `replyMode='mentions'`、`designatedBotId=undefined`，写系统帖「X 已不在房间，回复模式改为仅回应 @」一次（返回 `degraded:true`，房间头提示一次；决定 11，I10）。不改选其它成员 |
 | `Facade.rooms.setReplyMode` | `setReplyMode(roomId, mode, designatedBotId?): void` | `mode='bot'` 时 `designatedBotId` 必须是成员 | 抛 `NotMember`；不做隐式回退 |
 | `Facade.rooms.setDefaultWorkingDir` | `setDefaultWorkingDir(roomId, path \| undefined): void` | 路径为绝对路径或 undefined | 只写 `rooms` 表；**不**改任何成员 `workingDirs`（I21）；路径不存在不校验（reveal 时按 F25 失败） |
-| `RoomScheduler.enqueue` | `enqueue(cmd, kind:'user' \| 'system'): Promise<T>` | user 队列 < 64；system 队列 < 16；**system 类禁止由本房间执行器调用**（I18；需要后续动作直接内联同步调用） | user 满抛 `RoomQueueFull`；system 满阻塞调用者直到有空位；执行器抛错原样透传 |
+| `RoomScheduler.enqueue` | `enqueue(cmd, kind:'user' \| 'system'): Promise<T>` | user 队列 < 64；system 队列 < 16；**system 类禁止由本房间执行器调用**（I18；需要后续动作直接内联同步调用） | user 满抛 `RoomQueueFull`；system 满：等等待位（≤ 16），都满抛 `RoomQueueFull`（**#10 改正**：原写「阻塞直到有空位」）；执行器抛错原样透传 |
 | `Facade.posts.append` | `append(roomId, post: Omit<Post,'seq'>): Promise<Post>` | 调用者是 rooms 执行器 | 抛 `PostTooLarge` / 写盘失败按 F15。块策略：当前块未满 → `KvTable.update`；块满（200）或首帖 → 新 key `put`（`update` 对缺失 key 抛 `missing-key`，`domain.ts:103,379-386`） |
 | `Facade.posts.mutateCard` | `mutateCard(postId, patch: Partial<Card>): Promise<void>` | 调用者是 rooms 执行器（经 `card-patch` / `approval-*` 系统命令）；帖存在且 `kind='card'`；迁移合法（4.5） | 抛 `PostNotFound` / `InvalidCardTransition`（不改） |
 | `Facade.turns.reserve` | `reserve(trigger, botIds[], snapshots?: Map<botId, CatchUp>, opts?: {preReserved?: boolean}): Promise<Turn[]>` | `trigger.roomId` 存在且每个 bot 是该房间成员（否则抛 `NotMember`，I20）；每 bot 无同 trigger 回合。全局预占按 `opts.preReserved` 二选一（I17）：**未传 / false（wake / handoff / 重放）→ 入口原子 `add(botIds.length)`，> 100 → `sub` 回滚并抛 `GlobalTurnQueueFull`，不写盘**；**true（post 路径，调用者已在 1.5 步 `add`）→ 不再 `add`，只断言计数 ≥ `botIds.length`，断言失败抛 `InternalError`**。`snapshots` 省略时由 reserve 按 `trigger.roomId` 取最近 40 帖自算（wake / handoff）；`handoff_result` 的快照为空；`preReserved` 时 `snapshots` 必传 | 返回已存在回合（幂等）；只剩写盘，失败走 F15：删除本次已写的 turns 记录、再抛。回滚预占的责任随 `add`：`preReserved=false` → reserve 自己 `sub`；`preReserved=true` → **不** `sub`，由调用者（执行器）统一释放，避免双释放 |
@@ -445,15 +446,15 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 | `Facade.turns.markHanded` | `markHanded(opId, handedTo[]): Promise<void>`（内部同 commit 置 `handoffEvaluated=true`） | 回合存在 | 单记录原子；`handedTo` 只增；幂等 |
 | `Facade.turns.resolveApproval` | `resolveApproval(callId, outcome): Promise<void>` | callId 在 `Map<callId, resolve>` 中 | 抛 `UnknownApproval`；调用对应 resolver 一次，不移除则抛 `AlreadyResolved` |
 | `Facade.turns.subscribe` | `subscribe(listener(turnOpId, state)): () => void` | — | listener 抛错 → warn + 计数（不向 storage 抛） |
-| `Facade.turns.acquireSlot` | `acquireSlot(botId): boolean` | — | 已占用返回 false；启动重放与 handoff / wake 都经它串行 |
-| `BotBackend.open` | `open(bot, sink): Promise<BackendSession>` | bot 存在；agent 配置可解析。会话按 (bot, 房间) 一个，用于回合投递（设计 003 N2） | 抛 `BackendOpenError{kind, retryable}` |
-| `BotBackend.openWorker` | `openWorker(bot, {worktreePath, task, sink}): Promise<WorkerSession>` | bot 存在；`worktreePath` 已由 `GitWorktree.prepare` 建好；worker < 3 / bot、< 8 全局。每个 worker 一个独立子会话 / 子进程，独立 sink | 抛 `BackendOpenError{kind, retryable}` |
+| `Facade.turns.acquireSlot` | `acquireSlot(botId): boolean` |（**已被 003 取代**：`acquireSlot(botId, roomId)`，`host/facade.ts`；运行时无调用方——pump 直写槽位，设计 003 N3） — | 已占用返回 false；启动重放与 handoff / wake 都经它串行 |
+| `BotBackend.open` | `open(bot, sink): Promise<BackendSession>` |（**已被 003 取代**：`open({ bot, cwd, roomId? }, sink)`——带 cwd 与房间；对同一 (bot, 房间) 二次 open 交还既有会话并换 sink，`host/ports.ts`） bot 存在；agent 配置可解析。会话按 (bot, 房间) 一个，用于回合投递（设计 003 N2） | 抛 `BackendOpenError{kind, retryable}` |
+| `BotBackend.openWorker` | `openWorker(bot, {worktreePath, task, sink}): Promise<WorkerSession>` |（**003 / 009 修订**：`WorkerInput` 带 `dispatchId` / `roomId`；sink 的 `onApproval` 落派工卡、`onStatus` 语义扩展，`host/ports.ts`、`host/dispatch`） bot 存在；`worktreePath` 已由 `GitWorktree.prepare` 建好；worker < 3 / bot、< 8 全局。每个 worker 一个独立子会话 / 子进程，独立 sink | 抛 `BackendOpenError{kind, retryable}` |
 | `WorkerSession` | 仅 `cancel(cause): Promise<void>` | 已 open | 幂等。无 `deliver` / `probeReply`（worker 结果经 `worker_done` CLI 回报） |
 | `BotBackend.probeReply` | `probeReply(bot, operationId): Promise<{text} \| {none} \| {unreadable}>` | 会话日志 / 会话文件可读 | 可读且有完整回复 → `{text}`；可读且无回复 → `{none}`；读失败（锁、半写、格式错）→ `{unreadable}` + warn，**不**按「无回复」结算（F18） |
 | `TurnInput` | `{operationId, trigger, body, catchUp?}` | `trigger` 四种之一；`body` 已由 `domain.buildTurnBody` 组好 | `catchUp` 在 post / wake / handoff 回合非空（按 `contextVersion` 冻结）；`handoff_result` 为空 |
 | `BackendSession.deliver` | `deliver(input: TurnInput, signal): Promise<TurnOutput>` | `input.operationId` 唯一 | 抛 `TurnFailed{reason}`；`signal` 中止抛 `TurnCancelled`；**永不**返回默认值 |
 | `BackendSession.cancel` | `cancel(cause): Promise<void>` | 会话 open | 幂等 |
-| `BackendSink` | `onStatus(state): void`；`onApproval(req): Promise<ApprovalOutcome>`（dsh 审批监听是 waterfall，listener 返回 Promise 由人决定来 resolve，`dsh/docs/subsystems/approval.md:152-165`）；`onProgress(step): Promise<void>` | adapter 调用。`onApproval` 由 turns 持有 resolver（I19）；`onProgress` 经 `rooms.enqueue(system: card-patch)` | `onStatus` 抛错 → warn + 计数；计数 ≥ 5 / 分钟 → 按 F5 处理本回合并关会话。`onApproval` 的 Promise 在回合终态以 `cancelled` 结算（F9）。`onProgress` 在系统队列满时阻塞（ACP 读循环背压），不丢弃 |
+| `BackendSink` | `onStatus(state): void`；`onApproval(req): Promise<ApprovalOutcome>`；`onQuestion(req)`（设计 003 / S2 提问卡）；`onActivity`（设计 008 活动信号）。**#10 改正**：`onProgress` 只属 **worker**——回合会话的 `onProgress` 是 no-op（`host/turns` `sinkFor`）；turns 的 `onStatus` 只记日志，F5 的错误预算实现在 cli-acp 适配器（dsh 审批监听是 waterfall，listener 返回 Promise 由人决定来 resolve，`dsh/docs/subsystems/approval.md:152-165`）；`onProgress(step): Promise<void>` | adapter 调用。`onApproval` 由 turns 持有 resolver（I19）；`onProgress` 经 `rooms.enqueue(system: card-patch)` | `onStatus` 抛错 → warn + 计数；计数 ≥ 5 / 分钟 → 按 F5 处理本回合并关会话。`onApproval` 的 Promise 在回合终态以 `cancelled` 结算（F9）。`onProgress` 在系统队列满时阻塞（ACP 读循环背压），不丢弃 |
 | `ToolRegistrar`（`host/ports`） | `register(scope, botId): void` | scope 由 `backends/dsh-agent` 刚 `create` / `resume` 得到；`host/tools` 实现 | 抛 `ToolRegisterError`；`dsh-agent` 记 warn，回合照常（工具缺席由 F1 暴露） |
 | `GitWorktree.prepare` | `prepare(repo, branch): Promise<{path,baseCommit}>` | repo 是 git 仓库；分支不存在 | 抛 `WorktreeFailed{stderr}` |
 | `GitWorktree.remove` | `remove(path): Promise<void>` | 目录存在 | 抛 `WorktreeFailed` |
@@ -464,7 +465,7 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 | `Facade.items.ask` | `ask(itemId, questions): Promise<questionPostId>` | 工单开放；问题 1–5、选项 ≤ 8 | items 记录原子；开卡超时 30 s；写卡重试 3 次（5 / 15 / 45 s），由 items 泵同一实例驱动；耗尽 → `ask.state='failed'` + 系统帖 |
 | `Facade.items.answer` | `answer(itemId, answers, actor): Promise<void>` | `ask.state='open'` | 抛 `AskClosed` |
 | `Facade.items.markOwed` | `markOwed(itemId, eventId, {attempts, nextAt} \| 'failed'): Promise<void>` | 事件存在；由 wake 命令执行器在 `reserve` 失败时调用 | 单记录原子；`attempts ≥ 5` → 置 `failed` + 系统帖（F32） |
-| `Facade.dispatch.start` | `start(botId, {repo, task, itemId?}): Promise<Dispatch>` | `repo` 省略 → 取房间 `defaultWorkingDir`（决定 12），无则抛 `NoDefaultWorkingDir`；显式 `repo` 必须 ∈ 该 bot `workingDirs`；worker < 3 / bot、< 8 全局 | 抛 `TooManyWorkers` / `WorktreeFailed` / `NotYourRepo` / `NoDefaultWorkingDir` |
+| `Facade.dispatch.start` | `start(botId, {repo, task, itemId?}): Promise<Dispatch>` |（**003 修订**：`roomId` 必填；显式 `repo` 允许房间目录**树**或 bot 自有目录**树**（003 N4，12-18 放宽为目录树）；设计 010 加 `followUp`，011 排除会话副本） `repo` 省略 → 取房间 `defaultWorkingDir`（决定 12），无则抛 `NoDefaultWorkingDir`；显式 `repo` 必须 ∈ 该 bot `workingDirs`；worker < 3 / bot、< 8 全局 | 抛 `TooManyWorkers` / `WorktreeFailed` / `NotYourRepo` / `NoDefaultWorkingDir` |
 | `Facade.dispatch.report` | `report(dispatchId, workerDone): Promise<void>` | dispatch `running` | 抛 `AlreadyReported` / `UnknownDispatch` / `InvalidOutcome` |
 | `Facade.dispatch.progress` | `progress(dispatchId, step): Promise<void>` | dispatch `running` | 抛 `UnknownDispatch` / `AlreadyReported`（已终态）。写入经 `rooms.enqueue(system: card-patch)`，同卡合并 ≥ 1 s；系统队列满 → 阻塞调用者（CLI 读循环背压），不丢弃 |
 | `Facade.approval.record` | `record(callId, meta:{turnOpId, postId, botId}): void` | callId 未登记 | 重复登记抛 `DuplicateApproval` |
@@ -492,7 +493,7 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 - 各回合的补课快照在同一 1.5 步冻结，**只含该帖之前的房间增量**；同一帖其它 bot 的本轮回复不在其中，由下一轮补课（已知限制）。
 - 回合落帖顺序 = 各 bot 完成顺序，不做排序；消息流按 `seq` 显示。
 
-### 3.5 🔌 一份 `BotBackend` 端口 + 两个适配器
+### 3.5 🔌 一份 `BotBackend` 端口 + 两个适配器（时点；现为三个，见页首索引）
 
 | 关注点 | `dsh-agent` | `cli-acp` |
 |---|---|---|
@@ -507,7 +508,7 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 | 环境 | 继承 dsh 配置 | `scrubbedParentEnv` 清洗凭证（`subprocess/src/index.ts:73-77`）；显式 `env` 注入 `DSH_BOT_ROOMS_TOKEN` |
 | 工具触达 | `create` / `resume` 后调 `ToolRegistrar.register(scope, botId)`（`host/tools` 实现）→ `ctx.tools.register` 于该 bot 的 agent scope | 随包 `bot-rooms` CLI：`worker-done` / `item-update` / `item-ask` / `progress` / `memory-write` / `handoff-reply` → 本地 token 路由 → 同一 Facade |
 
-何时不该加第三个抽象：若出现第三个后端且差异在「会话生命周期」以外，再评估；v1 不加。
+何时不该加第三个抽象：若出现第三个后端且差异在「会话生命周期」以外，再评估；v1 不加。（**已加**：stream-json 后端，`DECISIONS.md` I2——差异恰在会话生命周期：每回合一个进程；本条留作历史）
 
 G3 自查：☑ 无环（3.2 边穷举）☑ 接口有失败语义 ☑ 抽象有第二个真实用例。
 
@@ -628,8 +629,8 @@ handoff-eval 命令（kind：续链内联 / 启动扫描 = system；浏览器「
 
 ```
  worker CLI progress → dispatch.progress → rooms.enqueue(system: card-patch)  ┐
- backend sink.onProgress ──────────────────────────→ rooms.enqueue(system: card-patch)  ├→ 执行器 posts.mutateCard → KvTable.update
- 系统队列满 → 阻塞投递者（CLI / ACP 读循环背压），不丢弃；同卡合并 ≥ 1 s（≤ 1 次 / 秒）
+ backend sink.onProgress ──────────────────────────→ rooms.enqueue(system: card-patch)  ├→ 执行器 posts.mutateCard → KvTable.update   ← worker 的；回合会话的 onProgress 为 no-op（#10）
+ 系统队列满 → 阻塞投递者（CLI / ACP 读循环背压），不丢弃；同卡合并 ≥ 1 s（≤ 1 次 / 秒）；等等待位（≤ 16）后仍满则抛 `RoomQueueFull`（#10 改正：有界，不是无限阻塞）
 ```
 
 ### 4.2 👀 读路径
@@ -673,7 +674,7 @@ handoff-eval 命令（kind：续链内联 / 启动扫描 = system；浏览器「
 | 审批等待表（元数据） | `host/approval` 内存 | 执行器在 `approval-requested` 命令内 `approval.record` | `approval-resolved` 命令内 `approval.take` | 丢失 → F18 结算时卡标 `cancelled` |
 | client 快照缓存 | client store | `/state` + `/resource` | 对应 `(kind,id)` 事件；`resync` 全量 | 重拉 |
 | skills 列表 | dsh skills 服务 | 家目录 skills/（`$DSH_HOME/data/dsh-bot-rooms/bots/<id>/skills/`） | 导入后 `control.invalidate()`（`dsh/packages/skill/skill/src/index.ts:405-409`） | — |
-| agent 会话句柄 | `backends/dsh-agent` 内存 | `agents.resume` | 空闲 30 min dispose，dispose 前检查该 bot FIFO 非空则跳过；与 `acquireSlot` 同一 bot 锁内互斥 | 冷启 |
+| agent 会话句柄 | `backends/dsh-agent` 内存 | `agents.resume` | 空闲 30 min dispose，dispose 前检查该 bot FIFO 非空则跳过；与 `acquireSlot` 同一 bot 锁内互斥（**已被 003 取代**：会话缓存在 `host/turns` 的 LRU（`sessions.maxOpen`），`backends` 行存 `sessions[]`；设计 011 的分叉线不进缓存） | 冷启 |
 | ACP 子进程 | `backends/cli-acp` 内存 | spawn | 空闲 15 min 或崩溃；同上互斥 | 冷启 |
 
 ### 4.4 🔀 并发拓扑表
@@ -681,7 +682,7 @@ handoff-eval 命令（kind：续链内联 / 启动扫描 = system；浏览器「
 | 共享点 | 拓扑 | 生产者 | 消费者 | 有界？ | 满时行为 |
 |---|---|---|---|---|---|
 | 房间用户命令队列 | MPSC | 人、items 泵、`handoff.reply`（handoff-result） | 1 个房间执行器 | 64 | 拒收 429，toast「房间忙」；items mail 留 owed（F26） |
-| 房间系统命令队列 | MPSC | backend sink（`onProgress` / `onApproval`）、每 bot 调度器（`turn-finished`）、`dispatch.progress`、启动扫描（`handoff-eval`）、`approval.decide`。**不含执行器自身**（I18） | 同一执行器（优先于用户命令） | 16 | 阻塞投递者，不丢弃；执行器永不向本队列 await |
+| 房间系统命令队列 | MPSC | backend sink（`onProgress` / `onApproval`）、每 bot 调度器（`turn-finished`）、提问卡（`question-requested`）、worker 卡（`worker-card`）、`items.resend` 重发唤醒、`dispatch.progress`、启动扫描（`handoff-eval`）、`approval.decide`。**不含执行器自身**（I18） | 同一执行器（优先于用户命令） | 16 | 阻塞投递者，不丢弃；执行器永不向本队列 await |
 | 全局待投递计数 `turns.pending` | 多写单读，原子 add / sub；每回合恰好一次 add / 一次 sub（I17） | 各房间执行器——post：1.5 步直接 `add`；其它：经 `turns.reserve` 入口 `add`（执行器不另 add）；每 bot 调度器（释放） | `turns.reserve`（`preReserved` 时断言 ≥ botIds.length）/ `pushFifo` 断言 | 100 | `add` 后 > 100 → `sub` 回滚 → 抛 `GlobalTurnQueueFull`（post：不落帖；wake：F32；handoff：F31；重放：本轮跳过） |
 | 每 bot 待投递 FIFO | MPSC，全局 ≤ 100（由上一行计数守护） | 发帖执行器、handoff-eval 执行器、wake 执行器、F17 启动重放 | 1 个 bot 调度器 | 100（预占保证） | 入队在预占之后，正常不会满；计数断言失败 = 实现错误 → `InternalError` + 释放预占。重放入队时 opId 已 delivered / done → 丢弃 |
 | bot 回合槽位 | 单写 | `turns.acquireSlot` | backend 会话 | 1 / (bot, 房间)（设计 003 N3） | FIFO 等待，执行器不阻塞 |
@@ -789,6 +790,7 @@ G4 自查：☑ 每个缓存有失效条件 ☑ 每个共享点有拓扑 ☑ 读
   ├─ 扫 mails（无 handoff 泵）：owed 的 handoff_result → 直接 enqueue handoff-result（reserve 幂等补建）
   │            sent 但对应 turn（turn:mail:<mailId>）不存在 → 同样 enqueue 补建；对应 turn 已 reserved → 交给 F17，不重复入队（F35）
   ├─ 扫 dispatches：running → 查进程 / 目录 → running | unknown
+  ├─ 清孤儿（recover 第 0 步，设计 002 / 003 N6）：以 rooms / bots 两张表为准，turns → 孤儿 bot 的回合 → mails → items → dispatches → 帖子块 → backends 行的孤儿会话 → allowlist
   ├─ 扫 rooms：replyMode='bot' 但 designatedBotId ∉ memberIds → 置 mentions、清空 designatedBotId（I10 崩溃修正，不重复写系统帖）
   ├─ 重建 RoomIndex（读各房间尾部块）与 commands 查重表（最近 1000 条，只含成功结果）
   ├─ 为每个 bot 延迟 open backend（首次投递时）
@@ -809,7 +811,7 @@ G5 自查：☑ 队列有界 ☑ 重试有上限与退避 ☑ 幂等键在契约
 |---|---|---|---|---|
 | S0 🧱 脚手架 | 空包、`package.json`（`dsh.bundle`、`dsh.client`、`exports./client`）、lazy-CJS 构建、主面板空页、注册两空 tab（`single`、`order`、version 校验；不传 `badge`，3.3）、HTTP `/ping` + SSE `/events`（epoch:seq 计数器）、`hostRouteUrl` 拼 URL | `pnpm build && pnpm typecheck`；`dsh plugin --profile <p> add ./dsh-bot-rooms`；`curl -N …/api/events`；断连重连带 `Last-Event-ID` 看 resync | `bot-rooms.plugin.loaded`；会话页右栏出现两 tab；主面板「群聊」入口；SSE 每 2 s 一事件 | `dsh plugin remove`；profile 回退 |
 | S1 💾 存储 + 家目录 | domain 打开（version 1）；`bots` `commands` 表；家目录读写（路径 `$DSH_HOME/data/dsh-bot-rooms/bots/<id>/`，经 `dshPath('data', …)`，决定 13）；`bot-rooms_memory_write` 工具 + 串行队列；bot 编辑页（含 `workingDirs` 多路径编辑） | `pnpm test storage`（含崩溃 kill、`commandId` 重启查重；单测「新建 bot 后家目录位于 `dshPath('data')/dsh-bot-rooms/bots/<id>`」） | `bot-rooms.bot.saved`；`bot-rooms.memory.write` | 配置 `enabled:false`，域文件保留 |
-| S2 👥 房间 / 帖子 / @ / 补课 + dsh-agent | `rooms` `posts` `turns` 表；执行器 + 双队列；全局预占计数；每 bot 调度器；`domain.*`（受众规则表，3.4）；`backends/dsh-agent`（经 `ToolRegistrar` 注册工具）；启动结算；成员增删 + `removeMember` 自动降级 `mentions` + 系统帖一次（决定 11，I10）；一帖多 `@` 并行回合（决定 10，I22）；单命令落盘 p50 / p99 实测（校正 1.4） | `pnpm test domain`（Orca 差分）；单测「同 bot 两帖并发 reserve → 第二个留 FIFO」；单测「一帖 @ 3 bot → 3 个回合同时 delivered、三个快照均不含彼此回复」；单测「移出指定成员 → replyMode=mentions、designatedBotId 清空、系统帖恰 1 条；再移出普通成员 → 0 条」；单测「1.5 失败不落帖」；单测「50 房间并发发帖，全局计数恒 ≤ 100」；单测「第 201 帖走 put 新块」 | `bot-rooms.turn.reserved/delivered/done`；`bot-rooms.room.replyModeDegraded`；补课字节直方图；队列深度；单命令落盘 p99 | 不注册 dsh-agent → 可发帖不唤醒 |
+| S2 👥 房间 / 帖子 / @ / 补课 + dsh-agent | `rooms` `posts` `turns` 表；执行器 + 双队列；全局预占计数；每 bot 调度器；`domain.*`（受众规则表，3.4）；`backends/dsh-agent`（经 `ToolRegistrar` 注册工具）；启动结算；成员增删 + `removeMember` 自动降级 `mentions` + 系统帖一次（决定 11，I10）；一帖多 `@` 并行回合（决定 10，I22）；单命令落盘 p50 / p99 实测（校正 1.4） | `pnpm test domain`（Orca 差分）；单测「同 bot 两帖并发 reserve → 第二个留 FIFO」；单测「一帖 @ 3 bot → 3 个回合同时 delivered、三个快照均不含彼此回复」；单测「移出指定成员 → replyMode=mentions、designatedBotId 清空、系统帖恰 1 条；再移出普通成员 → 0 条」；单测「1.5 失败不落帖」；单测「50 房间并发发帖，全局计数恒 ≤ 100」；单测「第 201 帖走 put 新块」 | `bot-rooms.turn.reserved/delivered/done`；`bot-rooms.room.replyModeDegraded`；补课字节直方图；队列深度；单命令落盘 p99 | 不注册 dsh-agent → 可发帖不唤醒 |（**#11 注**：这是降级不是回退——表与数据不动，没有可回退的迁移）
 | S3 🖥️ 群聊主面板 + 消息流 | 三栏、房间头（回复模式标签 + 降级提示一次）、输入框「将唤醒谁」（L1 同函数，多 `@` 全部列出）、@ 补全、消息流（并行回合回复按 `seq` 交错显示）、思考中、补课标签、未读、`markRead` | `pnpm typecheck`；`pnpm test protocol`（client 提示与 host `MentionInvalid` 原因一致）；浏览器手测三条拒发 | `bot-rooms.ui.reject`（按原因）；SSE 延迟 p50 | 不注册 main slot → 宿主回 Conversation |
 | S4 🤝 交接 | `handoff.plan/commit/reply`、`mails` 表、`handoff-eval` 系统命令（续链 + 启动补算 + 重试入口）、`turns.markHanded`、`bot-rooms_handoff_reply`、深度上限、防双唤醒 | `pnpm test handoff`（重放同帖 → 0 新回合；A→B 拒→A 回合不再交；markDone 后 kill → 重启补跑 handoff-eval；reserve 后 kill → F17 重放不重复入队） | `bot-rooms.handoff.woken/declined`；`handoff_result` mail owed 积压 | 配置 `handoff:false` → 只记 `handedTo` |
 | S5 📇 Bot 工单 + 提问卡 | `items` 表、六状态、链接、关闭守卫、`bot-rooms_item_*`、提问卡、回答唤醒、owed 泵、ask 开卡超时 30 s + 写卡重试 3 次、「Bot 工单」tab（徽标在 tab 组件内自绘） | `pnpm test items`（状态迁移差分；四份枚举集合相等单测；ask 超时与重试耗尽路径） | `bot-rooms.item.status`；`bot-rooms.mail.sent`；needs_you 停留 | 不注册 item 工具 → tab 仍可读 |
@@ -860,7 +862,7 @@ G5 自查：☑ 队列有界 ☑ 重试有上限与退避 ☑ 幂等键在契约
 - 移除条件：单房间帖 > 100k 或表全扫 > 200 ms。
 - 验证：S1 崩溃测试（写一半 kill）。回滚：换 layout 为 single（文件大 50×）。
 
-**ADR-4 `BotBackend` / `GitWorktree` 端口在 `host/ports.ts`，`dsh-agent` 与 `cli-acp` 两适配器**
+**ADR-4 `BotBackend` / `GitWorktree` 端口在 `host/ports.ts`，`dsh-agent` 与 `cli-acp` 两适配器**（时点；第三个 `claude-stream-json` 见 `DECISIONS.md` I2）
 - 背景：dsh 四个外部 provider 均 one-shot、无人审、无中间流（`dsh/packages/subagent/tool-subagent/README.md:62`）。
 - 决策：端口归 L3 共有；两 adapter 实现；`backends/git` 实现 `GitWorktree`；dsh 类型不穿透 L3。
 - 代价：端口要覆盖 ACP 权限 / 中间流与 dsh approval 的超集；两套测试。
@@ -930,7 +932,7 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | 模型预设 / bot 模板 | 不选模型，不出模板 | 用户要求 |
 | Worker 面板 | 进度只在消息流 | better-sidebar 任务 tab 不够用 |
 | 帖子编辑 / 删除 | 帖子只追加（`card` 除外） | — |
-| 消息自动清理 / 归档 | 10k 警告、50k 重评估、100k 触发 ADR-3 移除 | — |
+| 消息自动清理 / 归档 | 10k 警告、50k 重评估、100k 触发 ADR-3 移除 | —（**004 交付的是手动清空**：折叠 + 清空点、不删任何东西；自动清理仍砍掉，#11 注） |
 | `@everyone` 广播 | v1 只做成员名 | 用户要求 |
 | 工单指派他人 / snooze / stale | 只做六状态、链接、提问 | v2 |
 | PR 刷新关闭守卫 | 只看本地 dispatch / worker | 接 forge 后 |
@@ -968,7 +970,7 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | Q8 | dsh-agent 的审批监听与 UI answerer 顺序；是否重复弹窗（`01/…` R19） | 审批卡 | S7 |
 | Q9 | 外部插件能否注册 answerer 给自 spawn 的 ACP 子进程 | 审批卡（ACP） | S7 |
 | Q15 | CLI 子进程用本地 token 路由是否可被 dsh webserver 的 Host fence 放行（`rpc-host.ts:87-95`）；`spec.env` 注入 `DSH_BOT_ROOMS_TOKEN` 是否被 `scrubbedParentEnv` 清洗（显式 env 应在后合并，`subprocess/src/index.ts:82-86`） | ADR-13 成败 | S7 |
-| Q16 | dsh 写链对 `put` 排队是否无界（`domain.ts:344-350`） | 4.4 有界声明 | S1 读码 |
+| Q16 | dsh 写链对 `put` 排队是否无界（`domain.ts:344-350`） | 4.4 有界声明（#8 之后等会话名额的等待也有自己的上限，`DECISIONS.md` Z-2 / E-3；写链本身仍按 4.4 声明） | S1 读码 |
 | Q17 | host 半区能否读到「已加载插件清单」以检测 `dsh-better-sidebar` 缺席（client 上下文才 provide `betterSidebar`，`bsb/src/client/index.tsx:177`；host 上下文 `ctx.get` 取不到不代表未安装） | F23 静默失效的唯一可提示点 | S0 读码 |
 
 ### ✅ 已关闭（用户拍板 2026-12-08；对应 A1.1 决定 10–13）
@@ -1024,13 +1026,13 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | 资源标识 | 接受：`kind=` |
 | F30 EventBus | 接受 |
 | 步骤 1.5 / reserve 回滚 | 接受 |
-| 进度合并 | 接受：500 ms |
+| 进度合并 | 接受：500 ms |（**#11 勘误**：实现是每卡合并 ≥ 1 s 写一次，正文 1.3 / 4.3 为准）
 | commandId / attempts 持久化 | 接受 |
 | remote 可选 | 接受 |
 | ADR-2 双轨 | 接受 |
 | 档位词表 | 接受 |
 | 阈值统一 / 文件上限 | 接受 |
-| BotLight / 徽标口径 | 接受：按当前房间 |
+| BotLight / 徽标口径 | 接受：按当前房间 |（**#11 勘误**：`waiting` 扫**所有房间**的缓存帖，只有 `workerRunning` 按当前房间，`client/shell/botLight.ts` `botWaits`）
 | ADR-10 裁剪 | 接受 |
 | 01 复制 | 接受：`docs/ref/`（已复制，引用一律指向 `docs/ref/01-现状梳理.md`，附录 A 开头有说明） |
 | RoomIndex 事件 / markRead | 接受 |
@@ -1104,3 +1106,19 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | # | 闸门 | 位置 | 结论 | 处理 |
 |---|---|---|---|---|
 | 1 | G5 | 3.4 `turns.reserve` / 2.5 I17 / I22 / 1.3 / 1.5 发帖行 / 2.2 turns / 3.4 `rooms.post` / 4.1 步骤 1.5、3 与预占生命周期 / 4.4 计数行 | 接受（方案 a） | 问题成立：第二轮 #1 / #22 把预占同时写进 1.5 步与 `reserve` 入口，`reserve` 签名无「调用者已预占」的表达，按字面实现 post 路径受众 10 会被 `add` 两次（+20），步骤 3 失败时 `reserve` 自回滚 + 执行器再释放 = 双释放，上限 100 失守。写死「每回合恰好一次 `add`、一次 `sub`」：post 路径只在 1.5 步 `add(受众数)`，`reserve` 签名增 `opts?: {preReserved?: boolean}`，`preReserved:true` 时只断言计数 ≥ `botIds.length`（失败抛 `InternalError`）、不 `add`，写盘失败也**不** `sub`，由执行器统一释放；wake / handoff / 重放路径仍在 `reserve` 入口 `add`，自身写盘失败自回滚。不取方案 (b)：它会让 1.5 步退化为非原子检查，等于撤销第二轮 #1 的裁决。本条不涉及 dsh / better-sidebar API，无需源码核对。同步改：I17 / I22 重写；3.4 `reserve` 行签名与前置 / 失败语义；4.1 步骤 1.5 末行、步骤 3、预占生命周期删「1.5 步只是提前拒绝 / 以 reserve 内预占为准」；4.4 生产者列改「post：1.5 步直接 add；其它：经 reserve 入口」；1.5 表发帖行与 3.4 `rooms.post` 标明 `preReserved:true` 与释放责任；2.2 turns 职责一句话 |
+
+---
+
+## 附录 C · 后续设计索引与新概念术语（2026-12-26，#11）
+
+| 设计 | 带来的概念（本文写作时不存在） | 术语 |
+|---|---|---|
+| 002 删除房间 / bot | 提交点在前、启动清孤儿 | `cancelRoom` / `cancelBot`（先取消回合）、`purgeOrphans`（各表的孤儿清扫，recover 第 0 步）、`forgetBot`（关会话 + 删 `backends` 行）、`disposeBot`（适配器端口：杀进程 / 销毁 agent / 吊销 token，never throws）、`BotInRoom` |
+| 003 房间目录 / 每房间一会话 | 会话键、容量、遗忘 | `SessionKey` = (bot, 房间)；`sessions.maxOpen`（LRU 容量）与容量等待；`forgetSession` / `forgetRoom`（关会话、删行内条目）；`disposeRoom`（适配器端口）；房间目录 = `Room.defaultWorkingDir`；「设置」页签（原「成员」）；派工仓库目录树 |
+| 004 清空 | 清空点、遗忘代数、折叠 | `clearHistory` / `clearPoint`（折叠不删）；`refuseRetryBeforeClear`（清空前触发的回合不可重试）；**遗忘代数**（`forgotten: Map<SessionKey, 代数>`，迟到 open 到达即关）；**折叠区**（`seq <= clearPoint.seq` 的帖默认折叠，展开记号在 store）；`collapseClear` |
+| 005–007 集成 / 渲染 / 对话功能 | 渲染与引用 | `RoomMarkdown`（dsh ui-primitives 渲染）、引用 `replyTo`（引用 = 隐式 @；`ReplyRef.botId` 可选——引用自己的消息不唤醒） |
+| 008 回合活动 / 空闲超时 | 活动环 | 活动环 `activity`（host 内存、每回合、冻结于终态）；`onActivity`（sink）；空闲超时是**静默**预算，`turns.maxWallMs` 是天花板 |
+| 009 失败回执 | 回执 | `Receipt` / `turn-failed` / `turn-cancelled` / `worker-failed` 通知；`RECEIPT_CANCEL_REASONS`；直接派发者得到一个 `handoff_failed` 触发的回合 |
+| 010 续活 | 续活链 | `followUpOf`（一轮指向上一轮）、同一 worktree / 分支的下一轮、`prev-round`、`workers.followUpRoundsMax` |
+| 011 分叉 / 工作副本 | 线与副本 | 主线 / 分叉线（`forks` 表，寿命一个回合，id 只在内存）；每会话工作副本 `<仓库根>/.agents/worktrees/bot-rooms-<bot>-<hex>`（行条目 `worktreePath`；替换时目录删、分支留）；`turns.maxForks` |
+| 权限 / 提问通道 | | `AgentPermissionSettings`（房间 > bot > 不下发）；`memberPermissions`；prompt 通道（随包 `prompt-server.mjs`，`AskUserQuestion` → 提问卡，其它权限请求 → 审批卡，CLI 动词 `prompt`） |
