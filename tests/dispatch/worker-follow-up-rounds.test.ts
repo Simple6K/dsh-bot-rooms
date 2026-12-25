@@ -111,9 +111,11 @@ describe('a lineage under the structural paths, the command face and the restart
     assert.equal(app.facade.dispatch.get(first.id)?.reason, 'tests still red', 'round 1 is settled and stays so')
     assert.deepEqual(workers.opened.map((worker) => worker.cancels), [[], ['cancelled by the human']])
     assert.equal(receiptsOf(app, roomId).length, 1, 'a structural cancel tells nobody (WF8); only round 1\'s own report did')
+    // #4 decision A: deleting the room closes the lineage — the shared worktree goes back once, after the records settled.
+    assert.deepEqual(built.worktree.removals, [first.worktreePath], 'the shared worktree is given back once when the room is removed')
     assert.equal(await app.dispatch.purgeOrphans(new Set<string>()), 2)
     assert.equal(app.facade.dispatch.list(ada).length, 0)
-    assert.deepEqual(built.worktree.removals, [])
+    assert.deepEqual(built.worktree.removals, [first.worktreePath], 'purgeOrphans does not remove the already-given-back directory a second time')
   })
 
   it('(l) there is no human follow-up command any more (R1): `dispatch.followUp` on the wire → invalidRequest at the parse, nothing opened; the card\'s cancel command still runs', async (t) => {
