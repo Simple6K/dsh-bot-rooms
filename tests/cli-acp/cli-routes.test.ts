@@ -16,6 +16,7 @@ import { after, describe, it, type TestContext } from 'node:test'
 import { CLI_TOKEN_HEADER, type CliTokenFile } from '../../shared/protocol/cli.ts'
 import { CLI_PREFIX } from '../../shared/protocol/constants.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
+import { LIMITS } from '../../shared/protocol/limits.ts'
 import { CLI_VERBS } from '../../shared/protocol/routes.ts'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { ApiRequest, ApiResponse } from '../../host/api/routes.ts'
@@ -256,6 +257,35 @@ describe('host/cli dispatcher over the composition root', () => {
     assert.equal((await app.facade.dispatch.list(bot.id)).length, 0, 'nothing was started for a refused call')
   })
 
+  it('#32: item-add makes a planned item the caller owns (room by id or exact name); a non-member, an unknown room, another bot\'s token and a bad title are refused', async () => {
+    const app = (await harness()).app()
+    const dispatch = createCliDispatcher({ app })
+    const bot = await app.facade.bots.create({ name: 'Mira' })
+    const other = await app.facade.bots.create({ name: 'Nils' })
+    const room = await app.facade.rooms.create({ name: 'cli-item-room', memberIds: [bot.id], replyMode: 'mentions' })
+    const asBot: CliIdentity = { botId: bot.id, dispatchId: undefined }
+    const made = await dispatch('item-add', { botId: bot.id, roomId: room.id, title: '  write the report  ', description: 'what the human asked' }, asBot) as { readonly id: string; readonly status: string; readonly ownerId: string; readonly ownerName: string; readonly title: string; readonly number: number; readonly description: string | null }
+    assert.equal(made.status, 'planned')
+    assert.equal(made.ownerId, bot.id)
+    assert.equal(made.ownerName, 'Mira')
+    assert.equal(made.title, 'write the report', 'trimmed, like the tool')
+    assert.equal(made.description, 'what the human asked')
+    assert.equal(made.number, 1)
+    const stored = app.facade.items.get(made.id)
+    assert.ok(stored !== undefined)
+    assert.equal(stored.roomId, room.id)
+    assert.deepEqual(app.facade.items.events(made.id).map((event) => event.kind), ['made'], 'a bot making its own item wakes nobody')
+    const byName = await dispatch('item-add', { botId: bot.id, roomId: 'cli-item-room', title: 'second' }) as { readonly id: string; readonly number: number }
+    assert.equal(byName.number, 2, 'an exact room name is the room; the number counts per room')
+    await assert.rejects(dispatch('item-add', { botId: other.id, roomId: room.id, title: 'not mine to make' }), (error: unknown) => error instanceof BotRoomsError && error.code === 'NotMember')
+    await assert.rejects(dispatch('item-add', { botId: bot.id, roomId: 'no such room', title: 'x' }), /RoomNotFound/u)
+    await assert.rejects(dispatch('item-add', { botId: other.id, roomId: room.id, title: 'x' }, asBot), (error: unknown) => error instanceof BotRoomsError && error.code === 'unauthorized' && /bound to bot/u.test(error.message))
+    await assert.rejects(dispatch('item-add', { botId: bot.id, roomId: room.id, title: '' }), /invalidRequest/u)
+    await assert.rejects(dispatch('item-add', { botId: bot.id, roomId: room.id, title: '   ' }), /invalidRequest/u, 'whitespace only')
+    await assert.rejects(dispatch('item-add', { botId: bot.id, roomId: room.id, title: 'x'.repeat(LIMITS.itemTitleMax + 1) }), /invalidRequest/u)
+    assert.equal((await app.facade.items.list(room.id)).length, 2, 'nothing was made for a refused call')
+  })
+
   it('item-ask opens a question card; handoff-reply for an unknown mail fails with a Facade error', async () => {
     const app = (await harness()).app()
     const dispatch = createCliDispatcher({ app })
@@ -458,6 +488,18 @@ describe('bin/bot-rooms.mjs', () => {
     const updated = await run(['item-update', `--bot-id=${bot.id}`, '--item-id', item.id, '--comment', 'noted'])
     assert.equal(updated.code, 0, updated.stderr)
     assert.equal(facade.items.events(item.id).filter((event) => event.kind === 'commented').length, 1)
+    // #32: item-add — the room by its exact name, the answer is the item DTO (its id is what the bot tracks).
+    const added = await run(['item-add', '--bot-id', bot.id, '--room-id', 'bin-room', '--title', 'tracked from the bin', '--description', 'made by the maintainer'])
+    assert.equal(added.code, 0, added.stderr)
+    const addedItem = JSON.parse(added.stdout).result as { readonly id: string; readonly status: string; readonly ownerId: string; readonly roomId: string }
+    assert.equal(addedItem.status, 'planned')
+    assert.equal(addedItem.ownerId, bot.id)
+    assert.equal(addedItem.roomId, room.id)
+    assert.equal(facade.items.get(addedItem.id)?.title, 'tracked from the bin')
+    const outsider = await facade.bots.create({ name: 'Outsider' })
+    const notMember = await run(['item-add', '--bot-id', outsider.id, '--room-id', 'bin-room', '--title', 'nope'])
+    assert.equal(notMember.code, 1)
+    assert.ok(notMember.stderr.includes('NotMember'), notMember.stderr)
     const wrong = await run(['memory-write', '--bot-id', bot.id, '--text', 'nope'], { DSH_BOT_ROOMS_TOKEN: 'forged-token' })
     assert.equal(wrong.code, 1)
     assert.ok(wrong.stderr.includes('badToken'))
@@ -523,6 +565,8 @@ describe('bin/bot-rooms.mjs', () => {
     assert.ok(help.stdout.includes('memory-write'))
     assert.equal((await run(['nope'])).code, 2)
     assert.equal((await run(['memory-write', '--bot-id', 'b'])).code, 2, 'missing --text')
+    assert.equal((await run(['item-add', '--bot-id', 'b', '--room-id', 'r'])).code, 2, 'missing --title')
+    assert.match(help.stdout, /^\s+item-add\s+--bot-id <id> --room-id/mu, 'the usage text lists the item-add verb (#32)')
     assert.equal((await run(['handoff-reply', '--bot-id', 'b', '--handoff-id', 'h', '--accept', 'maybe'])).code, 2)
     assert.equal((await run(['dispatch', '--bot-id', 'b', '--room-id', 'r'])).code, 2, 'missing --task')
     assert.match(help.stdout, /^\s+dispatch\s+--bot-id <id> --room-id/mu, 'the usage text lists the dispatch verb')

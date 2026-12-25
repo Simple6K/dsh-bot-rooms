@@ -46,3 +46,20 @@ test('both verbs are registered routes under the CLI prefix, one path each', () 
   }
   assert.deepEqual([...FOLLOW_UP_MODES], ['resume', 'fresh'], 'the wire enumerates exactly the two modes (the domain union mirrors it, I15)')
 })
+
+test('#32: item-add takes a bot id, the room (id or exact name) and a title of 1..itemTitleMax; the description is optional and bounded', () => {
+  const body = { botId: 'b1', roomId: 'issue 修复', title: 'fix #32' }
+  assert.deepEqual(parseCliRequest('item-add', body), { ...body, type: 'item-add' })
+  assert.deepEqual(parseCliRequest('item-add', { ...body, description: 'the CLI cannot create items' }), { ...body, description: 'the CLI cannot create items', type: 'item-add' })
+  const schema = CLI_REQUEST_SCHEMAS['item-add']
+  assert.equal(schema.safeParse({ ...body, title: '' }).success, false, 'an empty title')
+  assert.equal(schema.safeParse({ ...body, title: 'x'.repeat(LIMITS.itemTitleMax + 1) }).success, false, 'title over the bound')
+  assert.equal(schema.safeParse({ ...body, title: 'x'.repeat(LIMITS.itemTitleMax) }).success, true, 'title at the bound')
+  assert.equal(schema.safeParse({ ...body, description: '' }).success, true, 'an empty description is a value')
+  assert.equal(schema.safeParse({ ...body, description: 'x'.repeat(LIMITS.itemDescriptionMax + 1) }).success, false, 'description over the bound')
+  assert.equal(schema.safeParse({ botId: 'b1', title: 't' }).success, false, 'the room is named')
+  assert.equal(schema.safeParse({ roomId: 'r', title: 't' }).success, false, 'botId repeats the token\'s identity')
+  assert.equal(schema.safeParse({ ...body, doneMeans: 'how' }).success, true, 'unknown keys are stripped (no --done-means on the wire)')
+  assert.ok((CLI_VERBS as readonly string[]).includes('item-add'), 'a registered verb')
+  assert.equal(cliRoutePath('item-add'), '/dsh-bot-rooms/cli/item-add')
+})

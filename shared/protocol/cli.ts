@@ -54,6 +54,17 @@ export const CLI_REQUEST_SCHEMAS = {
     title: text(LIMITS.itemTitleMax).optional(),
     description: z.string().max(LIMITS.itemDescriptionMax).optional(),
   }),
+  /**
+   * #32: what `bot-rooms_item_add` does for a dsh-agent — the caller's own item in a room, `planned`, from the first event on.
+   * `roomId` is the room's id or its exact name (the turn body tells the agent the name, like `dispatch`); the caller must sit
+   * in the room (`NotMember`). The answer is the item DTO, like `item-update`'s.
+   */
+  'item-add': z.object({
+    botId: id,
+    roomId: id,
+    title: text(LIMITS.itemTitleMax),
+    description: z.string().max(LIMITS.itemDescriptionMax).optional(),
+  }),
   'memory-write': z.object({
     botId: id,
     delta: text(LIMITS.memoryDeltaMax),

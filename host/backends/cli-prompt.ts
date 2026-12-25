@@ -8,6 +8,7 @@ export function cliSection(botId: string, cliPath: string): string {
   return [
     '## bot-rooms CLI (local; already authenticated through the environment — never print the token)',
     `- Remember something: node "${cliPath}" memory-write --bot-id ${botId} --text "<note>"`,
+    `- Create a work item you own (a tracked unit of work the human can follow; planned; the answer carries its id): node "${cliPath}" item-add --bot-id ${botId} --room-id <the room's name as written in your turn, or its id> --title "<short title>" [--description "<what it is about>"]`,
     `- Update a work item: node "${cliPath}" item-update --bot-id ${botId} --item-id <itemId> [--to <status>] [--note "<text>"] [--comment "<text>"]`,
     `- Ask the human about an item: node "${cliPath}" item-ask --bot-id ${botId} --item-id <itemId> --questions '<json array of {prompt, options}>'`,
     `- Answer a hand-off: node "${cliPath}" handoff-reply --bot-id ${botId} --handoff-id <id> --accept <true|false> [--reason "<text>"]`,
