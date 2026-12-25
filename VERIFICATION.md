@@ -792,3 +792,24 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 让一个 cli-acp bot 的开会话故意失败（例如错地址或无凭据）：回合失败帖上能看到退出码或信号与 stderr 尾巴，而不是只有 `peer closed the stream`。
 - 若子进程在 stderr 里打印了它自己的 CLI 令牌：帖上与宿主控制台里显示 `[token]`，不出现令牌原串。
 - 失败帖的 `BackendOpenError(protocol): …` 只出现一次前缀，没有 `BackendOpenError: BackendOpenError(protocol): …` 相叠。
+
+## #4 派工 worktree 清理 + worker 进程组终止（2026-12-25）
+
+验收口径按维护者裁定 A 改为「**续活链关闭后无残留**」；单轮可续的派工保留 worktree 是预期行为（设计 010 D2，见 `DECISIONS.md` R-1）。
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 派工 worktree 清理（`tests/dispatch`） | `tests/dispatch/worktree-cleanup.test.ts`（7） | 前序轮结算保留共享目录；最终允许轮 `report` 成功——记录 succeeded、卡片 done 之后才 `remove`，且只删一次；最终轮人类取消——worker cancel、记录 failed、卡片 terminated 之后才删；sink `idle` → unknown 与 `failOpen` 各删一次且不与失败归还双删；`cancelRoom`（非清空）与 `cancelBot` 关闭所有链（运行中与已结算）且共享目录只删一次；`history cleared` 只取消 worker、保留记录与目录；`purgeOrphans` 先删记录再删目录、保留房间的派工不动；`remove` 失败只记 `dispatch.worktreeRemoveFailed`、不影响结算，重启 `recover()` 重试；目录被手删 → `remove` 抛后 `prune(<root>)`、不记失败；真 git：最终轮后目录消失、分支仍在、`worktree list` 不再列出、主检出干净 |
+| 进程组终止（`tests/dispatch`） | `tests/dispatch/worker-tree-cancel.test.ts`（2） | 测试替身 `tests/cli-acp/helpers/node-spawn.ts` 对齐生产（detached 进程组、SIGTERM → `graceMs` SIGKILL、等整组）；真实 stream-json 后端 + 假 worker（忽略 SIGTERM、同组孙进程）取消后父进程与孙进程都不在、无 `dispatch.cancelResidual`、非最终轮 worktree 保留；worker `ended` 超过 `workerRetireWaitMs` 记 `dispatch.cancelResidual { dispatchId, botId, waitMs }`，不含 env / 令牌 |
+| 回归 | `tests/dispatch/worker-follow-up-rounds.test.ts` (k) 等全量 `tests/dispatch` | 删房间关闭续活链 → 共享 worktree 归还一次、`purgeOrphans` 不重复删；既有 follow-up / 终止 / 回执用例保持绿 |
+
+变异验证：`closeLineage` 去掉删除 → `worktree-cleanup.test.ts` 5 例红；测试替身的组信号改为只杀直接子进程 → 同组孙进程残留用例红；去掉 `dispatch.cancelResidual` 日志 → 残留用例红（均改回后全绿）。`pnpm typecheck` 0 错、`pnpm build` 通过；非真实全量 **1096/1096** 通过（约 33 s）。
+
+### 已知限制（未验证 / 本轮不做）
+
+- 另起进程组的孙进程（`setsid` / `setpgid`）不在组信号范围，杀不到；dsh handle 不暴露 pid，按 ppid 走树需改 dsh seam 或自管 spawn（`DECISIONS.md` R-6，`REPORT.md:114` 的真机 ccb-dev Bash 子 shell 即此类）。
+- 长期无人续的链不按时效自动清扫（V-3 数据丢失风险，另议）。
+- 残留记录只在宿主日志 `dispatch.cancelResidual`，worker 卡不显示（本轮不做，由维护者决定）。
+- 按要求不做真机验证；改动在 `host/dispatch` 与测试替身，未动协议 / 表结构 / `client/`。

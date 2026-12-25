@@ -35,7 +35,7 @@ import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ApprovalOutcome } from '../../shared/protocol/enums.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { repoAllowed, roundTitleOf, validateWorkerDone, type FollowUpMode, type FollowUpOpened, type OpenWork, type WorkerDoneInput, type WorkerReceiptOutcome } from '../../shared/domain/index.ts'
+import { repoAllowed, roundOf, roundTitleOf, validateWorkerDone, type FollowUpMode, type FollowUpOpened, type OpenWork, type WorkerDoneInput, type WorkerReceiptOutcome } from '../../shared/domain/index.ts'
 import type { BotsFacade, DispatchFacade, ItemEventInput } from '../facade.ts'
 import { newId } from '../ids.ts'
 import type { ApprovalRequest, BotBackendInput, GitWorktree, ProgressStep, WorkerInput, WorkerSession } from '../ports.ts'
@@ -44,6 +44,7 @@ import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
 import type { ShellRunner } from '../tools/shell.ts'
 import { realpathDeep } from '../worktree-paths.ts'
 import { createFollowUp, type FollowUpInternals, type RoundInput } from './follow-up.ts'
+import { createDispatchWorktreeLifecycle, watchCancelResidual } from './worktrees.ts'
 
 export interface DispatchDeps {
   readonly storage: Pick<Storage, 'dispatches' | 'rooms' | 'posts'>
@@ -138,6 +139,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   const log = deps.log ?? (() => undefined)
   const workerRunMaxMs = deps.workerRunMaxMs ?? LIMITS.workerRunMaxMs
   const followUpRoundsMax = deps.followUpRoundsMax ?? LIMITS.workerFollowUpRoundsMax
+  const workerRetireWaitMs = deps.workerRetireWaitMs ?? LIMITS.workerRetireWaitMs
   const workers = new Map<string, WorkerSession>()
   /** Pending worker permission requests by card id (process memory like the turns resolvers). */
   const approvals = new Map<string, WorkerApproval>()
@@ -165,6 +167,12 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   const retiring = new Map<string, Promise<void>>()
   /** Design 010 N2: the tips whose worktree a follow-up has taken over; round 1's failed open must not give it back meanwhile. */
   const claimed = new Set<string>()
+  /** #4: worktree cleanup shared by every close trigger (final settlement, room / bot deletion, purge, startup recovery). */
+  const lineageWorktrees = createDispatchWorktreeLifecycle({
+    worktree: deps.worktree, log, recordOf: (id) => table.get(id), maxRounds: followUpRoundsMax,
+  })
+  const cleanupWorktree = lineageWorktrees.cleanup
+  const closeLineageIfComplete = lineageWorktrees.closeLineage
 
   const requireRunning = (dispatchId: string): DispatchRecord => {
     const record = table.get(dispatchId)
@@ -352,7 +360,13 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     // Taken before the settlement: `settleWithoutReport` releases the worker (the map entry), the child must still be ended.
     const session = workers.get(dispatchId)
     await settleWithoutReport(dispatchId, 'failed', `cancelled by the human${reason === undefined || reason.trim().length === 0 ? '' : `: ${reason.trim()}`}`, 'terminated', receipt)
-    if (session !== undefined) await session.cancel('cancelled by the human').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
+    if (session !== undefined) {
+      await session.cancel('cancelled by the human').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId, reason: String(error) }) })
+      const record = table.get(dispatchId)
+      if (record !== undefined) watchCancelResidual({ log, waitMs: workerRetireWaitMs, dispatchId, botId: record.botId, ended: session.ended })
+    }
+    // #4: the record / card are settled and the worker has been told — a closed lineage gives its worktree back after that.
+    await closeLineageIfComplete(dispatchId)
   }
 
   /** `cancelRoom` / `cancelBot`: each `running` dispatch is ended silently, one failure never stops the rest. */
@@ -396,6 +410,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason })), retry)
       await settleCard(table.get(id) as DispatchRecord, 'failed')
       log('dispatch.failed', { dispatchId: id, reason })
+      // #4: a failed open of the final allowed round settles a closed lineage — the shared worktree goes back here.
+      await closeLineageIfComplete(id)
     }
     try {
       await withStorageRetry(() => table.create(id, record), retry)
@@ -430,6 +446,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
               if (state.kind === 'open') return
               const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
               void settleWithoutReport(id, 'unknown', reason, 'unknown', 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
+                .then(() => closeLineageIfComplete(id)).catch(() => undefined)
             },
             // A worker cannot ask a question (the adapter denies it); a permission request becomes an approval card on this dispatch.
             onApproval: (request) => raiseApproval(id, request),
@@ -463,6 +480,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
             log('dispatch.settleFailed', { dispatchId: id, reason: String(error) })
           }
           await (workers.get(id) ?? session).cancel('timeout').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
+          await closeLineageIfComplete(id)
         })()
       }, workerRunMaxMs)
       timer.unref?.()
@@ -484,7 +502,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       // claim while it runs, and its written successor record says the same durably once it has returned (N2 — the remove is `--force`).
       const takenOver = claimed.has(id) || table.list().some((other) => other.followUpOf === id)
       if (input.ownsWorktree && !takenOver && deps.worktree !== undefined) {
-        await deps.worktree.remove(input.worktreePath).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
+        await cleanupWorktree(input.worktreePath, { dispatchId: id })
       }
       throw error
     } finally {
@@ -570,7 +588,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         // A start that failed before `openRound` (`prepare` itself, or the second read of the room / the bot above) leaves
         // one thing behind: the worktree. It goes back here, once — a record check would not do: a removal may have purged the record meanwhile.
         if (!entered && prepared !== undefined) {
-          await deps.worktree.remove(prepared.path).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
+          await cleanupWorktree(prepared.path, { dispatchId: id })
         }
         throw error
       } finally {
@@ -594,6 +612,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       releaseWorker(dispatchId)
       // Design 009 DW4: a failed worker wakes its bot through the receipt turn, not through the item's mail (one wake, one envelope); success keeps the pump.
       await notifyReceipt(record, state === 'failed' ? 'failed' : undefined)
+      // #4: the settlement is written (record, card, receipt) — a final allowed round closes its lineage and gives the worktree back.
+      await closeLineageIfComplete(dispatchId)
       log('dispatch.done', { dispatchId, state })
       if (record.itemId !== undefined && deps.noteItem !== undefined) {
         try {
@@ -635,10 +655,21 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
 
     async cancelRoom(roomId, reason = 'room removed') {
       await cancelRunning((record) => record.roomId === roomId, reason)
+      // #4: deleting the room closes every lineage in it (the records stay until purgeOrphans / restart). A history clear
+      // keeps the records, so its worktrees stay available to follow-ups.
+      if (reason !== 'history cleared') {
+        const byPath = new Map<string, string>()
+        for (const record of table.list()) if (record.roomId === roomId && !byPath.has(record.worktreePath)) byPath.set(record.worktreePath, record.id)
+        for (const [path, dispatchId] of byPath) await cleanupWorktree(path, { dispatchId })
+      }
     },
 
     async cancelBot(botId) {
       await cancelRunning((record) => record.botId === botId, 'bot removed')
+      // #4: the bot is gone, so all its lineages are closed whether they were running or already settled.
+      const byPath = new Map<string, string>()
+      for (const record of table.list()) if (record.botId === botId && !byPath.has(record.worktreePath)) byPath.set(record.worktreePath, record.id)
+      for (const [path, dispatchId] of byPath) await cleanupWorktree(path, { dispatchId })
     },
 
     async purgeOrphans(roomIds) {
@@ -656,6 +687,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         buffered.delete(record.id)
         if (session !== undefined) await session.cancel('room removed').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: record.id, reason: String(error) }) })
         await withStorageRetry(() => table.delete(record.id), retry)
+        // #4: the record is the commit point — once it is gone the lineage is closed; the shared worktree goes once (deduped).
+        await cleanupWorktree(record.worktreePath, { dispatchId: record.id })
         purged += 1
         log('dispatch.purged', { dispatchId: record.id, roomId: record.roomId, state: record.state })
       }
@@ -670,6 +703,15 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         await settleCard(record, 'unknown')
         // Design 009 WF6: the bot that waited on this worker hears it from here (rooms recovered first, so the executor answers).
         await notifyReceipt(record, 'unknown')
+        await closeLineageIfComplete(record.id)
+      }
+      // #4 startup retry: a closed lineage whose directory outlived a crash between settlement and cleanup (or a failed
+      // removal) gives it back now; a directory already gone takes `remove`'s `prune` fallback.
+      for (const record of table.list()) {
+        if (record.state === 'running') continue
+        const round = roundOf((id) => table.get(id), record.id)
+        if (round === undefined || round < followUpRoundsMax) continue
+        await cleanupWorktree(record.worktreePath, { dispatchId: record.id })
       }
     },
 
