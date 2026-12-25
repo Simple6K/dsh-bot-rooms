@@ -210,7 +210,8 @@ describe('the edges of a hand-off receipt (design 009 S3, link 1)', () => {
       release()
       const notice = await waitFor(() => noticeOf(h, roomId, target.operationId), (found) => found !== undefined, 'the failure post')
       assert.equal(h.app().turns.recordOf(target.operationId)?.error, 'bot removed')
-      assert.deepEqual(notice, { kind: 'turn-failed', turnOpId: target.operationId, receipt: { botName: 'Alice', targetName: bob, state: 'targetGone' } })
+      // #31: the target's name comes from the mail (recorded at commit), so the row being gone no longer shows the id.
+      assert.deepEqual(notice, { kind: 'turn-failed', turnOpId: target.operationId, receipt: { botName: 'Alice', targetName: 'Bob', state: 'targetGone' } })
       assert.equal(receiptsOf(h, { alice, roomId }).length, 1, 'A is told anyway and may hand the work to someone else')
     } finally {
       await h.cleanup()
