@@ -813,3 +813,24 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 长期无人续的链不按时效自动清扫（V-3 数据丢失风险，另议）。
 - 残留记录只在宿主日志 `dispatch.cancelResidual`，worker 卡不显示（本轮不做，由维护者决定）。
 - 按要求不做真机验证；改动在 `host/dispatch` 与测试替身，未动协议 / 表结构 / `client/`。
+
+## 问题修复 #3 · 已取消帖作者显示名字（2026-12-25）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 组合根 · 删 bot 路径（`tests/app`） | `tests/app/remove-room-bot.test.ts` | 新用例「D-20: a live turn's late cancel notice after bots.remove keeps the bot's name, not its id」：Ada 的回合处于 `delivered`（假适配器的投递未结束）时先移出房间再 `bots.remove` → 迟到的取消帖逐字为「Ada 的回合已取消（bot removed）」而非 `bot_…`，并打 `room.botNameFallback` 日志（`botId` / `roomId` / `turnOpId`）。兜底表进程内按 (bot, 房间) 分键，只记删时 `delivered`（仍会落 `turn-finished` 帖）的回合，帖写出后删键；`roomGone` 与「R5 已清记录」分支都会丢弃该房间的键 |
+| 既有取消路径（`tests/turns`，回归） | `tests/turns/remove-room-bot.test.ts:335` | `turns.cancelBot` 时 bots 行仍在 → 系统帖仍为「Ada 的回合已取消（…）」，保持绿（普通取消不受影响，名字本来就直接写入文案） |
+
+全量：`pnpm typecheck` 0 错、`pnpm build` 通过；rebase 到 `main` 61441cc 后非真实全量 **1088/1088** 通过（分支 `fix/3-cancel-author-name`，提交 808bd63，已合入 `main` 5aac262）。
+
+变异验证：把 `host/rooms/index.ts` 的 `const name = bot?.name ?? removed?.name ?? turn.botId` 改回 `bot?.name ?? turn.botId`（去掉兜底）→ 新用例红（1087/1088）；改回后全绿。
+
+### 待用户在真实宿主验证（仅主机，不含界面）
+
+先 ⌘Q 完全退出应用再打开（后台改了 `host/bots/index.ts`、`host/app/index.ts`、`host/rooms/index.ts`；未改协议 / 表结构 / `client/`，不用 ⌘R）。
+
+- 取消一个 bot 的回合后，系统帖显示该 bot 的名字（「X 的回合已取消（原因）」），不是 `bot_…`。
+- 真正会退化的删 bot 窗口（`bots.remove` 先删行、随后 `turns.cancelBot`，迟到的 `turn-finished` 帖落地时 bots 行已不在）由上面的自动化用例覆盖；真机若恰逢该窗口，帖落地时仍写名字，`DSH_BOT_ROOMS_DEBUG=1` 的日志可见 `room.botNameFallback`。
+- 已知限制：删行后、迟到 `turn-finished` 落帖前若进程重启，进程内兜底表随内存丢失，名字仍会回退为 botId（见 `DECISIONS.md` D-20）。
