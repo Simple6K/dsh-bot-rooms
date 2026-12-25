@@ -11,7 +11,7 @@
    ```
    pnpm typecheck
    pnpm build            # 必须在测试之前：tests/scaffold 读的是构建出来的 lib/
-   perl -e 'alarm 300; exec @ARGV' -- node --test tests/api tests/app tests/backends tests/bots tests/cli-acp tests/client-infra tests/dispatch tests/domain tests/handoff tests/items tests/posts tests/protocol tests/scaffold tests/storage tests/tools tests/turns
+   env -u DSH_BOT_ROOMS_TOKEN -u DSH_BOT_ROOMS_CLI_URL -u DSH_BOT_ROOMS_CLI -u DSH_BOT_ROOMS_BOT_ID -u DSH_BOT_ROOMS_DISPATCH_ID -u DSH_BOT_ROOMS_CLI_CONFIG perl -e 'alarm 300; exec @ARGV' -- node --test tests/api tests/app tests/backends tests/bots tests/cli-acp tests/client-infra tests/dispatch tests/domain tests/handoff tests/items tests/posts tests/protocol tests/scaffold tests/storage tests/tools tests/turns
    ```
 3. 改代码必须带测试：新行为的用例 + 一个变异检查（把修复去掉，用例要红；改回来）。文档类改动不要求，但要对照代码核实每一句。
 4. 遵守仓库 `CLAUDE.md`：严格 TS、`exactOptionalPropertyTypes`、英文注释只写「为什么」、文档中文、新文件 < 500 行、不改表结构和冻结契约（除非 issue 本身就是这件事且维护者明确说可以）。

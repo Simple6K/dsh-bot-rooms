@@ -17,7 +17,7 @@
    ```
    pnpm typecheck
    pnpm build            # 必须在测试之前：tests/scaffold 读的是构建出来的 lib/
-   perl -e 'alarm 300; exec @ARGV' -- node --test tests/api tests/app tests/backends tests/bots tests/cli-acp tests/client-infra tests/dispatch tests/domain tests/handoff tests/items tests/posts tests/protocol tests/scaffold tests/storage tests/tools tests/turns
+   env -u DSH_BOT_ROOMS_TOKEN -u DSH_BOT_ROOMS_CLI_URL -u DSH_BOT_ROOMS_CLI -u DSH_BOT_ROOMS_BOT_ID -u DSH_BOT_ROOMS_DISPATCH_ID -u DSH_BOT_ROOMS_CLI_CONFIG perl -e 'alarm 300; exec @ARGV' -- node --test tests/api tests/app tests/backends tests/bots tests/cli-acp tests/client-infra tests/dispatch tests/domain tests/handoff tests/items tests/posts tests/protocol tests/scaffold tests/storage tests/tools tests/turns
    ```
 7. 不确定的事（issue 描述与代码矛盾、改动会改表结构 / 冻结契约、需要真机）→ 不猜，工单 needs_you，问人。
 

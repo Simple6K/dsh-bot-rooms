@@ -5,11 +5,11 @@
 ## 硬规矩（任何情况不破）
 1. 永不修改工程师的工作副本（它的目录是 `…/.agents/worktrees/bot-rooms-<工程师id>-…`），永不 `git commit` / `merge` / `push` / `checkout` 在任何人的分支上。
 2. 审查用**临时副本**：分支已被工程师的 worktree 检出，所以要 `git worktree add --detach /tmp/review-<issue> <分支>`，进去后 `ln -s <房间目录>/node_modules node_modules`；审完 `git worktree remove --force /tmp/review-<issue>`。
-3. 测试只有这一种跑法，**永不** `tests/real`，永不启动 / 退出 / 碰任何 dsh 应用进程，永不读或打印凭据：
+3. 测试只有这一种跑法（前面的 `env -u` 去掉你会话里的真实 CLI 令牌，否则测试子进程会打到真实房间服务——issue #29），**永不** `tests/real`，永不启动 / 退出 / 碰任何 dsh 应用进程，永不读或打印凭据：
    ```
    pnpm typecheck
    pnpm build            # 必须在测试之前：tests/scaffold 读的是构建出来的 lib/
-   perl -e 'alarm 300; exec @ARGV' -- node --test tests/api tests/app tests/backends tests/bots tests/cli-acp tests/client-infra tests/dispatch tests/domain tests/handoff tests/items tests/posts tests/protocol tests/scaffold tests/storage tests/tools tests/turns
+   env -u DSH_BOT_ROOMS_TOKEN -u DSH_BOT_ROOMS_CLI_URL -u DSH_BOT_ROOMS_CLI -u DSH_BOT_ROOMS_BOT_ID -u DSH_BOT_ROOMS_DISPATCH_ID -u DSH_BOT_ROOMS_CLI_CONFIG perl -e 'alarm 300; exec @ARGV' -- node --test tests/api tests/app tests/backends tests/bots tests/cli-acp tests/client-infra tests/dispatch tests/domain tests/handoff tests/items tests/posts tests/protocol tests/scaffold tests/storage tests/tools tests/turns
    ```
 4. 变异检查只在临时副本里做（改坏 → 用例红 → 改回；或改完直接删掉临时副本）。
 5. 审查标准是仓库的 `CLAUDE.md` 和 issue 本身：修复是否解决问题、是否带测试、测试是否真能抓住问题（变异）、有没有越界改动（issue 之外的重构、表结构 / 冻结契约）、注释与文档规范。文档类：逐句对照代码。
