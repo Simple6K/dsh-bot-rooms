@@ -1,6 +1,6 @@
 # 设计 004 · 清空房间聊天记录（Orca 式清空点：不删帖、分割线折叠、本房间会话重置）
 
-> 状态：**已实现**（2026-12-17；三份代码地图 + 三份独立设计 → 本文综合 → 完整性审查；§10 的十项用户决定全部落地）。实现中另定的细节（seq 在写链内读、遗忘代数守卫、名额二次唤醒、stream-json 按 abort 门控 init 帧、重试守卫的两处调用、侧栏页签自持确认层）见 `DECISIONS.md` Y 节；非真实测试 701 条全过（约 10.2 s），typecheck 0 错，build 通过；真机验收清单见 `VERIFICATION.md`「设计 004」。
+> 状态：**已实现**（2026-12-17；三份代码地图 + 三份独立设计 → 本文综合 → 完整性审查；§10 的十项用户决定全部落地）。实现中另定的细节（seq 在写链内读、遗忘代数守卫、名额二次唤醒、stream-json 按 abort 门控 init 帧、重试守卫的两处调用、侧栏页签自持确认层）见 `DECISIONS.md` Y 节；非真实测试计数以 `VERIFICATION.md` 为准；真机验收清单见 `VERIFICATION.md`「设计 004」。**2026-12-26 回写（#17）**：K7 / K10 / S4 / N2 / N4 的代价与守卫已改正，F8 / F12 / F16 补检测列，F13 / F15 与 §4.5「重试按钮」按 #2 的 `triggerSeq` 更新，补引用 × 清空点一行；本文件的 `路径:行号` 是 2026-12-17 的时点，以当前代码为准。
 > 复用：设计 002 的 R3 / R3.5（先取消回合、再关会话，`host/rooms/index.ts:730-733`）、设计 003 的 N7 原语（`turns.forgetRoom` / `forgetSession`，`host/turns/index.ts:1022-1041`）。
 
 ## 0. 一句话与图标摘要
@@ -72,9 +72,9 @@
 | # | 不变量 | 守卫 |
 |---|---|---|
 | N1 | 清空不删任何记录（帖子 / 回合 / 工单 / 邮件 / 派工 / 设置 / 成员 / SOUL·MEMORY）；I1 的 seq 连续性保持 | app 测试：清空前后 `posts.all` 长度、items / dispatches / turns 行数不变，下一帖 seq = 清空点 + 1 |
-| N2 | 清空点提交之后 reserve / retry 的回合，`context` 只含 `seq > clearPoint.seq` 的行（seen 自然为 -1） | app 测试 + `tests/domain/catch-up.test.ts` 加一条 |
+| N2 | 清空点提交之后 reserve / retry 的回合，`context` 只含 `seq > clearPoint.seq` 的行（seen 自然为 -1） | `tests/app/clear-history.test.ts`（「a post after the point reserves a turn whose catch-up holds nothing from before it」「quoting a pre-clear bot reply … the catch-up holds only the post-clear lines」「a bot with no reply after the point gets every line after it」）；`tests/domain/catch-up.test.ts` 那一条只是形状示意、去掉过滤不会红（S4） |
 | N3 | 清空命令返回后，本房间每个成员的会话已关、行内条目已删；下一轮 open 不带旧 session id——**包括清空时仍在 `backend.open` 里的那个**（§4.2；stream-json 的「行内条目」依赖「被 abort 的投递不吐 init 帧」，见 §4.2） | `tests/turns/remove-room-bot.test.ts` 旁新增用例；`tests/backends` 一条 |
-| N4 | 清空前后按 id 找帖的路径（审批 / 提问 / 派工卡 patch、引用、交接、重试）全部照常 | 既有测试不动即证 |
+| N4 | 清空前后按 id 找帖的路径（审批 / 提问 / 派工卡 patch、引用、交接、重试）全部照常 | 具名守卫：`tests/app/clear-history.test.ts` 的「replyOf survives the clear …」（交接评估在清空后照跑）、「quoting a pre-clear bot reply …」（引用）、「F13: retry of a turn triggered before the point …」（重试守卫）；审批 / 提问卡按 id patch 由 `tests/app/clear-history.test.ts` 第一条（清空后卡仍可答）与 `tests/app/approval-*.test.ts` 的按 id 路径覆盖——原文「既有测试不动即证」无具名，作废 |
 | N5 | 折叠只是渲染：`seq <= clearPoint.seq` 默认不渲染，展开后原样渲染；不影响任何计数、分页、补课 | `tests/client-infra/fold.test.ts` |
 
 ### 2.3 模型分类
@@ -172,11 +172,13 @@ storage.posts.all(roomId).filter((post) => post.author.kind !== 'bot' && (clearP
 | 规则 | 说明 |
 |---|---|
 | 折叠 / 分割线 | 纯函数 `client/stream/fold.ts`：`(posts, clearPoint, expanded)` → `{ visible, folded, pending }`；`visible` = 展开后实际渲染的帖（折叠时去掉 `seq <= clearPoint.seq` 的），`folded` = 被去掉的帖数，`pending` = 其中 `card.state` 为 `pending` / `open` 的张数 **+ worker 卡在折叠区、自身在分割线之后而退回顶层的审批卡**（下「worker 审批嵌套」行）。折叠行文案：N = `clearPoint.seq`（I1 无空洞，不是已加载数——否则 1000 帖的房间会显示「以上 200 条」）；已加载的折叠帖 < N 时加一句「展开后还需加载更早」；带 pending 时为「以上 N 条（含 M 张待处理卡片），点击展开」 |
+| 收起 | 2026-12-17 验收反馈「展开后不能缩回去」加回：展开后分割线右侧「收起」，点击把 `expandedClears[roomId]` 置回折叠（`collapseClear`，`expandClear` 的镜像；`DECISIONS.md` Y 补） |
 | 「加载更早」 | 已有折叠时不渲染（折叠行是唯一入口）；展开后照旧 `posts[0].seq > 1` 出现（`Stream.tsx:73`）。**清空点在已加载窗口之下**（如 1000 帖、快照只带 801–1000、`clearPoint.seq = 100`）时没有折叠、按钮照常渲染；翻进来的旧帖落入折叠区后才画分割线（否则点一下整页被折叠，界面像「什么都没发生」） |
 | 分割线 | `clearPoint !== undefined` 且 `visible` 里有 `seq <= clearPoint.seq` 的帖时，在切点渲染 `<li class="br-divider">`；时间 `new Date(at).toLocaleString()`。`state.room` 为 undefined 时（切房间那一帧、`/state` 未到）用 `expandedClears[roomId].seq` 推导（§4.4） |
 | 跳转配合 | `QuoteBlock.jump`（`Stream.tsx:169-171`）与 ItemsTab「在消息流作答」（`:49-51`）先 `store.expandClearPost(roomId, postId)`（目标 `seq <= clearPoint.seq` 才展开）再 `scrollToPost`——其 50 轮 × 20ms 的轮询足够等到重渲染；目标未加载仍是现有 toast |
 | worker 审批分组 | F7 在清空时停掉 worker，所以不存在「worker 卡在折叠区、审批卡在分割线下方」的拆开情形；`groupWorkerApprovals` 的输入改为 `fold` 的 `visible`（`Stream.tsx:52` 的 `useMemo` 改依赖它）即可：折叠区里的 worker 卡及其审批卡一起不渲染、计入 M；展开后恢复嵌套 |
-| 重试按钮 | 清空点之前触发的回合（帖子的 `turns[].state` 为 failed / unknown / cancelled）不渲染「重试」/「重试交接」按钮（host 也拒绝，F13）；引用按钮照旧 |
+| 重试按钮 | 清空点之前触发的回合（帖子的 `turns[].state` 为 failed / unknown / cancelled）不渲染「重试」/「重试交接」按钮（host 也拒绝，F13）。**判定口径（#2，2026-12-25）**：回复帖按帖自身 seq（它就是触发帖）；系统通知帖按主机在 DTO 上给出的 `triggerSeq`（触发帖 seq，`turns.triggerSeqOf`），通知帖自身总落在清空点之后，按它判会误显按钮并被主机 `invalidRequest` 拒绝——原文「按通知帖 seq」作废；无 `triggerSeq`（唤醒 / 旧主机）退回通知帖 seq。引用按钮照旧 |
+| 引用 × 清空点 | 引用清空点之前的 bot 回复 / 回合通知 / 人自己的消息照旧：以清空之后的新帖唤醒 bot，正文带被引全文，**不触 F13**（`rooms.quoteOf` 按 id 取帖，不查 seq；F14）——与「清空前的回合不可重试」是两回事 |
 | 入口 | `MembersTab` 的 `br-tab__body` 末尾新段 `br-set`：标题「聊天记录」+ 红色小按钮 + 一句说明；回调 `onClearHistory(roomId, name)` |
 | 确认层 | Shell 持 `clearTarget` / `clearBusy`，在删房间的 `ConfirmDialog` 旁渲染第二个（标题「清空房间「{name}」的聊天记录？」、正文说明「折叠不删除 / 上下文重置 / 不能撤销」、红色「清空」）；`targetGone` 的 effect 同样关闭它 |
 
@@ -191,15 +193,15 @@ storage.posts.all(roomId).filter((post) => post.author.kind !== 'bot' && (clearP
 | F5 | 适配器被 abort 后仍返回了正文 | `turnFinished` 的 output 分支不看终态（`rooms:484-491`） | 记录保持 cancelled，但一条回复帖落在分割线下方可见。既有用户取消也如此，接受 | 无 |
 | F6 | 清空撞上正在进行的 `backend.open` | §4.2 代数变了 | 迟到的会话被关、不缓存、行内条目再删一次、名额放回；回合已被 C2 结算 → 等它的下一轮自己开新会话；回合仍是 reserved（C2 之后才 reserve）→ 以新代数重开并照常投递，**绝不卡在 `slots` 里** | 自动 |
 | F7 | 清空时有 running 的派工 worker | C3.5 | **取消**（用户决定，与删房间 R4 同法）：worker 会话取消、其审批卡由 `dispatch.cancelRoom` 结为 cancelled、进度卡落终态；派工记录不删，卡在折叠区里（展开可见） | 无 |
-| F8 | 清空点之前有待决的 worker 审批卡 / open 提问卡 | — | 留在折叠区、状态不变、仍可答（按 id patch）；折叠行标注「含 M 张待处理卡片」；bot 灯仍亮 waiting（`botWaits` 扫缓存，`client/shell/botLight.ts:15-26`——它跨房间扫所有缓存帖，另一房间被清空后折叠的待决卡也会让灯亮） | 用户展开 |
+| F8 | 清空点之前有待决的 worker 审批卡 / open 提问卡 | `fold.visible` 过滤后仍待决的卡（折叠行「含 M 张待处理卡片」的 M）；`botWaits` 扫缓存帖 | 留在折叠区、状态不变、仍可答（按 id patch）；折叠行标注「含 M 张待处理卡片」；bot 灯仍亮 waiting（`botWaits` 扫缓存，`client/shell/botLight.ts:15-26`——它跨房间扫所有缓存帖，另一房间被清空后折叠的待决卡也会让灯亮） | 用户展开 |
 | F9 | C2 / C3 抛错（存储不可用） | 503 | 清空点未写（提交点在 C5），对用户而言房间未变；部分回合已结算 cancelled。**C3 的行写**（删 `backends` 行 `sessions[]` 条目）同样按存储预算重试后抛出（#7）：以前只记日志，残留的 id 会让下一轮 `--resume` 旧上下文，启动清孤儿也不清它（它只清房间没了 / 非成员的条目）；`room.remove` 里同一处仍只记日志，由启动清孤儿收（房间已不在） | 用户重试 |
 | F10 | C5 写失败（重试 3 次后） | `withStorageRetry` 抛 | 回合已取消、会话已关、无清空点：bot 下一轮新会话但补课仍含旧历史，直到再点一次 | 用户再点 |
 | F11 | 命令在 C5 之前 / 之后崩溃 | 重启 | 之前：回合已 cancelled、行内条目已删、无清空点 → 再点一次即完成。之后分两段：命令结果已落表 → 同 commandId 重放返回旧结果（`service.ts:163-164`）；C5 成功但 `commands.record`（`:171`）之前崩溃 → 重放会真执行 C1–C6，以**当时的** `lastSeq` 重算清空点并再次取消运行回合（期间若落了新帖，清空点前移到它们之上，而不是「重写同样的 seq」）——仅手工 / 脚本重放可达（客户端从不重放，`controller.ts:161`），接受。不留孤儿，启动清孤儿不涉及（房间行在，`host/app/index.ts:281-292` 不动） | 自动 / 再点 |
-| F12 | 清空瞬间已有 `post` 命令在用户队列里、快照已取（`rooms/index.ts:403-431` 与直调 Facade 的 clear 并发） | — | 按 reserve 落在哪一段：C2 之前 → 被 C2 取消（F3）；**C2–C3 之间** → 通常复用仍在缓存的旧会话（`turns:462-466`），被 C3 的 `disposeRoom` 中止 → 落一条「回合已取消（session closed）」帖（多在分割线下方）；没有缓存会话而 open 在途 → §4.2 守卫重开、照常投递（F6）；**C3–C5 之间** → 用清空前的补课在新会话里跑一次旧补课（见 §4.3 的窗口说明）。亚秒窗口，接受 | 无 |
-| F13 | 清空后 `turn.retry` / `handoff.retry` 一条清空前触发的回合 | 触发帖 `seq <= clearPoint.seq`（handoff 看 `fromPostId` 的帖；`handoff_result` 看原回合） | **拒绝**（用户决定）：抛 `invalidRequest`，detail 为英文的 `<opId> was triggered before the room history was cleared`（与其它 host 错误 detail 同为英文；客户端经既有 `error.invalidRequest` toast「请求被拒绝：{detail}」，见 `DECISIONS.md` Y-8）；界面不渲染这些帖的重试 / 重试交接按钮，所以正常走不到这条 toast；`cancelled` 的同样拒绝（API / CLI 不可绕过）。引用清空前的 bot 回复照旧（F14） | 用户重新 @ |
+| F12 | 清空瞬间已有 `post` 命令在用户队列里、快照已取（`rooms/index.ts:403-431` 与直调 Facade 的 clear 并发） | `post` 的 reserve 相对 C2 的时序（`turns.reserve` 落在 `cancelRoom` 之前还是之后） | 按 reserve 落在哪一段：C2 之前 → 被 C2 取消（F3）；**C2–C3 之间** → 通常复用仍在缓存的旧会话（`turns:462-466`），被 C3 的 `disposeRoom` 中止 → 落一条「回合已取消（session closed）」帖（多在分割线下方）；没有缓存会话而 open 在途 → §4.2 守卫重开、照常投递（F6）；**C3–C5 之间** → 用清空前的补课在新会话里跑一次旧补课（见 §4.3 的窗口说明）。亚秒窗口，接受 | 无 |
+| F13 | 清空后 `turn.retry` / `handoff.retry` 一条清空前触发的回合 | 触发帖 `seq <= clearPoint.seq`（handoff 看 `fromPostId` 的帖；`handoff_result` 看原回合） | **拒绝**（用户决定）：抛 `invalidRequest`，detail 为英文的 `<opId> was triggered before the room history was cleared`（与其它 host 错误 detail 同为英文；客户端经既有 `error.invalidRequest` toast「请求被拒绝：{detail}」，见 `DECISIONS.md` Y-8）；界面按 `triggerSeq` 不渲染这些帖的重试 / 重试交接按钮（#2，2026-12-25；此前按通知帖自身 seq，清空前触发的交接其通知帖落在点之后会误显按钮），所以正常走不到这条 toast；`cancelled` 的同样拒绝（API / CLI 不可绕过）。引用清空前的 bot 回复照旧（F14） | 用户重新 @ |
 | F14 | 清空后引用一条清空前的 bot 回复 | `quoteOf` 按 id 取（`rooms:382-389`） | 成立；正文带被引全文（`turns:241-245`）。用户的显式动作，接受 | 无 |
-| F15 | 交接跨清空点 | 目标回合被 C2 取消 | mail 停在 `sent` 未回答（与用户取消同款）；「重试交接」受 F13 守卫约束——来源帖在清空点之前的交接不再允许重试（界面不渲染按钮，主机拒绝） | 用户重新 @ |
-| F16 | 折叠区超出尾部 200，或清空点在已加载窗口之下 | — | N = `clearPoint.seq`（不是已加载数），文案注明「展开后还需加载更早」；展开后「加载更早」翻进来的继续折叠区语义不变；清空点在窗口之下时不画线、按钮照常，翻进来的页进入折叠区后再画线（§4.5）；耗尽判据不改 | 无 |
+| F15 | 交接跨清空点 | 目标回合被 C2 取消 | mail 停在 `sent` 未回答（与用户取消同款）；「重试交接」受 F13 守卫约束——来源帖在清空点之前的交接不再允许重试（界面按通知 DTO 的 `triggerSeq` 不渲染按钮，主机拒绝；#2） | 用户重新 @ |
+| F16 | 折叠区超出尾部 200，或清空点在已加载窗口之下 | `clearPoint.seq` 与已加载窗口的关系（`posts[0].seq`）——计数 N 取 `clearPoint.seq`，与窗口无关 | N = `clearPoint.seq`（不是已加载数），文案注明「展开后还需加载更早」；展开后「加载更早」翻进来的继续折叠区语义不变；清空点在窗口之下时不画线、按钮照常，翻进来的页进入折叠区后再画线（§4.5）；耗尽判据不改 | 无 |
 | F17 | SSE 丢事件 | 断线 | resync 快照 `/state?roomId=` 的 `room` 带 `clearPoint`；帖子未删，缓存照常合并 | 自动 |
 | F18 | 之后删除该房间 | `remove` R2 删行 | 连同 `clearPoint` 一起删；无额外清理 | — |
 
@@ -225,10 +227,10 @@ storage.posts.all(roomId).filter((post) => post.author.kind !== 'bot' && (clearP
 | K4 | 迟到 open 守卫（遗忘代数 + `releaseCapacity` + 仍 reserved 则重开） | N3 对在途 open 也成立；`removeMember` / `remove` 同受益；不会把一条 reserved 回合卡死在 `slots` 里 | turns 多一张小 Map + `openSessionOnce` 一个分支（关会话、`forgetStored`、放名额、按 `recordOf(...).state` 决定重开或返回）；重试循环每轮先查代数；`tests/turns/session-cap.test.ts`、`remove-room-bot.test.ts` 要全过并各加一条；stream-json 的行内条目靠「abort 后无 init 帧」这一假设（S2 钉住） |
 | K5 | 补课门控只在 `history.recent` | 一处覆盖 reserve / retry / post 快照；seen 自然 -1；不动域函数 | 清空后前几轮补课更短；`turn.retry` 清空前回合得混合上下文（§11-1）；引用清空前回复仍带全文 |
 | K6 | `clearPoint` 只进 `RoomDto` | 不碰 `RoomSummary` 的三处映射；流只渲染当前房间，`state.room` 已有 | 左栏没有「已清空」标记；「N 帖」继续计全量；非当前房间被清空要切过去才看得到。**另一个代价**：`selectRoom` 把 `room` 置为 undefined（`reducer.ts:338-340`）而 Stream 只凭 `state.posts.get(roomId)` 渲染（`Stream.tsx:42`）——切回一个已清空的房间时，`/state` 落地前的那一帧缓存里的清空前帖会**不折叠**地全部闪现再折回去；所以客户端要按房间缓存「最近一次 `clearPoint.seq`」（K7 的 Map），`state.room` 为 undefined 时用它推导折叠 |
-| K7 | 折叠是派生状态；展开记号在 store、按清空点 seq 匹配 | `QuoteBlock` / `ItemsTab` 能触发展开；再次清空自动回到折叠；不持久；按房间缓存的 seq 兜住 K6 那一帧 | `ClientState` 多一个 Map（值 `{ seq, expanded }`）、reducer / controller 各两个方法、`fold.ts` 一个纯函数（多返回 `visible`）；没有「重新收起」 |
+| K7 | 折叠是派生状态；展开记号在 store、按清空点 seq 匹配 | `QuoteBlock` / `ItemsTab` 能触发展开；再次清空自动回到折叠；不持久；按房间缓存的 seq 兜住 K6 那一帧 | `ClientState` 多一个 Map（值 `{ seq, expanded }`）、reducer / controller 各两个方法、`fold.ts` 一个纯函数（多返回 `visible`）；「重新收起」原砍掉，2026-12-17 验收反馈加回（§9、§4.5「收起」）——代价是 store 多一个 `collapseClear`（`expandClear` 的镜像） |
 | K8 | 确认层在 Shell；runner `runClearHistory` 复用 `remove` 的「404 即已消失」 | 盖住整个面板，与删除一致 | Shell 多一组 state 与一个层；`MembersTab` 多一个 prop；`client/panel/remove.ts` 旁多一个 runner |
 | K9 | 分页 / 计数 / 耗尽判据全不动 | `posts-chunks` 零改动；I1 保持 | 一旦将来做「真删清空点之前」，`service.ts:214` 与 `Stream.tsx:73` 必须改成 ≤ 清空点 |
-| K10 | 不做撤销、不做 bot 正文里的「历史已清空」说明 | 零代码 | 见 §11-3 |
+| K10 | 不做撤销、不做 bot 正文里的「历史已清空」说明 | 零代码（§11-3 的落点即「—」） | 代价：清空后问 bot「刚才那个」它不知道——这正是「忘记」的语义，且**只对会话上下文成立**：bot 有真实 shell、帖子是磁盘文件，它能自己翻到（用户 2026-12-18 实测）；不加说明是用户决定 10 |
 
 ## 8. 垂直切片（每片可独立验证）
 
@@ -237,9 +239,9 @@ storage.posts.all(roomId).filter((post) => post.author.kind !== 'bot' && (clearP
 | S1 | 字段全链路：`Room.clearPoint?`、`RoomRecordSchema`、`RoomDtoSchema` + `roomToDto`、`ClearRoomHistoryCommandSchema`、`RoomsFacade.clearHistory` 签名；`CONTRACT-CHANGE-REQUESTS.md` 登记 | `tests/storage/domain-spec.test.ts` 加「旧行无 clearPoint 可解析」；`tests/protocol/commands-dto.test.ts` 加命令 schema；`tests/api/routes.test.ts` 的 `/state` 带 `clearPoint`；typecheck |
 | S2 | turns 原语：`cancelRoom(roomId, reason?)`；遗忘代数守卫（关会话 + `forgetStored` + `releaseCapacity` + 仍 reserved 则重开） | `tests/turns/remove-room-bot.test.ts` 加「forgetRoom during the open: the late session is closed, never cached, its row entry leaves again」「cancelRoom with a reason settles with that reason」「a turn reserved between cancelRoom and forgetSession whose open is in flight is delivered on a fresh session, never wedged (its slot is freed when it ends)」「a woken capacity waiter is woken again after the late open is closed」；`tests/backends/claude-stream-json` 加「an init frame arriving after abort does not write the row」；变异：去掉守卫 → 用例失败；去掉重开分支 → 「never wedged」失败 |
 | S3 | 编排 + 命令：`rooms.clearHistory` C1–C6（含 C3.5 `dispatch.cancelRoom`）、`service.ts` case、`turn.retry` / `handoff.retry` 对清空前回合的拒绝守卫（failed **与** cancelled 都拒） | 新 `tests/app/clear-history.test.ts`（照 `tests/app/room-sessions.test.ts` 的 ScriptedBackend、`tests/dispatch/helpers.ts` 的 FakeWorkers）：有 delivered 回合 → cancelled 且 reason；running 的 worker 被取消、其审批卡 cancelled、派工记录仍在；每个成员 (bot, 房间) 会话 dispose、行内条目消失、下一轮 open 无 resume id；帖子数 / items / dispatches / turns 行数不变；新帖 seq = 清空点 + 1；再次清空前移；`replyOf` 仍在（旧 done 回合 handoff-eval 不抛）；清空前的 failed / cancelled 回合 `retry` → `invalidRequest`，清空后的照常。新 `tests/api/clear-history.test.ts`（照 `tests/api/remove.test.ts`：void、F22 重放、404）。变异：调换 C2 / C3 → 失败；去掉 retry 守卫 → 失败 |
-| S4 | 补课门控：`history.recent` 过滤 | `tests/app/clear-history.test.ts` 加「清空后新帖的回合 context 只含清空点之后的行」「引用清空前的 bot 回复：正文带被引全文，补课仍只含之后」；`tests/domain/catch-up.test.ts` 加「no reply after the clear point → every line after it」。变异：去掉过滤 → 失败 |
+| S4 | 补课门控：`history.recent` 过滤 | `tests/app/clear-history.test.ts` 加「清空后新帖的回合 context 只含清空点之后的行」「引用清空前的 bot 回复：正文带被引全文，补课仍只含之后」；`tests/domain/catch-up.test.ts` 加「no reply after the clear point → every line after it」。变异：去掉过滤 → **`tests/app/clear-history.test.ts` 红**（`catch-up.test.ts` 那条只是示意、不会红——`VERIFICATION.md`「设计 004」已承认；原文笼统写「失败」指错了测试） |
 | S5 | 客户端 store：`expandedClears`（`{ seq, expanded }`）、`expandClear`、controller 三方法；`client/stream/fold.ts` | `tests/client-infra/fold.test.ts`（折叠 / 展开 / pending 计数 / 无清空点 / 清空点在窗口外：不画线、N 仍 = seq）；`store-reducer.test.ts`（同 seq 同引用、新 seq 替换、`dropRoom` 清掉、**切回已清空房间而 `room` 为 undefined 时仍按缓存的 seq 折叠**）；`remove.test.ts` 旁 `runClearHistory` 三条（成功 / 404 静默 / 拒绝） |
-| S6 | 界面：Stream 分割线 + 折叠行 + 「加载更早」条件；`groupWorkerApprovals` 改吃 `fold.visible`；清空点之前的帖子不渲染重试 / 重试交接按钮；QuoteBlock / ItemsTab 先展开再跳；MembersTab 按钮段；Shell 确认层；locale zh / en；`.br-divider` / `.br-fold` | `tests/client-infra/fold.test.ts` 加「worker 卡 `seq <= clearPoint`、审批卡 `seq > clearPoint` → 审批卡在 `visible` 里、不在 `nested`、计入 M」；`tests/client-infra/locale.test.ts` parity 自动 + 照 `:27-41` 加一条「清空文案」专项断言；界面列入 `VERIFICATION.md` 待真机 |
+| S6 | 界面：Stream 分割线 + 折叠行 + 「加载更早」条件；`groupWorkerApprovals` 改吃 `fold.visible`；清空点之前的帖子不渲染重试 / 重试交接按钮（系统通知帖按 #2 的 `triggerSeq` 判）；QuoteBlock / ItemsTab 先展开再跳；MembersTab 按钮段；Shell 确认层；locale zh / en；`.br-divider` / `.br-fold` | `tests/client-infra/fold.test.ts` 加「worker 卡 `seq <= clearPoint`、审批卡 `seq > clearPoint` → 审批卡在 `visible` 里、不在 `nested`、计入 M」；`tests/client-infra/locale.test.ts` parity 自动 + 照 `:27-41` 加一条「清空文案」专项断言；界面列入 `VERIFICATION.md` 待真机 |
 | S7 | 文档：`DECISIONS.md` 新节、`VERIFICATION.md` 清单、`README.md` 一句 | — |
 
 顺序：S1 → S2 → S3 → S4 → S5 → S6 → S7。S3 是最大的一片。
