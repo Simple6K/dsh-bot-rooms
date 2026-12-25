@@ -1122,3 +1122,64 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | 010 续活 | 续活链 | `followUpOf`（一轮指向上一轮）、同一 worktree / 分支的下一轮、`prev-round`、`workers.followUpRoundsMax` |
 | 011 分叉 / 工作副本 | 线与副本 | 主线 / 分叉线（`forks` 表，寿命一个回合，id 只在内存）；每会话工作副本 `<仓库根>/.agents/worktrees/bot-rooms-<bot>-<hex>`（行条目 `worktreePath`；替换时目录删、分支留）；`turns.maxForks` |
 | 权限 / 提问通道 | | `AgentPermissionSettings`（房间 > bot > 不下发）；`memberPermissions`；prompt 通道（随包 `prompt-server.mjs`，`AskUserQuestion` → 提问卡，其它权限请求 → 审批卡，CLI 动词 `prompt`） |
+
+---
+
+## 附录 D · BotLight 映射（2026-12-26，#25）
+
+| 优先级 | 灯 | 条件 | 口径 |
+|---|---|---|---|
+| 1 | `waiting` | 任一**房间**缓存帖里有待答的审批 / 提问卡（`botWaits` 扫 `state.posts`） | 跨房间 |
+| 2 | `workerRunning` | 当前房间的 `dispatches` 里有 `running` | 当前房间 |
+| 3 | `thinking` | 当前房间的回合板上有该 bot 的 reserved / delivered 回合 | 当前房间 |
+| 4 | `error` | 该 bot 最近的回合 failed / unknown | 当前房间 |
+| 5 | `idle` | 以上都不是 | — |
+
+来源 `client/shell/botLight.ts`（`RANK` / `botWaits`）；StateDot 的形状由 dsh 原语提供，`styles.css` 按房间调色板着色。
+
+## 附录 E · 存储表 × 清扫 / 删除路径矩阵（2026-12-26，#25）
+
+「✓」= 该路径会动这张表；括号里是动作。运行中的内存表（槽位 / FIFO / 会话缓存 / 审批等待表 / 回合活动环 / 分叉线）不在此列，随各自的模块清理。
+
+| 表 | `room.remove`（002） | `bot.remove`（002） | `clearHistory`（004） | 启动清孤儿（recover 第 0 步） |
+|---|---|---|---|---|
+| `rooms` | ✓ 删行（提交点） | — | ✓ 写 `clearPoint`（提交点） | —（准表） |
+| `bots` | — | ✓ 删行（提交点） | — | —（准表） |
+| `turns` | ✓ `cancelRoom` → `forgetRoom` + 逐成员 `forgetSession` → `purgeOrphans` | ✓ `cancelBot` → `forgetBot`（其它房间的回合结算 `cancelled` 并落帖；记录保留） | ✓ `cancelRoom('history cleared')`，记录保留 | ✓ `purgeOrphans` + `settleOrphanBots` |
+| `mails` | ✓ `handoff.purgeOrphans` | —（目标已不在，相关交接在 reserve 时失败） | — | ✓ `handoff.purgeOrphans` |
+| `items` | ✓ `items.purgeOrphans` | —（owner 名已在记录里） | — | ✓ `items.purgeOrphans` |
+| `dispatches` | ✓ `dispatch.cancelRoom` → `purgeOrphans`（链关闭时删 worktree，#4） | ✓ `dispatch.cancelBot`，记录保留 | ✓ `cancelRoom('history cleared')`，记录与 worktree 保留 | ✓ `dispatch.purgeOrphans`（先取消 worker / 审批 / 计时器） |
+| 帖子块 | ✓ `posts.removeRoom` | —（旧帖与作者名保留） | — | ✓ 对不在 `rooms` 里的房间 `removeRoom` |
+| `backends` 行 | ✓ `forgetRoom`（删该房间的 `sessions[]` 条目；带副本目录的先删目录） | ✓ `backends.forgetBot`（先删每个条目的副本目录，再删行） | ✓ `forgetRoom` 同左 | ✓ 删孤儿会话条目（房间没了 / 不是成员）；孤儿 bot 行 `forgetBot` |
+| `allowlist` | — | ✓ `backends.forgetBot` | — | ✓ 随孤儿 bot 行 |
+| `commands`（去重） | — | — | — | —（自有保留策略） |
+
+顺序（删除 / 清空都是「提交点在前」）：先写主体行，再取消运行时、关会话、清记录；清孤儿按 turns → 孤儿 bot 的回合 → mails → items → dispatches → 帖子块 → backends 会话 → backends 行 / allowlist，每类一次 try/catch（`DECISIONS.md` D-4）。
+
+## 附录 F · 日志事件索引（2026-12-26，#25；由 `grep "log('x.y'" host/` 生成，含义以调用处注释为准）
+
+`log(event, data)` 是主机的观测信号（`DSH_BOT_ROOMS_DEBUG=1` 时镜像到 stderr）；令牌与凭据不进日志。前缀对应模块：
+
+| 前缀 | 模块 / 时刻 | 个数 | 事件 |
+|---|---|---|---|
+| `app.*` | 启动 / 恢复 | 4 | `orphanPurgeFailed`, `orphanSweepSkipped`, `orphansPurged`, `recovered` |
+| `plugin.*` | 插件加载 / 卸载 | 2 | `loaded`, `unloaded` |
+| `effect.*` | 启动副作用 | 4 | `beforeCliRoutes`, `routes`, `start`, `storage` |
+| `routes.*` | 路由注册 | 1 | `registered` |
+| `command.*` | 命令去重 | 1 | `done` |
+| `ui.*` | 客户端拒绝 | 1 | `reject` |
+| `room.*` | 房间模块（删除 / 清空 / 回复模式降级） | 6 | `botNameFallback`, `historyCleared`, `purged`, `removed`, `replyModeDegraded`, `sessionCloseFailed` |
+| `post.*` | 帖子落盘 | 1 | `accepted` |
+| `turn.*` | 回合（预留 / 投递 / 分叉 / 超时 / 清孤儿） | 13 | `activityFailed`, `activityOrphan`, `deliverSkipped`, `delivered`, `fork`, `forkClaimed`, `forkRefused`, `openAbandoned`, `orphanBotSettled`, `purged`, `replay`, `reserved`, `timeout` |
+| `backend.*` | 适配器（打开 / 关闭 / 会话 / 提示通道 / 权限旗标 / 副本） | 51 | `accountRouteFallback`, `activitySinkFailed`, `agentDisposeFailed`, `badFrame`, `canForkFailed`, `cancelFailed`, `cancelForced`, `cancelNotifyFailed`, `closed`, `controlRequest`, `disabled`, `disposeBotFailed`, `disposeRoomFailed`, `errorBudget`, `exitForced`, `failed`, `fork`, `forkReadyFailed`, `idleDispose`, `open`, `openForgotten`, `ownedFlagDropped`, `ownedFlagKeptAsValue`, `permissionUnreadable`, `progressSinkFailed`, `prompt`, `promptAllowedByAllowlist`, `promptChannelOff`, `promptConfigFailed`, `promptConfigRemoveFailed`, `promptDenied`, `promptFailed`, `promptRefused`, `promptStaleRemoved`, `promptSweepFailed`, `promptTimedOut`, `reopenCwd`, `result`, `resumeFallback`, `sessionEvicted`, `sessionForgetFailed`, `sessionRecordFailed`, `sessionReloadFailed`, `sessionResumeFailed`, `sessionWaitTimeout`, `spawn`, `status`, `statusSinkFailed`, `stderrFailed`, `stdinFailed`, `teardownFailed` |
+| `session.*` | 会话工作副本（准备 / 记录 / 删除 / 回落） | 13 | `worktreeDiscarded`, `worktreeExcludeFailed`, `worktreeFallback`, `worktreeKindChanged`, `worktreeMissing`, `worktreeOrphanRemoved`, `worktreePrepared`, `worktreePruneFailed`, `worktreeRecordFailed`, `worktreeRecorded`, `worktreeRemoveFailed`, `worktreeSubpathMissing`, `worktreeUnavailable` |
+| `worker.*` | worker 适配器（打开 / 进度 / 结束 / 取消） | 13 | `agentError`, `cancelIncomplete`, `disposeFailed`, `disposeIncomplete`, `done`, `failed`, `open`, `prevRound`, `progressDropped`, `resumeFailed`, `sessionReportFailed`, `shell`, `statusFailed` |
+| `dispatch.*` | 派工（开始 / 结算 / 续活 / 审批 / 回执 / worktree） | 29 | `approvalCancelFailed`, `approvalCardFailed`, `approvalRefused`, `cancelFailed`, `cancelResidual`, `cancelWaitTimedOut`, `cardPatchFailed`, `done`, `failed`, `followUp`, `followUpFailed`, `followUpResumeFallback`, `followUpResumeSkipped`, `followUpTipSettled`, `itemNoteFailed`, `lineageCorrupt`, `prevRoundGitFailed`, `progressFlushFailed`, `purged`, `receiptFailed`, `receiptQueued`, `retireWaitTimedOut`, `sessionIdWriteFailed`, `settleFailed`, `settleSkipped`, `settled`, `start`, `worktreePruneFailed`, `worktreeRemoveFailed` |
+| `handoff.*` | 交接（计划 / 提交 / 回复 / 回执 / 清孤儿） | 8 | `accepted`, `declined`, `incomplete`, `purged`, `receiptFailed`, `receiptQueued`, `reply`, `woken` |
+| `mail.*` | 工单唤醒邮件 | 4 | `failed`, `resent`, `sent`, `sentSkipped` |
+| `item.*` | 工单（创建 / 状态 / 提问 / 链接 / 清孤儿） | 7 | `add`, `ask`, `done`, `link`, `purged`, `set`, `status` |
+| `memory.*` | 记忆写入 | 1 | `write` |
+| `skills.*` | 技能挂载 | 6 | `invalidated`, `listed`, `mounted`, `skipped`, `truncated`, `unavailable` |
+| `tools.*` | 模型工具注册 / 失败 | 4 | `disposeFailed`, `failed`, `registerFailed`, `registered` |
+| `ask.*` | 提问重试 | 1 | `retry` |
+

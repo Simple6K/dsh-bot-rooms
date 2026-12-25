@@ -236,7 +236,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
         // B2: the commit point. The guard runs once more on the write chain, right before the delete: a
         // membership whose write was already queued when the read above ran has landed by then (the
         // chain is FIFO), and that removal refuses here instead of leaving the bot in `memberIds`.
-        // The home directory stays: SOUL / MEMORY / skills are user data (no backup in v1, known limitation).
+        // The home directory stays: SOUL / MEMORY / skills are user data (no backup in v1 — known limitation, #33).
         await withStorageRetry(async () => {
           await table.update(botId, (current) => {
             const rooms = deps.inAnyRoom?.(botId) ?? []
