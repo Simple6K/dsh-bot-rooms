@@ -834,3 +834,23 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 取消一个 bot 的回合后，系统帖显示该 bot 的名字（「X 的回合已取消（原因）」），不是 `bot_…`。
 - 真正会退化的删 bot 窗口（`bots.remove` 先删行、随后 `turns.cancelBot`，迟到的 `turn-finished` 帖落地时 bots 行已不在）由上面的自动化用例覆盖；真机若恰逢该窗口，帖落地时仍写名字，`DSH_BOT_ROOMS_DEBUG=1` 的日志可见 `room.botNameFallback`。
 - 已知限制：删行后、迟到 `turn-finished` 落帖前若进程重启，进程内兜底表随内存丢失，名字仍会回退为 botId（见 `DECISIONS.md` D-20）。
+
+## 问题修复 #2 · 「重试交接」按钮与主机清空守卫同一口径（2026-12-25）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 协议（`tests/protocol`） | `tests/protocol/notice-resend.test.ts` | `handoff-incomplete` / `turn-failed` 带 `triggerSeq` 往返；不带锚点的旧 DTO 逐字仍可解析且不出现该键；`0` / 负数 / 小数 / 字符串 / `null` 被拒 |
+| API（`tests/api`） | `tests/api/notice-anchor.test.ts` | `postToDto` 只给两类 turn-retry notice 从 `turns.triggerSeqOf` 加锚点，无锚点不带键，`mail-failed` 不询问、不改写存储记录、无 resolver 时形状不变；组合根：全局 pending 满时交接评估失败，清空后再次评估失败得到落在清空点之后的第二张 `handoff-incomplete` 通知帖，`/state` 与 `/resource` 的 notice 都带触发帖 `seq`（在清空点之前），`handoff.retry` 被主机以 `invalidRequest` 拒绝 |
+| 客户端纯函数（`tests/client-infra`） | `tests/client-infra/notice-action.test.ts` | 通知帖序号在清空点之上、触发帖序号在点之下 → 无「重试交接」；触发帖在点之上 → 同一命令 / 文案 / toast；再次清空（清空点前移）后同一份缓存通知隐藏按钮；`turn-failed` 同一门；无 `triggerSeq`（wake / 旧 host）退回通知帖自身 seq；`mail-failed` 不受影响；`Stream` 的系统帖经 `noticeRetryableOf` 渲染的源码断言 |
+
+变异验证：`noticeRetryableOf` 忽略 `triggerSeq` → `tests/client-infra/notice-action.test.ts` 新用例红；`postToDto` 不写 `triggerSeq` → `tests/api/notice-anchor.test.ts` 两例红（均改回后全绿）。
+
+### 待用户在真实客户端验证（**含界面，需真机**）
+
+先 ⌘Q 完全退出应用再打开（后台改了 `host/turns`、`host/api/dto.ts`、`host/api/service.ts`），再 ⌘R 刷新页面加载新客户端（`client/stream/Stream.tsx`、`client/stream/noticeAction.ts`）。
+
+- 房间里有一张清空点之前触发的「交接未完成」系统通知帖（通知帖本身在清空点之后落地）：消息流不显示「重试交接」按钮。
+- 清空点之后触发的交接若未完成：通知帖照常显示「重试交接」，点击后主机受理（按钮停用）。
+- 失败回合的「重试」在清空前触发的帖上隐藏、清空后触发的帖上照常显示并可点击。

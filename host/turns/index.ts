@@ -106,6 +106,12 @@ export interface TurnsModule extends TurnsFacade {
   /** Step 1.5 catch-up snapshot for one bot of a room (I4 / I11); throws HistoryUnreadable. */
   snapshotOf(roomId: string, botId: string): string
   recordOf(operationId: string): TurnRecord | undefined
+  /**
+   * Design 004 F13 / #2: the seq of the post a turn was triggered through (the guard's own anchor — a hand-off's
+   * source post, the original turn's trigger post for a receipt turn), or `undefined` for an unknown turn and a
+   * trigger without a post (a wake, a card-less dispatch). Read by `host/api/dto.ts` for the notice's `triggerSeq`.
+   */
+  triggerSeqOf(operationId: string): number | undefined
   pendingCount(): number
   /** operationId of the bot's delivered turn in the room, if any (BotLight / I2, per (bot, room) — design 003 N3). */
   slotOf(botId: string, roomId: string): string | undefined
@@ -1608,6 +1614,11 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     retryRefused: (operationId) => {
       const record = recordOf(operationId)
       return record !== undefined && underClearPoint(record.roomId, record.trigger)
+    },
+
+    triggerSeqOf: (operationId) => {
+      const record = recordOf(operationId)
+      return record === undefined ? undefined : triggerSeqOf(record.trigger)
     },
 
     // Design 008 K5 / K6: a fresh copy each call — the caller may hold it while the ring moves on; frozen once

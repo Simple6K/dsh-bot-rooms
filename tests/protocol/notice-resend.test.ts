@@ -45,6 +45,22 @@ test('a system post may carry the notice that names its retry command; the two k
   assert.equal(PostDtoSchema.safeParse({ ...post, notice: { kind: 'anything', turnOpId: 'turn_1' } }).success, false)
 })
 
+test('#2: the turn-retry notices may carry the trigger post seq (a wire-only anchor); notices without it still parse and malformed ones are rejected', () => {
+  const post = { id: 'p1', roomId: 'r1', seq: 5, author: { kind: 'system' }, kind: 'system', text: 'notice', createdAt: 1 }
+  const handoff = PostDtoSchema.parse({ ...post, notice: { kind: 'handoff-incomplete', turnOpId: 'turn_1', triggerSeq: 3 } })
+  assert.deepEqual(handoff.notice, { kind: 'handoff-incomplete', turnOpId: 'turn_1', triggerSeq: 3 })
+  const failed = PostDtoSchema.parse({ ...post, notice: { kind: 'turn-failed', turnOpId: 'turn_1', triggerSeq: 3 } })
+  assert.deepEqual(failed.notice, { kind: 'turn-failed', turnOpId: 'turn_1', triggerSeq: 3 })
+  // Posts / older hosts without the anchor keep parsing byte for byte.
+  assert.deepEqual(PostDtoSchema.parse({ ...post, notice: { kind: 'handoff-incomplete', turnOpId: 'turn_1' } }).notice, { kind: 'handoff-incomplete', turnOpId: 'turn_1' })
+  assert.deepEqual(PostDtoSchema.parse({ ...post, notice: { kind: 'turn-failed', turnOpId: 'turn_1' } }).notice, { kind: 'turn-failed', turnOpId: 'turn_1' })
+  assert.equal('triggerSeq' in (PostDtoSchema.parse({ ...post, notice: { kind: 'turn-failed', turnOpId: 'turn_1' } }).notice as object), false)
+  for (const triggerSeq of [0, -1, 1.5, '3', null]) {
+    assert.equal(PostDtoSchema.safeParse({ ...post, notice: { kind: 'handoff-incomplete', turnOpId: 'turn_1', triggerSeq } }).success, false, `handoff triggerSeq ${String(triggerSeq)}`)
+    assert.equal(PostDtoSchema.safeParse({ ...post, notice: { kind: 'turn-failed', turnOpId: 'turn_1', triggerSeq } }).success, false, `failed triggerSeq ${String(triggerSeq)}`)
+  }
+})
+
 test('design 009: the three receipt notices round-trip with their receipt; a turn-failed without one parses, a receipt-less cancelled / worker one does not', () => {
   const post = { id: 'p1', roomId: 'r1', seq: 1, author: { kind: 'system' }, kind: 'system', text: 'notice', createdAt: 1 }
   const receipt = { botName: 'Alice', targetName: 'Bob', state: 'notified' }

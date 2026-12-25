@@ -4,7 +4,7 @@
  */
 import type { BotLight } from '../../shared/protocol/enums.ts'
 import type {
-  BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, TurnActivityDto, TurnDto, TurnBoardEntryDto,
+  BotDto, DispatchDto, ItemDto, PostDto, RoomDto, RoomSummaryDto, SystemNoticeDto, TurnActivityDto, TurnDto, TurnBoardEntryDto,
 } from '../../shared/protocol/dto.ts'
 import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
 import type { AgentPermissionSettings, AgentRef, Bot, Dispatch, MemberPermission, Room } from '../../shared/domain/types.ts'
@@ -67,8 +67,24 @@ export function summaryToDto(summary: RoomSummary): RoomSummaryDto {
   }
 }
 
-export function postToDto(post: PostRecord): PostDto {
-  const { card, ...rest } = post
+export interface PostDtoOptions {
+  /**
+   * #2: `turns.triggerSeqOf` — the seq of the post a turn was triggered through. The notice's `triggerSeq` is
+   * derived on the wire from the live turn records, so the stored post, the record schema and the domain stay
+   * untouched, and a later clear point is always judged against the current anchor.
+   */
+  readonly triggerSeqOf?: ((operationId: string) => number | undefined) | undefined
+}
+
+/** #2: only the notices whose button runs a clear-guarded turn retry carry `triggerSeq`; 「重发」 is not a turn retry. */
+function noticeToDto(notice: NonNullable<PostRecord['notice']>, triggerSeqOf: PostDtoOptions['triggerSeqOf']): SystemNoticeDto {
+  if (triggerSeqOf === undefined || (notice.kind !== 'handoff-incomplete' && notice.kind !== 'turn-failed')) return notice
+  const triggerSeq = triggerSeqOf(notice.turnOpId)
+  return triggerSeq === undefined ? notice : { ...notice, triggerSeq }
+}
+
+export function postToDto(post: PostRecord, options: PostDtoOptions = {}): PostDto {
+  const { card, notice, ...rest } = post
   return {
     ...rest,
     author: post.author,
@@ -77,6 +93,7 @@ export function postToDto(post: PostRecord): PostDto {
     ...(post.itemId === undefined ? {} : { itemId: post.itemId }),
     ...(post.dispatchId === undefined ? {} : { dispatchId: post.dispatchId }),
     ...(post.turnOpId === undefined ? {} : { turnOpId: post.turnOpId }),
+    ...(notice === undefined ? {} : { notice: noticeToDto(notice, options.triggerSeqOf) }),
   }
 }
 

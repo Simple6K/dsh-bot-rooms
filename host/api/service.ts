@@ -198,7 +198,7 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
         bots: facade.bots.list().map((bot) => botToDto(bot, botExtra(bot))),
         rooms: facade.rooms.summaries().map(summaryToDto),
         ...(room === undefined ? {} : { room: roomToDto(room) }),
-        posts: room === undefined ? [] : app.storage.posts.all(room.id).slice(-STATE_POSTS_TAIL).map(postToDto),
+        posts: room === undefined ? [] : app.storage.posts.all(room.id).slice(-STATE_POSTS_TAIL).map((post) => postToDto(post, { triggerSeqOf: (operationId) => app.turns.triggerSeqOf(operationId) })),
         items: room === undefined
           ? []
           : app.storage.items.list().filter((record) => record.roomId === room.id).map(itemToDto),
@@ -220,7 +220,7 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
           const exhausted = oldest === undefined || oldest <= 1
           return {
             kind: 'post', roomId: query.roomId,
-            posts: page.map((post) => postToDto(app.storage.posts.get(query.roomId, post.id) as never)),
+            posts: page.map((post) => postToDto(app.storage.posts.get(query.roomId, post.id) as never, { triggerSeqOf: (operationId) => app.turns.triggerSeqOf(operationId) })),
             ...(exhausted ? {} : { nextBeforeSeq: oldest }),
           }
         }
