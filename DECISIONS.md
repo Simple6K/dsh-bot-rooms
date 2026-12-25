@@ -1141,3 +1141,12 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AB-3 | 令牌映射选全局 | `client/styles.css` 全局 `--dsw-*` 映射约 60 处，不只 Markdown 容器——007 的 F1 随第一批做完 | `client/styles.css` |
 | AB-4 | 与 ui-primitives 的版本耦合，如实记 | 从包根导入 `@deepseek-ai/dsh-client-ui-primitives`（devDep 钉 0.3.0-rc.1）；`engines.dsh` 下限**未收窄**（仍 `>=0.2.2-rc.3 <0.4.0`）：`MarkdownText` 在下限版本是否可用没有核过，真机跑过的是 0.3.0-rc.1 及以后（V 节）。要收窄时改 `engines` 并在 README「Install」同步 | `package.json` |
 | AB-5 | 回归约束 | `tests/client-infra/markdown-labels.test.ts`（2）：zh / en 两份文案各与字典逐键 `deepEqual`、`MarkdownLabels` 形状；适配器只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法、人消息走原语、`renderRich` 不在源码里。DOM 层（代码卡、数学、外链委托）只能真机——`VERIFICATION.md`「#21」 | 左列 |
+
+## AE · #6 分隔条的触屏拖拽：代码层能做的两处（2026-12-26，分支 `fix/6-touch-handle`，**真机触屏由人验**）
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AE-1 | 拖拽本来就是 Pointer Events 单一路径，触屏不需要另一套事件 | 核对：`onPointerDown` 里 `setPointerCapture`、`button !== 0` 早退（触屏 / 笔的主触点 `button` 为 0，能进）；`.br-handle { touch-action: none }` 让浏览器不把手势拿去做滚动 / 缩放；`onPointerUp` / `onPointerCancel` 都收尾。没有 `onMouse*` / `onTouch*` 的重复路径 | `client/shell/Shell.tsx` `onPointerDown` 等；`client/styles.css` `.br-handle` |
+| AE-2 | 补一处收尾：丢失捕获也结束拖拽 | 加 `onLostPointerCapture={onPointerEnd}`——浏览器收回捕获（弹窗、第二根手指、系统手势）时，没有它 `drag` 状态与 `br--dragging` 的光标 / 禁选会一直挂到下一次在把手上的 pointerup | `client/shell/Shell.tsx` 把手的 JSX |
+| AE-3 | 触屏命中区加宽 | 6 px 的把手对手指太窄：`@media (pointer: coarse) { .br-handle { width: 28px; margin: 0 -14px } .br-handle::after { left: 13px } }`——命中区 28 px，画出来的线仍是 2 px 居中；鼠标 / 触控板不变 | `client/styles.css` |
+| AE-4 | 测试与边界 | `tests/client-infra/touch-handle.test.ts`（2，源码钉死）：捕获 / 释放、五个 pointer 属性都在、没有 mouse / touch 的重复处理器、`button !== 0`；`touch-action: none`、coarse 媒体查询、拖拽态样式。变异：去掉 `onLostPointerCapture` → 红（已改回）。**本分支只能在代码层保证这些**；真机触屏（拖动两条分隔线、折叠 / 展开）仍待人在触屏设备上验，验完再合 | 左列 |

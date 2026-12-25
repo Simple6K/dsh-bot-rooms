@@ -936,3 +936,22 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 一条含代码块 / 表格 / 脚注的 bot 回复：代码卡有「复制 / 自动换行」按钮且文案是中文；脚注折叠行可展开；外链在新窗口打开。
 - 人消息仍是纯文本气泡（不渲染 Markdown）。
+
+## 问题修复 #6 · 分隔条的触屏拖拽（2026-12-26，分支 `fix/6-touch-handle`，**待用户在触屏设备验证后合入**）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 客户端源码钉死（`tests/client-infra`） | `tests/client-infra/touch-handle.test.ts`（2） | 把手按下即 `setPointerCapture`、抬起 / 取消 / **丢失捕获**都结束拖拽；`onPointerDown / Move / Up / Cancel / LostPointerCapture` 五个都在；没有 `onMouse*` / `onTouch*` 重复路径；`button !== 0` 早退对触屏主触点放行；`.br-handle` 的 `touch-action: none`；`(pointer: coarse)` 下命中区 28 px；拖拽态光标 / 禁选样式 |
+
+变异验证：去掉 `onLostPointerCapture` → 红（已改回）。
+
+### 待用户在触屏设备验证（**需真机触屏**）
+
+只有客户端改动（`client/shell/Shell.tsx`、`client/styles.css`），⌘R 刷新页面即可。
+
+- 触屏上按住左栏 | 中栏、中栏 | 右栏两条分隔线拖动：跟手、不触发页面滚动 / 缩放；松手后面宽停下，刷新后保持。
+- 拖动中把栏拖到最窄：折叠；再拖开：展开（与鼠标一致）。
+- 拖动中用另一根手指点一下屏幕 / 弹出系统对话框：拖拽结束后不再「粘手」（下一次触摸不会继续拖）。
+- 鼠标 / 触控板行为不变。
