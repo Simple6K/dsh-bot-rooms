@@ -64,6 +64,31 @@ export function summaryPartsOf(state: TurnBoardEntryDto['state'], activity: Turn
 }
 
 /**
+ * Design 011 §4.5: the 「分叉 n」 badge part of a fork turn's head — only when `entry.fork` is there. The key is host
+ * memory (`lineOf`, N3): absent on a trunk turn, on a reserved entry and on every entry after a restart, and the
+ * client does nothing about that (the badge simply goes away).
+ */
+export function forkPartOf(entry: Pick<TurnBoardEntryDto, 'fork'>): SummaryPart | undefined {
+  return entry.fork === undefined ? undefined : { key: 'activity.fork', params: { n: entry.fork } }
+}
+
+/** The three `queuedReason` values → their placeholder sentence (design 011 分歧三); `trunk-busy` is the neutral one. */
+const QUEUED_KEYS: Readonly<Record<NonNullable<TurnBoardEntryDto['queuedReason']>, BotRoomsLocaleKey>> = {
+  'no-fork': 'stream.queuedNoFork',
+  'lines-full': 'stream.queuedLinesFull',
+  'trunk-busy': 'stream.queuedTrunkBusy',
+}
+
+/**
+ * The placeholder sentence of a running row (design 011 §4.5): a reserved turn waiting behind a busy trunk with a
+ * reason says why (`{name} 的主线在忙 · 排队中（…）`); every other row — a delivered turn without a ring, a reserved
+ * turn the host gave no reason, a fork whose open is in flight — keeps today's 「{name} 思考中」. Every key takes `{name}`.
+ */
+export function placeholderKeyOf(entry: Pick<TurnBoardEntryDto, 'state' | 'queuedReason'>): BotRoomsLocaleKey {
+  return entry.state === 'reserved' && entry.queuedReason !== undefined ? QUEUED_KEYS[entry.queuedReason] : 'stream.thinking'
+}
+
+/**
  * Groups the failed / unknown entries by the post that caused them, keeping the previous arrays whose entries
  * are the same references: an activity push copies the whole `turns` map (`reducer.ts` case `'turn'`), and a
  * fresh array per push would defeat `memo(Message)` for every bot post with a failed turn.

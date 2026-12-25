@@ -283,6 +283,8 @@
 .br-activity__head--plain { cursor: default; }
 .br-activity__dot { color: var(--br-accent2); flex: none; }
 .br-activity__chevron { color: var(--br-text4); flex: none; font-size: 10px; }
+/* Design 011 §4.5: the 「分叉 n」 badge leads a fork turn's head (running or summary); same accent as the round badge. */
+.br-activity .br-badge--fork { flex: none; color: var(--br-accent2); border-color: rgba(122, 170, 255, 0.5); }
 .br-activity__steps { list-style: none; padding-left: 22px; }
 /* A 120-unit unbroken detail (a path, a URL) must wrap inside the column, like the head does. */
 .br-activity__steps > li { position: relative; overflow-wrap: anywhere; }
@@ -384,6 +386,18 @@
 .br-card__approvals .br-card { max-width: none; background: var(--br-bg); }
 /* Design 009: the nested worker-failed line (outcome + reason + whether the bot was told); a reason can carry a long path. */
 .br-card__receipt { font-size: 11px; overflow-wrap: anywhere; }
+
+/* ---- design 010: follow-up rounds ---- */
+/* The state badge and the round badge sit together on the right of the head. */
+.br-card__badges { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+.br-badge--round { color: var(--br-accent2); border-color: rgba(122, 170, 255, 0.5); }
+/* A round after the first hangs under its lineage visually (indent + a vertical line) — a class, never a DOM move (分歧六). */
+.br-card--round { margin-left: 18px; border-left: 2px solid rgba(122, 170, 255, 0.45); padding-left: 10px; }
+/* 「上一轮」: the in-place panel on round n−1 (task, outcome, report body, jump); the report is bounded text that may hold paths. */
+.br-card__prev { display: flex; flex-direction: column; gap: 6px; }
+.br-card__prevpanel { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 12px; padding: 6px 8px; border-left: 2px solid var(--br-line2); border-radius: var(--br-rs); background: var(--br-bg); }
+.br-card__prevpanel .br-dim { display: flex; gap: 6px; align-items: center; }
+.br-card__report { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }
 
 /* 「引用」: a bot reply's quote button sits at the end of its meta line and shows on hover or keyboard focus. */
 .br-msg__quote { opacity: 0; transition: opacity 0.12s; }

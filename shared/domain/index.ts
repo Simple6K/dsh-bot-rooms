@@ -13,8 +13,12 @@ export {
   type HandoffFailedTrigger, type ReceiptEnd, type ReceiptOutcome,
 } from './handoff.ts'
 export { operationIdFor } from './ids.ts'
-export { buildTurnBody, HANDOFF_REPLY_TOOL } from './turnBody.ts'
+export { buildTurnBody, HANDOFF_REPLY_TOOL, FORK_PREAMBLE } from './turnBody.ts'
 export { workerReceiptPost, receiptDetailOf, type WorkerFailedNotice, type WorkerReceiptOutcome } from './dispatch-receipt.ts'
+export {
+  lineageOf, roundOf, tipOf, followUpBrief, revisionBrief, roundTitleOf, isFollowUpCancel, FOLLOW_UP_CANCEL_REASON, FOLLOW_UP_MODES,
+  type FollowUpMode, type Lineage, type LineageLookup, type LineageMember,
+} from './dispatch-lineage.ts'
 export { repoAllowed, withinDirectory } from './repos.ts'
 export { isOwnMessage, isQuotable, isQuotableNotice, quoteExcerpt, replyRefOf, quotedReplyText } from './quote.ts'
 export {

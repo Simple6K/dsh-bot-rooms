@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { HANDOFF_REPLY_TOOL, buildTurnBody } from '../../shared/domain/index.ts'
+import { FORK_PREAMBLE, HANDOFF_REPLY_TOOL, buildTurnBody } from '../../shared/domain/index.ts'
 import type { RoomMessage } from '../../shared/domain/index.ts'
 
 const post = (fields: Partial<RoomMessage> = {}): RoomMessage => ({
@@ -64,4 +64,36 @@ test("a bot's or a system post is labelled as quoted data, never as the human's 
 test('images: an empty text says so, attached names are listed', () => {
   assert.ok(body({ original: post({ text: '', images: ['a.png', 'b.png'] }) }).includes('(Attached images only.)\n\nAttached images: a.png, b.png'))
   assert.equal(body().includes('Attached images'), false)
+})
+
+test('a fork turn (design 011 分歧七) opens its instruction with the fixed preamble — after the quoted history, before the request', () => {
+  const text = body({ fork: true })
+  const [room = '', instruction = ''] = text.split('\n\n<quoted_room_history>\n')
+  const [history = '', after = ''] = instruction.split('\n</quoted_room_history>\n\n')
+  assert.equal(history, '[{"author":{"kind":"human"},"text":"earlier"}]', 'the catch-up is unchanged')
+  const [preamble = '', request = ''] = after.split('\n\n')
+  assert.equal(preamble, FORK_PREAMBLE)
+  assert.equal(request, 'Original human instruction (room message p1):\nShip the release today.', 'the request follows the preamble untouched')
+  assert.equal(room.includes('parallel line'), false, 'the preamble is instruction, not room rules')
+  // The preamble says the four things: parallel line, the trunk's request is not answered here, answer only this request, handoff_id.
+  assert.match(preamble, /parallel line of your session/u)
+  assert.match(preamble, /do not answer it or continue its work here/u)
+  assert.match(preamble, /answer only the request below/u)
+  assert.match(preamble, /pass its handoff_id/u)
+  // The trunk never sees it: absent, false and an explicit undefined all read as the trunk.
+  for (const trunk of [body(), body({ fork: false }), body({ fork: undefined })]) {
+    assert.equal(trunk.includes('parallel line'), false)
+    assert.ok(trunk.endsWith('\n</quoted_room_history>\n\nOriginal human instruction (room message p1):\nShip the release today.'))
+  }
+})
+
+test('the fork preamble leads every trigger kind — a hand-off (its reply note keeps the handoff_id), a wake, a receipt', () => {
+  const handoff = body({ fork: true, handoff: { requesterName: 'Scout', handoffId: 'mail-1' } })
+  const after = handoff.slice(handoff.indexOf('</quoted_room_history>\n\n') + '</quoted_room_history>\n\n'.length)
+  assert.ok(after.startsWith(`${FORK_PREAMBLE}\n\nScout mentioned you with @Forge in its reply, asking you to take a turn.`), 'the preamble comes first, the hand-off prefix after it')
+  assert.ok(after.endsWith(`call ${HANDOFF_REPLY_TOOL}(handoff_id="mail-1", accept=true) to accept or ${HANDOFF_REPLY_TOOL}(handoff_id="mail-1", accept=false, reason=...) to decline.`), 'the reply note already names the mail')
+  const wake = body({ fork: true, wake: { itemTitle: 'Fix login', itemStatus: 'needs_you', note: '' } })
+  assert.ok(wake.includes(`</quoted_room_history>\n\n${FORK_PREAMBLE}\n\nUpdate to your work item "Fix login", now needs_you:`))
+  const receipt = body({ fork: true, workerFailed: { dispatchId: 'disp_1', task: 't', outcome: 'failed', reason: 'r', lastSteps: [] } })
+  assert.ok(receipt.includes(`</quoted_room_history>\n\n${FORK_PREAMBLE}\n\nYour worker (dispatch "disp_1") failed — r.`))
 })

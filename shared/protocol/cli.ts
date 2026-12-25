@@ -5,6 +5,7 @@
  * `x-bot-rooms-token` header.
  */
 import { z } from 'zod'
+import { FOLLOW_UP_MODES } from './enums.ts'
 import { BotRoomsError } from './errors.ts'
 import { LIMITS } from './limits.ts'
 import { CLI_VERBS, type CliVerb } from './routes.ts'
@@ -97,6 +98,25 @@ export const CLI_REQUEST_SCHEMAS = {
     repo: z.string().min(1).max(4096).optional(),
     task: text(LIMITS.itemTextMax),
     itemId: id.optional(),
+  }),
+  /**
+   * Design 010 §4.1 ①' (R2): open the next round of the caller's own lineage, on the same worktree and branch — what
+   * `bot-rooms_dispatch_follow_up` does for a dsh-agent. `revision` is the new round's task; `dispatchId` names the
+   * lineage's tip; `mode` is required: `resume` the previous round's worker session or open a `fresh` one (the answer's
+   * `mode` says which one ran). Like `dispatch`, a worker's token may not call it.
+   */
+  'dispatch-follow-up': z.object({
+    botId: id,
+    dispatchId: id,
+    revision: text(LIMITS.itemTextMax),
+    mode: z.enum(FOLLOW_UP_MODES),
+  }),
+  /**
+   * Design 010 §4.2: the facts of the calling worker's previous round (task, report, last steps, commits). The body
+   * only repeats the dispatch the worker's token is bound to; the previous round is read from the record's `followUpOf`.
+   */
+  'prev-round': z.object({
+    dispatchId: id,
   }),
 } as const
 

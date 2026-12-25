@@ -3,11 +3,18 @@
  * the guards of `start`, the worker card, the coalesced `card-patch` writes, the once-only
  * `worker_done`, the item wake after a report, open failures, a worker that ends without a report
  * (`unknown`), the F12 budget, startup recovery and disposal. Real composition root over the
- * storage double; fake git worktree and fake workers (`./helpers.ts`).
+ * storage double; fake git worktree and fake workers (`./helpers.ts`) — plus one case on real git: a dispatch from
+ * a session worktree is placed beside it, under the main repository root (design 011 N12).
  */
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { existsSync, symlinkSync, rmSync } from 'node:fs'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
+import { createGitWorktree } from '../../host/backends/git/index.ts'
 import type { Step } from '../../shared/domain/types.ts'
 import { BackendOpenError } from '../../host/ports.ts'
 import { ScriptedBackend, waitFor } from '../helpers/app-harness.ts'
@@ -52,6 +59,15 @@ async function roomWithBot(app: BotRoomsApp, name: string, workingDirs: string[]
 
 const workerCard = async (app: BotRoomsApp, roomId: string, dispatchId: string) =>
   (await app.facade.posts.page(roomId)).find((post) => post.dispatchId === dispatchId && post.card?.type === 'worker')
+
+function git(cwd: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', [...args], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
+      if (error !== null) reject(new Error(`git ${args.join(' ')}: ${stderr.toString()}`))
+      else resolve(stdout.toString().trim())
+    })
+  })
+}
 
 describe('host/dispatch', () => {
   it('start: worktree → record → worker card → openWorker(worktree cwd, dispatchId); the card is linked to the dispatch', async (t) => {
@@ -109,6 +125,94 @@ describe('host/dispatch', () => {
     const belowOwn = await app.facade.dispatch.start(grace.id, { roomId, repo: '/repos/alpha/nested', task: 'below the bot own directory' })
     assert.equal(belowOwn.repo, '/repos/alpha/nested')
     assert.equal(dispatch.branch, `bot-rooms/${dispatch.id}`)
+  })
+
+  it('design 011 N12: a session with a worktree → the default repo is the worktree ROOT (the sub-path variant included); an explicit repo inside any session worktree → NotYourRepo', async (t) => {
+    const { app, worktree } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada', ['/repos/alpha'])
+    const sessionWorktree = '/repos/alpha/.agents/worktrees/bot-rooms-bot_x-0123456789ab'
+    await app.storage.backends.replace(botId, { botId, kind: 'dsh-agent', workers: [], sessions: [{ roomId, sessionId: 'sess-1', worktreePath: sessionWorktree }] })
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, task: 'branch from my own copy' })
+    assert.equal(dispatch.repo, sessionWorktree, 'not the room directory: the bot\'s commits live in its worktree')
+    assert.deepEqual(worktree.prepares[0], { repo: sessionWorktree, branch: `bot-rooms/${dispatch.id}` }, 'the worker\'s worktree is created from the session worktree root')
+    // An explicit repo inside the session worktree (its root included) is refused — it would vanish with the session's copy.
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: sessionWorktree, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: `${sessionWorktree}/sub`, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    // Another bot's worktree counts too, and the parent `.agents/worktrees` is not inside any of them.
+    const other = await app.facade.bots.create({ name: 'Grace', workingDirs: ['/repos/alpha'] })
+    await app.facade.rooms.addMember(roomId, other.id)
+    const otherWorktree = '/repos/alpha/.agents/worktrees/bot-rooms-bot_y-0123456789ab'
+    await app.storage.backends.replace(other.id, { botId: other.id, kind: 'dsh-agent', workers: [], sessions: [{ roomId, sessionId: 'sess-2', worktreePath: otherWorktree }] })
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: otherWorktree, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    assert.equal(app.storage.dispatches.list().length, 1, 'nothing else was dispatched')
+  })
+
+  it('design 011 N12 (real git): a dispatch from a session worktree is based on the copy\'s HEAD but placed BESIDE it under the main repository root — removing the session copy leaves the worker\'s directory and the worktree list intact', async (t) => {
+    const storage = await createHarness()
+    const repo = await realpath(await mkdtemp(join(tmpdir(), 'dsh-bot-rooms-n12-git-')))
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    const log: Log = (event, data) => { logs.push({ event, data }) }
+    const worktree = createGitWorktree({ log })
+    const workers = new FakeWorkers()
+    const app = createApp(await storage.open(), { backendFor: () => new ScriptedBackend(), openWorker: workers.openWorker, worktree }, { log, sleep: async () => {} })
+    await app.recover()
+    t.after(async () => {
+      await app.dispose()
+      await storage.cleanup()
+      await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    })
+    await git(repo, ['init', '-q'])
+    await writeFile(join(repo, 'README.md'), 'hello\n')
+    await git(repo, ['add', '-A'])
+    await git(repo, ['-c', 'user.email=bot-rooms@test', '-c', 'user.name=bot-rooms', 'commit', '-q', '-m', 'init'])
+    const mainHead = await git(repo, ['rev-parse', 'HEAD'])
+    const { botId, roomId } = await roomWithBot(app, 'Ada', [repo])
+    // The session's copy, as `host/turns` makes it, with a commit only the copy has.
+    const session = await worktree.prepare(repo, `bot-rooms/${botId}-0123456789ab`)
+    await writeFile(join(session.path, 'note.txt'), 'bot work\n')
+    await git(session.path, ['add', '-A'])
+    await git(session.path, ['-c', 'user.email=bot-rooms@test', '-c', 'user.name=bot-rooms', 'commit', '-q', '-m', 'bot work'])
+    const sessionHead = await git(session.path, ['rev-parse', 'HEAD'])
+    assert.notEqual(sessionHead, mainHead)
+    await app.storage.backends.replace(botId, { botId, kind: 'dsh-agent', workers: [], sessions: [{ roomId, sessionId: 'sess-1', worktreePath: session.path }] })
+
+    const dispatch = await app.facade.dispatch.start(botId, { roomId, task: 'branch from my own copy' })
+    assert.equal(dispatch.repo, session.path, 'the base repository is the session copy')
+    assert.equal(dispatch.baseCommit, sessionHead, 'the worker branches from the copy\'s HEAD, not the main checkout\'s')
+    assert.equal(workers.opened[0]?.input.cwd, dispatch.worktreePath)
+    assert.ok(dispatch.worktreePath.startsWith(`${repo}/.agents/worktrees/`), 'the worker\'s directory is under the MAIN repository root')
+    assert.ok(!dispatch.worktreePath.startsWith(`${session.path}/`), 'never inside the session copy')
+    assert.equal(await git(dispatch.worktreePath, ['rev-parse', 'HEAD']), sessionHead, 'the worker sees the session\'s commit')
+
+    // The session's copy goes the way clearHistory / removeMember / a removed room or bot make it go (directory, not branch).
+    await worktree.remove(session.path)
+    assert.ok(existsSync(dispatch.worktreePath), 'the worker\'s directory survived the session copy\'s removal')
+    assert.equal(await git(dispatch.worktreePath, ['rev-parse', 'HEAD']), sessionHead, 'and is still a worktree of the repository')
+    const list = await git(repo, ['worktree', 'list', '--porcelain'])
+    assert.ok(list.split('\n').includes(`worktree ${dispatch.worktreePath}`), 'still listed')
+    assert.ok(!list.includes('prunable'), 'no stale entry left behind')
+    assert.equal(list.split('\n').filter((line) => line.startsWith('worktree ')).length, 2, 'the main checkout and the worker\'s')
+    // The worker's directory goes back through the same adapter: `remove` resolves the owning repository for a sibling path.
+    await worktree.remove(dispatch.worktreePath)
+    assert.equal(existsSync(dispatch.worktreePath), false)
+    assert.equal((await git(repo, ['worktree', 'list', '--porcelain'])).split('\n').filter((line) => line.startsWith('worktree ')).length, 1)
+  })
+
+  it('design 011 N12 / L26: every side of the whitelist is realpath\'ed — a repo spelled through a symlink to the room directory is allowed below it, and refused inside a session worktree however it is spelled', async (t) => {
+    const { app } = await setup(t)
+    const real = await realpath(await mkdtemp(join(tmpdir(), 'dsh-bot-rooms-n12-')))
+    const link = `${real}-link`
+    symlinkSync(real, link)
+    t.after(async () => { rmSync(link, { force: true }); await rm(real, { recursive: true, force: true }) })
+    const { botId, roomId } = await roomWithBot(app, 'Ada', [link])
+    const sessionWorktree = `${real}/.agents/worktrees/bot-rooms-bot_x-0123456789ab`
+    await app.storage.backends.replace(botId, { botId, kind: 'dsh-agent', workers: [], sessions: [{ roomId, sessionId: 'sess-1', worktreePath: sessionWorktree }] })
+    // The model spells the session worktree through the link; as strings it is not inside the realpath'ed row path.
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: `${link}/.agents/worktrees/bot-rooms-bot_x-0123456789ab`, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    await assert.rejects(app.facade.dispatch.start(botId, { roomId, repo: `${link}/.agents/worktrees/bot-rooms-bot_x-0123456789ab/sub`, task: 't' }), (error: unknown) => (error as { code?: string }).code === 'NotYourRepo')
+    // A repository below the room directory is the bot\'s however it spells the way there.
+    const below = await app.facade.dispatch.start(botId, { roomId, repo: `${link}/sub`, task: 'below the room directory' })
+    assert.equal(below.repo, `${link}/sub`, 'the repo is kept as written')
   })
 
   it('pool: 3 per bot and 8 global → TooManyWorkers; the 4th is refused before any worktree is made', async (t) => {

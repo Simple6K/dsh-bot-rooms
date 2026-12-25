@@ -113,6 +113,13 @@ export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number]
 export const APPROVAL_DECISIONS = ['allow', 'reject'] as const
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number]
 
+/**
+ * How a follow-up round continues its task (design 010 R2, chosen by the bot): `resume` = the previous round's worker
+ * session is resumed with the revision as its next message; `fresh` = a new session briefed with a pointer and the revision.
+ */
+export const FOLLOW_UP_MODES = ['resume', 'fresh'] as const
+export type FollowUpMode = (typeof FOLLOW_UP_MODES)[number]
+
 export const ACTOR_KINDS = ['bot', 'human', 'system'] as const
 export type ActorKind = (typeof ACTOR_KINDS)[number]
 

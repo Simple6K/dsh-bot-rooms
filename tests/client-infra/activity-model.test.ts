@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createFailedTurnsIndex, formatDuration, hasStepList, NO_TURNS, runningElapsedMs, summaryPartsOf } from '../../client/stream/activityModel.ts'
+import { createFailedTurnsIndex, formatDuration, forkPartOf, hasStepList, NO_TURNS, placeholderKeyOf, runningElapsedMs, summaryPartsOf } from '../../client/stream/activityModel.ts'
 import { DICTIONARY, type BotRoomsLocaleKey, type BotRoomsTranslate } from '../../client/locale.ts'
 import type { TurnActivityDto, TurnActivityStepDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 
@@ -71,6 +71,50 @@ test('summary parts: done with ranMs and tool calls, done without ranMs, done wi
   assert.equal(hasStepList(failed), true, 'dropped lines count too: the omitted row still lists')
   // The running header's 「第 N 步」 segment is the same toolCalls number.
   assert.equal(text('activity.step', { count: 3 }), '第 3 步')
+})
+
+test('design 011 §4.5: the 「分叉 n」 badge part exists only when entry.fork is there — reserved entries, trunk turns and post-restart entries have none', () => {
+  const activity = ring([step(1_000, 'done')], { ranMs: 42_000 })
+  // The host writes `fork` only on a delivered / done fork turn (lineOf at the pump's claim).
+  const fork: TurnBoardEntryDto = { ...entry('delivered', activity), fork: 2 }
+  assert.deepEqual(forkPartOf(fork), { key: 'activity.fork', params: { n: 2 } })
+  assert.equal(text('activity.fork', { n: 2 }), '分叉 2')
+  const en: BotRoomsTranslate = (key, params) => DICTIONARY.en[key].replace(/\{(\w+)\}/gu, (_, name: string) => String(params?.[name] ?? ''))
+  assert.equal(en('activity.fork', { n: 2 }), 'Fork 2')
+  // The badge part is the same whatever the state: a fork's done / failed row keeps it until the host's ring memory goes.
+  assert.deepEqual(forkPartOf({ ...entry('done', activity), fork: 2 }), { key: 'activity.fork', params: { n: 2 } })
+  assert.deepEqual(forkPartOf({ ...entry('failed', undefined), fork: 2 }), { key: 'activity.fork', params: { n: 2 } })
+  // Nothing to badge: a trunk turn, a reserved entry (the host never puts `fork` on one), a post-restart done row.
+  for (const bare of [entry('delivered', activity), entry('done', activity), entry('reserved', undefined)]) {
+    assert.equal(bare.fork, undefined)
+    assert.equal(forkPartOf(bare), undefined)
+  }
+  assert.equal(forkPartOf({ fork: undefined }), undefined)
+  // The summary parts themselves do not change with the fork: the badge is a part of its own, not a prefix inside one.
+  assert.deepEqual(summaryPartsOf('done', activity, t), [{ key: 'activity.doneIn', params: { duration: '42 秒' } }, { key: 'activity.toolCalls', params: { count: 1 } }])
+})
+
+test('design 011 §4.5: the placeholder sentence follows queuedReason only on a reserved turn behind a busy trunk; everything else keeps 「思考中」', () => {
+  // `{name} 的主线在忙 · 排队中` + the reason in brackets; `trunk-busy` is the neutral one (the trunk session is not ready yet).
+  assert.equal(placeholderKeyOf({ state: 'reserved', queuedReason: 'no-fork' }), 'stream.queuedNoFork')
+  assert.equal(placeholderKeyOf({ state: 'reserved', queuedReason: 'lines-full' }), 'stream.queuedLinesFull')
+  assert.equal(placeholderKeyOf({ state: 'reserved', queuedReason: 'trunk-busy' }), 'stream.queuedTrunkBusy')
+  const name = { name: 'Fay' }
+  assert.equal(text('stream.queuedNoFork', name), 'Fay 的主线在忙 · 排队中（后端不支持分叉）')
+  assert.equal(text('stream.queuedLinesFull', name), 'Fay 的主线在忙 · 排队中（线数已满）')
+  assert.equal(text('stream.queuedTrunkBusy', name), 'Fay 的主线在忙 · 排队中')
+  assert.equal(text('stream.thinking', name), 'Fay 思考中')
+  const en: BotRoomsTranslate = (key, params) => DICTIONARY.en[key].replace(/\{(\w+)\}/gu, (_, n: string) => String(params?.[n] ?? ''))
+  assert.equal(en('stream.queuedNoFork', name), 'Fay\'s main line is busy · queued (the backend cannot fork)')
+  assert.equal(en('stream.queuedLinesFull', name), 'Fay\'s main line is busy · queued (all lines taken)')
+  assert.equal(en('stream.queuedTrunkBusy', name), 'Fay\'s main line is busy · queued')
+  // No reason → today's sentence: a reserved turn the host gave none (a fork whose open is in flight, a retry).
+  assert.equal(placeholderKeyOf({ state: 'reserved', queuedReason: undefined }), 'stream.thinking')
+  assert.equal(placeholderKeyOf({ state: 'reserved' }), 'stream.thinking')
+  // …and a delivered turn never reads as queued, whatever a stale entry still carries.
+  for (const state of ['delivered', 'done', 'failed', 'cancelled', 'unknown'] as const) {
+    assert.equal(placeholderKeyOf({ state, queuedReason: 'lines-full' }), 'stream.thinking', state)
+  }
 })
 
 test('the failed-turns index hands out the same arrays while the entries are the same references, and only the changed post\'s array changes', () => {

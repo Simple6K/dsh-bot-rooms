@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CommandDtoSchema, CommandResponseSchema } from '../../shared/protocol/commands.ts'
-import { BotDtoSchema, CardDtoSchema, PostDtoSchema, RoomDtoSchema, RoomSummaryDtoSchema, StateDtoSchema } from '../../shared/protocol/dto.ts'
+import { BotDtoSchema, CardDtoSchema, DispatchDtoSchema, PostDtoSchema, RoomDtoSchema, RoomSummaryDtoSchema, StateDtoSchema } from '../../shared/protocol/dto.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 
 const commandId = 'cmd-0123456789'
@@ -87,9 +87,26 @@ test('approval.decide accepts only allow / reject', () => {
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'approval.decide', callId: 'c1', decision: 'maybe' }).success, false)
 })
 
+test('there is no human follow-up command (design 010 R1): `dispatch.followUp` is an unknown command — a client that still sends it is refused at the wire', () => {
+  // A person revises by quoting the worker card and @-mentioning the dispatching bot; the bot calls the tool / CLI verb with the mode.
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'dispatch.followUp', dispatchId: 'disp_1', revision: 'also cover the edge case' }).success, false, 'the command left the union')
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'dispatch.cancel', dispatchId: 'disp_1', reason: 'enough' }).success, true, 'the card\'s other command stays')
+})
+
 test('CommandResponse carries the commandId back for the client dedup table', () => {
   const parsed = CommandResponseSchema.parse({ ok: true, commandId, result: { type: 'void' } })
   assert.equal(parsed.commandId, commandId)
+})
+
+test('DispatchDto.followUpOf (design 010) is optional: a first-round DTO carries no key, a follow-up round names its previous round', () => {
+  const dispatch = { id: 'disp_1', roomId: 'r1', botId: 'b1', repo: '/repo', task: 'do', branch: 'bot-rooms/disp_1', worktreePath: '/repo/wt', baseCommit: 'abc', state: 'running', worker: {}, startedAt: 1 }
+  const first = DispatchDtoSchema.parse(dispatch)
+  assert.equal('followUpOf' in first, false, 'round 1 sends no key (an old client sees a plain dispatch)')
+  assert.equal(DispatchDtoSchema.parse({ ...dispatch, followUpOf: 'disp_0' }).followUpOf, 'disp_0')
+  assert.equal(DispatchDtoSchema.safeParse({ ...dispatch, followUpOf: '' }).success, false, 'an empty id is not a round reference')
+  // The state page carries dispatch records with it: the client derives round / tip / chain from `state.dispatches`.
+  const state = { epoch: 'e', atSeq: 0, bots: [], rooms: [], posts: [], items: [], turns: [], dispatches: [{ ...dispatch, followUpOf: 'disp_0' }] }
+  assert.equal(StateDtoSchema.safeParse(state).success, true)
 })
 
 test('DTO schemas accept a minimal state and reject malformed records', () => {

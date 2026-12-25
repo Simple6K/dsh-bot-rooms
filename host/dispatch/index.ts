@@ -23,17 +23,27 @@
  * human decides (`approval.decide` → `approval-resolved`), and `cancelled` the moment the dispatch settles,
  * is cancelled, times out or the plugin unloads — never left hanging. The allowlist (`approval.isAllowed`)
  * is read by the adapter before raising, shared with turn cards.
+ *
+ * Design 010 (follow-up rounds, `./follow-up.ts`): a round's record may settle while its execution is still in the worktree,
+ * so `releaseWorker` keeps the session's `ended` in `retiring` and an open in flight is registered in `openings` — the two
+ * tables the follow-up path waits for, each bounded by `workerRetireWaitMs`, before it cancels a tip still being spawned and
+ * before it opens the new round in the same worktree. A round 1 whose record settled while it was being opened gives its
+ * worktree back — unless a follow-up has taken the worktree over for the next round (`claimed`, N2). `start`'s tail is
+ * `openRound`, shared with the follow-up path through the `FollowUpInternals` seam.
  */
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ApprovalOutcome } from '../../shared/protocol/enums.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { repoAllowed, validateWorkerDone, type OpenWork, type WorkerDoneInput, type WorkerReceiptOutcome } from '../../shared/domain/index.ts'
+import { repoAllowed, roundTitleOf, validateWorkerDone, type FollowUpMode, type FollowUpOpened, type OpenWork, type WorkerDoneInput, type WorkerReceiptOutcome } from '../../shared/domain/index.ts'
 import type { BotsFacade, DispatchFacade, ItemEventInput } from '../facade.ts'
 import { newId } from '../ids.ts'
 import type { ApprovalRequest, BotBackendInput, GitWorktree, ProgressStep, WorkerInput, WorkerSession } from '../ports.ts'
 import { toDispatch, type DispatchRecord, type Storage } from '../storage/index.ts'
 import { withStorageRetry, type RetryOptions } from '../storage/retry.ts'
+import type { ShellRunner } from '../tools/shell.ts'
+import { realpathDeep } from '../worktree-paths.ts'
+import { createFollowUp, type FollowUpInternals, type RoundInput } from './follow-up.ts'
 
 export interface DispatchDeps {
   readonly storage: Pick<Storage, 'dispatches' | 'rooms' | 'posts'>
@@ -52,6 +62,25 @@ export interface DispatchDeps {
   readonly itemOf: (itemId: string) => { readonly ownerId: string; readonly roomId: string } | undefined
   /** F12 budget; default `LIMITS.workerRunMaxMs` (tests inject a short one). */
   readonly workerRunMaxMs?: number | undefined
+  /** Design 010 D5: rounds one follow-up lineage may have; default `LIMITS.workerFollowUpRoundsMax`. */
+  readonly followUpRoundsMax?: number | undefined
+  /** Design 010 §4.2: `previousRound` runs `git log` in the lineage's worktree (absent → no commits, logged); `host/app` passes `AppOptions.shell`. */
+  readonly shell?: ShellRunner | undefined
+  /** Design 010 L13: how long a follow-up waits for the previous round's execution to end; default `LIMITS.workerRetireWaitMs` (tests inject a short one). */
+  readonly workerRetireWaitMs?: number | undefined
+  /**
+   * Design 011 N12: the session worktree of (bot, room) — the row's `worktreePath`, root of the worktree. With a value
+   * a dispatch's default repository is it (not the human's room directory, so the worker branches from what the bot
+   * has committed); the worker's own worktree is still placed under the MAIN repository root, a sibling of the session's
+   * (`GitWorktree.prepare`), so the session's removal never takes the worker's directory with it. Absent = no worktree,
+   * today's default. Read from the `backends` row at every start (S4 wires it).
+   */
+  readonly sessionWorktreeOf?: ((botId: string, roomId: string) => string | undefined) | undefined
+  /**
+   * Design 011 N12: every session worktree path the rows know (any bot, any room). An explicit `repo` inside one of them is
+   * `NotYourRepo` — the nested worktree would vanish with the session's `remove --force` yet stay in the repository's list.
+   */
+  readonly sessionWorktreesOf?: (() => readonly string[]) | undefined
   readonly now?: (() => number) | undefined
   readonly retry?: RetryOptions | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
@@ -108,6 +137,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
   const retry: RetryOptions = { sleep: deps.retry?.sleep }
   const log = deps.log ?? (() => undefined)
   const workerRunMaxMs = deps.workerRunMaxMs ?? LIMITS.workerRunMaxMs
+  const followUpRoundsMax = deps.followUpRoundsMax ?? LIMITS.workerFollowUpRoundsMax
   const workers = new Map<string, WorkerSession>()
   /** Pending worker permission requests by card id (process memory like the turns resolvers). */
   const approvals = new Map<string, WorkerApproval>()
@@ -124,6 +154,17 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
    * and 8 global. Released when the record exists (running or failed) or the start gave up.
    */
   const reservedSlots = new Map<string, string>()
+  /**
+   * Design 010 L13 (c): per dispatch, a promise settled with the session once it is registered, and rejected only after a
+   * stray session was cancelled or the record failed open. Set in the same synchronous step as the record's creation, so a
+   * reader that finds the record `running` always finds this entry too and never proceeds while the worktree is still being
+   * handed to a worker (or taken back from one).
+   */
+  const openings = new Map<string, Promise<WorkerSession>>()
+  /** Design 010 L13 (a): settled records whose execution has not ended yet (`WorkerSession.ended`); a follow-up round waits for it before opening in the same worktree. */
+  const retiring = new Map<string, Promise<void>>()
+  /** Design 010 N2: the tips whose worktree a follow-up has taken over; round 1's failed open must not give it back meanwhile. */
+  const claimed = new Set<string>()
 
   const requireRunning = (dispatchId: string): DispatchRecord => {
     const record = table.get(dispatchId)
@@ -182,7 +223,14 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     const timer = budgets.get(dispatchId)
     if (timer !== undefined) clearTimeout(timer)
     budgets.delete(dispatchId)
+    const session = workers.get(dispatchId)
     workers.delete(dispatchId)
+    // Design 010 L13 (a): the record is settled, the execution may not be; a follow-up round waits on `ended` here (bounded).
+    if (session?.ended !== undefined) {
+      const ended = session.ended
+      retiring.set(dispatchId, ended)
+      void ended.then(() => { retiring.delete(dispatchId) }, () => { retiring.delete(dispatchId) })
+    }
   }
 
   /**
@@ -249,7 +297,9 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     try {
       await deps.enqueueSystem(record.roomId, {
         type: 'worker-failed', roomId: record.roomId, dispatchId: record.id, botId: record.botId,
-        ...(record.progressPostId === undefined ? {} : { cardPostId: record.progressPostId }), outcome, task: record.task,
+        ...(record.progressPostId === undefined ? {} : { cardPostId: record.progressPostId }), outcome,
+        // Design 010 §6 分歧八: a follow-up round's receipt names its round and the chain's root task, so a short revision is still told apart.
+        task: `${roundTitleOf(record, (id) => table.get(id), followUpRoundsMax)}${record.task}`,
       })
     } catch (error) {
       log('dispatch.receiptFailed', { dispatchId: record.id, code: error instanceof BotRoomsError ? error.code : error instanceof Error ? error.name : 'Error', error: String(error) })
@@ -312,24 +362,175 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     }
   }
 
+  /**
+   * `start`'s tail (design 010 §4.1 ④, moved here unchanged) and the whole open of a follow-up round: record → worker card →
+   * `openWorker` → the re-check → `workers.set` + the F12 budget. No guard that can refuse: every refusing guard of either
+   * caller has run before, so a follow-up never cancels its tip only to refuse afterwards (L14). `ownsWorktree`: a round-1
+   * open that fails gives its fresh worktree back; a follow-up shares round 1's and leaves it (N2).
+   */
+  const openRound = async (input: RoundInput): Promise<FollowUpOpened> => {
+    const { id, bot, roomId } = input
+    const at = now()
+    const record: DispatchRecord = {
+      id, roomId, botId: bot.id, ...(input.itemId === undefined ? {} : { itemId: input.itemId }), repo: input.repo, task: input.task, branch: input.branch,
+      worktreePath: input.worktreePath, baseCommit: input.baseCommit, state: 'running', worker: { pid: undefined, sessionId: undefined },
+      progressPostId: undefined, startedAt: at, followUpOf: input.followUpOf,
+    }
+    // Design 010 R2 / R3: the backend names the mode that ran before the open resolves and the worker's session id when it has
+    // one (`WorkerInput.onSession`); until a backend says otherwise a round reads as `fresh`, which is also what a resume
+    // that was never reported back is taken for — the port makes the report mandatory for a resume.
+    let effective: FollowUpMode | undefined
+    /** The latest `worker.sessionId` write; the one made during the open is awaited before the round is answered, so the answer carries the id. */
+    let sessionIdWrite: Promise<void> | undefined
+    // Registered before the record exists (L13 c): whoever can read the record `running` can also wait here. The entry settles
+    // with the session once it is registered and is abandoned only after a stray session was cancelled or the record failed
+    // open, so a waiter never opens the next round in a worktree this one is still being handed to or taken back from.
+    let register: (session: WorkerSession) => void = () => undefined
+    let abandon: (error: unknown) => void = () => undefined
+    const registered = new Promise<WorkerSession>((resolve, reject) => { register = resolve; abandon = reject })
+    // A waiter that already went past the bound no longer reads the rejection; it must not surface as unhandled.
+    void registered.catch(() => undefined)
+    openings.set(id, registered)
+    // F3 / F4 shape: no worker may exist after a failed open, so the record and card fail first.
+    const failOpen = async (reason: string): Promise<void> => {
+      await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason })), retry)
+      await settleCard(table.get(id) as DispatchRecord, 'failed')
+      log('dispatch.failed', { dispatchId: id, reason })
+    }
+    try {
+      await withStorageRetry(() => table.create(id, record), retry)
+      const postId = await deps.enqueueSystem(roomId, {
+        type: 'worker-card', roomId, dispatchId: id, task: input.task, branch: input.branch, botId: bot.id,
+      })
+      // The room gate answers `undefined` for a room whose row went meanwhile (design 002 review B): no
+      // card exists, so the dispatch fails open like one whose card write failed — never `"undefined"` as a post id.
+      if (postId === undefined) throw new BotRoomsError('RoomNotFound', roomId)
+      await withStorageRetry(() => table.update(id, (current) => ({ ...current, progressPostId: String(postId) })), retry)
+      log('dispatch.start', { dispatchId: id, botId: bot.id, repo: input.repo, branch: input.branch, ...(input.followUpOf === undefined ? {} : { followUpOf: input.followUpOf }) })
+      if (deps.openWorker === undefined) {
+        await failOpen('no worker backend')
+        throw new BotRoomsError('BackendUnavailable', `agent kind '${bot.agent.kind}' cannot run workers`)
+      }
+      let session: WorkerSession
+      try {
+        session = await deps.openWorker({ bot, cwd: input.worktreePath }, {
+          worktreePath: input.worktreePath, task: input.brief, dispatchId: id, roomId,
+          ...(input.resumeSessionId === undefined ? {} : { resumeSessionId: input.resumeSessionId, freshBrief: input.freshBrief }),
+          onSession: ({ mode, sessionId }) => {
+            effective = mode
+            // R3: the id is the record's existing `worker.sessionId`, written here; `update` is read-modify-write, so a
+            // settlement that lands meanwhile keeps its state and reason. A write that fails (or finds no record) is the log's.
+            if (sessionId === undefined) return
+            sessionIdWrite = table.update(id, (current) => ({ ...current, worker: { ...current.worker, sessionId } }))
+              .then(() => undefined, (error: unknown) => { log('dispatch.sessionIdWriteFailed', { dispatchId: id, reason: String(error) }) })
+          },
+          sink: {
+            // The run ended without a report: idle = the worker stopped, error = it crashed (F14).
+            onStatus: (state) => {
+              if (state.kind === 'open') return
+              const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
+              void settleWithoutReport(id, 'unknown', reason, 'unknown', 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
+            },
+            // A worker cannot ask a question (the adapter denies it); a permission request becomes an approval card on this dispatch.
+            onApproval: (request) => raiseApproval(id, request),
+            onProgress: (step) => module.progress(id, step),
+          },
+        })
+      } catch (error) {
+        await failOpen(`worker open failed: ${error instanceof Error ? error.message : String(error)}`)
+        throw error
+      }
+      // `openWorker` spawns a process and takes its time: the room or the bot may have been removed while it
+      // ran (design 002), or a human's cancel settled the dispatch meanwhile (a structural cancel does not wait for
+      // this open — design 002's removal returns at once). Their cancel only reaches a session that is registered
+      // by then, so the worker that appears here belongs to nobody — it is cancelled before the catch below gives
+      // its worktree back. The check and the registration share one synchronous step.
+      const current = table.get(id)
+      if (current === undefined || current.state !== 'running') {
+        await session.cancel('dispatch removed').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
+        throw new BotRoomsError(current === undefined ? 'UnknownDispatch' : 'AlreadyReported', id)
+      }
+      workers.set(id, session)
+      // Only now does the entry in `openings` settle: a follow-up waiting on it cancels a registered session, never a stray.
+      register(session)
+      // F12: the budget is ours, so the dispatch and its card settle even when the adapter only aborts its prompt.
+      const timer = setTimeout(() => {
+        // The worker is cancelled whatever the settlement ended in (a storage error that escaped it is logged like the sink path does).
+        void (async () => {
+          try {
+            await settleWithoutReport(id, 'failed', `worker run exceeded ${String(workerRunMaxMs)} ms`, 'terminated', 'failed')
+          } catch (error) {
+            log('dispatch.settleFailed', { dispatchId: id, reason: String(error) })
+          }
+          await (workers.get(id) ?? session).cancel('timeout').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
+        })()
+      }, workerRunMaxMs)
+      timer.unref?.()
+      budgets.set(id, timer)
+      // An id the backend had at open time is on the record before the round is answered; one that lands later (a CLI's init
+      // frame) is written the same way when it comes. After the registration on purpose: check and registration share one step.
+      if (sessionIdWrite !== undefined) await sessionIdWrite
+      const mode = effective ?? 'fresh'
+      // L29–L34 (R2): a resume the backend could not restore opened a fresh session on the pointer brief; the answer says so.
+      if (input.resumeSessionId !== undefined && mode === 'fresh') log('dispatch.followUpResumeFallback', { dispatchId: id, followUpOf: input.followUpOf })
+      return { dispatch: toDispatch(table.get(id) as DispatchRecord), mode } satisfies FollowUpOpened
+    } catch (error) {
+      // Anything that failed after the record existed leaves no `running` record without a budget: the
+      // card enqueue and the progressPostId write fail the dispatch too, and a dispatch whose worker
+      // never ran gives its worktree back (nothing was produced in it) — unless the worktree is a lineage's (design 010).
+      if (table.get(id)?.state === 'running') await failOpen(`dispatch start failed: ${error instanceof Error ? error.message : String(error)}`)
+      abandon(error)
+      // The worktree goes back only when nobody has taken it over: a follow-up that opened the next round in it holds the
+      // claim while it runs, and its written successor record says the same durably once it has returned (N2 — the remove is `--force`).
+      const takenOver = claimed.has(id) || table.list().some((other) => other.followUpOf === id)
+      if (input.ownsWorktree && !takenOver && deps.worktree !== undefined) {
+        await deps.worktree.remove(input.worktreePath).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
+      }
+      throw error
+    } finally {
+      openings.delete(id)
+    }
+  }
+
+  // Design 010 §3: the seam through which `follow-up.ts` reaches this module's closures — and the only one.
+  const internals: FollowUpInternals = { table, cancelDispatch, openRound, reservedSlots, openings, retiring, claimed }
+  const follow = createFollowUp(internals, deps)
+
   const module: DispatchModule = {
     get: (dispatchId) => {
       const record = table.get(dispatchId)
       return record === undefined ? undefined : toDispatch(record)
     },
     list: (botId) => table.list().filter((record) => botId === undefined || record.botId === botId).map(toDispatch),
+    followUp: follow.followUp,
+    previousRound: follow.previousRound,
 
     async start(botId, input) {
       const bot = deps.bots.get(botId)
       if (bot === undefined) throw new BotRoomsError('BotNotFound', botId)
       const room = deps.storage.rooms.get(input.roomId)
       if (room === undefined) throw new BotRoomsError('RoomNotFound', input.roomId)
-      // Design 003 N4: the room's working directory first, then the bot's own first directory.
-      const repo = input.repo ?? room.defaultWorkingDir ?? bot.workingDirs[0]
+      // Design 003 N4: the room's working directory first, then the bot's own first directory. Design 011 N12: the session's
+      // worktree root comes first — the worker branches from what the bot has committed in its own copy, not from the human's
+      // directory; under the sub-path variant it is the root too (`git worktree add` needs the repository, not a sub-directory).
+      // The base is this repo's HEAD; the worker's directory is placed under the main repository root (`prepare`), beside
+      // the session's copy — the explicit-repo exclusion below is what keeps a session worktree from being a placement.
+      const repo = input.repo ?? deps.sessionWorktreeOf?.(botId, input.roomId) ?? room.defaultWorkingDir ?? bot.workingDirs[0]
       if (repo === undefined) throw new BotRoomsError('NoDefaultWorkingDir', input.roomId)
       // An explicit repo is the bot's to choose among its own directories and the room's.
-      // An explicit repo must be the room's directory or below it, or one of the bot's own directories or below it (N4, relaxed 2026-12-18).
-      if (input.repo !== undefined && !repoAllowed(input.repo, room.defaultWorkingDir, bot.workingDirs)) throw new BotRoomsError('NotYourRepo', input.repo)
+      // An explicit repo must be the room's directory or below it, or one of the bot's own directories or below it (N4, relaxed 2026-12-18),
+      // and never inside a session worktree (design 011 N12). Every side realpath'ed: the row's worktree paths are realpaths
+      // (`--show-toplevel`), while the model may spell the same directory through a symlink (macOS `/tmp`, a linked repo).
+      if (input.repo !== undefined) {
+        const real = realpathDeep
+        const allowed = repoAllowed(
+          real(input.repo),
+          room.defaultWorkingDir === undefined ? undefined : real(room.defaultWorkingDir),
+          bot.workingDirs.map(real),
+          (deps.sessionWorktreesOf?.() ?? []).map(real),
+        )
+        if (!allowed) throw new BotRoomsError('NotYourRepo', input.repo)
+      }
       // Design 009 DW4 (the tool path's Orca rule, `host/tools/botTools.ts`, now for every caller): a failed worker's item
       // event owes no mail, so the item's owner must be the bot the receipt turn goes to; an item of another room is a wrong argument.
       if (input.itemId !== undefined) {
@@ -348,7 +549,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       // The pool slot is taken in memory before the first await; the record only counts once it exists.
       reservedSlots.set(id, botId)
       let prepared: Awaited<ReturnType<GitWorktree['prepare']>> | undefined
-      let worktreeReturned = false
+      let entered = false
       try {
         // F10 / F11: a failing `git worktree add` fails the dispatch before any record, card or worker exists.
         prepared = await deps.worktree.prepare(repo, branch)
@@ -358,93 +559,17 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         // removed room or bot never gets a `running` record nor a worker; the catch below gives the worktree back.
         if (deps.storage.rooms.get(input.roomId) === undefined) throw new BotRoomsError('RoomNotFound', input.roomId)
         if (deps.bots.get(botId) === undefined) throw new BotRoomsError('BotNotFound', botId)
-        const at = now()
-        const record: DispatchRecord = {
-          id, roomId: input.roomId, botId, ...(input.itemId === undefined ? {} : { itemId: input.itemId }), repo, task: input.task, branch,
-          worktreePath: prepared.path, baseCommit: prepared.baseCommit, state: 'running', worker: { pid: undefined, sessionId: undefined },
-          progressPostId: undefined, startedAt: at,
-        }
-        await withStorageRetry(() => table.create(id, record), retry)
-        // F3 / F4 shape: no worker may exist after a failed open, so the record and card fail first.
-        const failOpen = async (reason: string): Promise<void> => {
-          await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason })), retry)
-          await settleCard(table.get(id) as DispatchRecord, 'failed')
-          log('dispatch.failed', { dispatchId: id, reason })
-        }
-        try {
-          const postId = await deps.enqueueSystem(input.roomId, {
-            type: 'worker-card', roomId: input.roomId, dispatchId: id, task: input.task, branch, botId,
-          })
-          // The room gate answers `undefined` for a room whose row went meanwhile (design 002 review B): no
-          // card exists, so the dispatch fails open like one whose card write failed — never `"undefined"` as a post id.
-          if (postId === undefined) throw new BotRoomsError('RoomNotFound', input.roomId)
-          await withStorageRetry(() => table.update(id, (current) => ({ ...current, progressPostId: String(postId) })), retry)
-          log('dispatch.start', { dispatchId: id, botId, repo, branch })
-          if (deps.openWorker === undefined) {
-            await failOpen('no worker backend')
-            throw new BotRoomsError('BackendUnavailable', `agent kind '${bot.agent.kind}' cannot run workers`)
-          }
-          let session: WorkerSession
-          try {
-            session = await deps.openWorker({ bot, cwd: prepared.path }, {
-              worktreePath: prepared.path, task: input.task, dispatchId: id, roomId: input.roomId,
-              sink: {
-                // The run ended without a report: idle = the worker stopped, error = it crashed (F14).
-                onStatus: (state) => {
-                  if (state.kind === 'open') return
-                  const reason = state.kind === 'idle' ? 'worker ended without worker_done' : `worker crashed: ${state.reason}`
-                  void settleWithoutReport(id, 'unknown', reason, 'unknown', 'unknown').catch((error: unknown) => { log('dispatch.settleFailed', { dispatchId: id, reason: String(error) }) })
-                },
-                // A worker cannot ask a question (the adapter denies it); a permission request becomes an approval card on this dispatch.
-                onApproval: (request) => raiseApproval(id, request),
-                onProgress: (step) => module.progress(id, step),
-              },
-            })
-          } catch (error) {
-            await failOpen(`worker open failed: ${error instanceof Error ? error.message : String(error)}`)
-            throw error
-          }
-          // `openWorker` spawns a process and takes its time: the room or the bot may have been removed while it
-          // ran (design 002). Their cancel only reaches a session that is registered by then, and the record is
-          // purged right after, so the worker that appears here belongs to nobody — it is cancelled before the
-          // catch below gives its worktree back. The check and the registration share one synchronous step.
-          const current = table.get(id)
-          if (current === undefined || current.state !== 'running') {
-            await session.cancel('dispatch removed').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
-            throw new BotRoomsError(current === undefined ? 'UnknownDispatch' : 'AlreadyReported', id)
-          }
-          workers.set(id, session)
-          // F12: the budget is ours, so the dispatch and its card settle even when the adapter only aborts its prompt.
-          const timer = setTimeout(() => {
-            // The worker is cancelled whatever the settlement ended in (a storage error that escaped it is logged like the sink path does).
-            void (async () => {
-              try {
-                await settleWithoutReport(id, 'failed', `worker run exceeded ${String(workerRunMaxMs)} ms`, 'terminated', 'failed')
-              } catch (error) {
-                log('dispatch.settleFailed', { dispatchId: id, reason: String(error) })
-              }
-              await (workers.get(id) ?? session).cancel('timeout').catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: id, reason: String(error) }) })
-            })()
-          }, workerRunMaxMs)
-          timer.unref?.()
-          budgets.set(id, timer)
-          return toDispatch(table.get(id) as DispatchRecord)
-        } catch (error) {
-          // Anything that failed after the record existed leaves no `running` record without a budget: the
-          // card enqueue and the progressPostId write fail the dispatch too, and a dispatch whose worker
-          // never ran gives its worktree back (nothing was produced in it).
-          if (table.get(id)?.state === 'running') await failOpen(`dispatch start failed: ${error instanceof Error ? error.message : String(error)}`)
-          // `undefined` only when `prepare` itself failed: there is no worktree to give back then.
-          if (prepared !== undefined) {
-            worktreeReturned = true
-            await deps.worktree.remove(prepared.path).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
-          }
-          throw error
-        }
+        // From here every failure is `openRound`'s to fail open, and the worktree is given back there.
+        entered = true
+        // A round 1 never resumes: the mode `openRound` answers is `fresh` by construction, and only the dispatch is the caller's.
+        return (await openRound({
+          id, bot, roomId: input.roomId, repo, branch, worktreePath: prepared.path, baseCommit: prepared.baseCommit,
+          task: input.task, brief: input.task, itemId: input.itemId, followUpOf: undefined, ownsWorktree: true,
+        })).dispatch
       } catch (error) {
-        // A start that failed before its record existed (the second read of the room / the bot above) leaves
-        // one thing behind: the worktree. It goes back here, once.
-        if (!worktreeReturned && table.get(id) === undefined && prepared !== undefined) {
+        // A start that failed before `openRound` (`prepare` itself, or the second read of the room / the bot above) leaves
+        // one thing behind: the worktree. It goes back here, once — a record check would not do: a removal may have purged the record meanwhile.
+        if (!entered && prepared !== undefined) {
           await deps.worktree.remove(prepared.path).catch((removeError: unknown) => { log('dispatch.worktreeRemoveFailed', { dispatchId: id, reason: String(removeError) }) })
         }
         throw error

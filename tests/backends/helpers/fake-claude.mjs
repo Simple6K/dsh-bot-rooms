@@ -5,12 +5,17 @@
  * argv it saw and the stdin lines so a test can assert on them. Never calls a model.
  *
  * Modes: echo (default) · tool · tool-pair (design 008 S4: paired tool_use / tool_result frames, a sub-agent tool_use, a
- * token across the detail cut) · fail · crash · crash-after-init · bad:<n> · hang · late-init (init + result only after SIGTERM,
+ * token across the detail cut) · fail · crash · crash-after-init · bad:<n> · hang · trunk-hang (design 011: like hang for the trunk's child; a fork's
+ * child under `--fork-session` answers like echo — a busy trunk whose fork finishes) · late-init (init + result only after SIGTERM,
  * a graceful CLI flushing on the host's abort) · control ·
  * resume-miss (fails like the real CLI when `--resume` names a session that has no transcript) ·
  * leak-token (prints the env token to stderr and exits 2) · leak-token-split (the same, written to stderr in two
  * pieces 60 ms apart so the token straddles a chunk boundary) · leak-text (succeeds, with the env token inside the reply
- * text) · abort-token (a result whose terminal_reason carries the env token → the turn cancels) · prompt[:hang] (S2: starts the prompt MCP
+ * text) · abort-token (a result whose terminal_reason carries the env token → the turn cancels) · fork-refused (design 011: with the
+ * transport's `--fork-session`, an error `result` frame (no init) and exit 1 — the real ccb-dev 2.7.1 refusal shape; `fork-silent` under it
+ * prints no init and never ends — a boot that hangs; `fork-late-init` under it prints NO init at startup and emits its init only when the
+ * first stdin message arrives, then answers — the real healthy ccb-dev 2.7.1 shape; any other mode under `--fork-session` prints
+ * its init at STARTUP under the new id `<resume>-fork`, the way a fork does, then answers `Fork reply for …`) · prompt[:hang] (S2: starts the prompt MCP
  * server named by `--mcp-config` the way the CLI does, runs the handshake and forwards each request of
  * `--prompt-requests '<json array>'` through `tools/call`; the reply text carries the server info, the
  * tool list, the config file's mode and every reply; `prompt:hang` never writes a result).
@@ -19,14 +24,18 @@
  * tool_use whose tool_result is an error → two Bash tool_uses → a sub-agent text frame → 700 ms later one more
  * tool_use → a success result with one `permission_denials` entry) · w-crash (stderr, exit 3) · w-fail (an error
  * result, exit 1) · w-exit-nonzero (a success result, exit 2) · w-hang (init + a tool_use, then never ends) ·
- * w-slow-term (like w-hang, but a SIGTERM handler exits 400 ms later the way a real CLI cleans up first) · w-leak (the
+ * w-slow-term (like w-hang, but a SIGTERM handler exits 400 ms later the way a real CLI cleans up first) · w-silent (design 010 L34: never
+ * prints its init and never ends — a resume attempt whose verdict does not come) · w-leak (the
  * worker echoes its env token into its narration, a tool command and a failed tool_result, then ends with a result) ·
  * w-prompt[:hang] (B: like `prompt[:hang]`, as a worker — one tool_use, then the configured prompt MCP server forwards
  * each request of `--prompt-requests '<json array>'`; the narration carries the reply list, and `--replies-record <path>`
- * writes the parsed replies to a file (a worker's narration is cut to a card step); `w-prompt:hang` never ends).
+ * writes the parsed replies to a file (a worker's narration is cut to a card step); `w-prompt:hang` never ends). `--record-dir <dir>`
+ * writes the `--record` record per child as `<dir>/<DSH_BOT_ROOMS_DISPATCH_ID or turn>.json`, so a worker's child and its bot's own
+ * turn child (same bot args) do not overwrite each other.
  */
 import { spawn } from 'node:child_process'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const argv = process.argv.slice(2)
@@ -37,21 +46,46 @@ const arg = (name) => {
 const mode = arg('--mode') ?? 'echo'
 const resume = arg('--resume')
 const record = arg('--record')
+const recordDir = arg('--record-dir')
+// Design 011: a fork's child (`--resume <trunk> --fork-session`, the transport's flag) gets a NEW session id, like a real fork. A real
+// ccb-dev 2.7.1 fork prints its init at startup only for modes other than `fork-late-init` (which waits for the first stdin message).
+const forking = argv.includes('--fork-session')
+const lateInit = forking && mode === 'fork-late-init'
+const sessionId = forking ? `${resume ?? 'sess-orphan'}-fork` : (resume ?? 'sess-fresh-1')
+const out = (frame) => { process.stdout.write(`${JSON.stringify(frame)}\n`) }
+const init = () => out({ type: 'system', subtype: 'init', session_id: sessionId, cwd: process.cwd(), model: 'fake-model', tools: ['Bash'], uuid: 'init-uuid' })
+const assistant = (content, extra = {}) => out({ type: 'assistant', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake-model', content, stop_reason: null, usage: { input_tokens: 0, output_tokens: 0 } }, parent_tool_use_id: null, session_id: sessionId, ...extra })
+const result = (frame) => out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, num_turns: 1, result: '', stop_reason: 'end_turn', session_id: sessionId, uuid: 'result-uuid', ...frame })
+const toolUse = (id, name, input, extra = {}) => out({ type: 'assistant', message: { id: `msg_${id}`, type: 'message', role: 'assistant', model: 'fake-model', content: [{ type: 'tool_use', id, name, input }], stop_reason: null }, parent_tool_use_id: null, session_id: sessionId, ...extra })
+const toolResult = (toolUseId, content, isError) => out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, is_error: isError }] }, parent_tool_use_id: null, session_id: sessionId })
+
+if (forking && mode === 'fork-silent') {
+  // Design 011: a fork's child that boots but never prints its init and never ends — the host's `forkHandshakeMs` accepts a live child.
+  setInterval(() => undefined, 1_000)
+} else if (forking) {
+  // `fork-refused`: the real CLI's shape for a `--fork-session` it cannot do (a transcript lock, the parent writing): an error result
+  // frame, no init, exit 1.
+  if (mode === 'fork-refused') {
+    out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, duration_ms: 0, stop_reason: null, errors: ['Cannot fork session while it is in use'], session_id: sessionId, total_cost_usd: 0, permission_denials: [] })
+    process.stderr.write('Error: cannot fork session while it is in use\n    at fork.ts:1)\n')
+    process.exit(1)
+  }
+  // `fork-late-init`: the real healthy ccb-dev shape — silent until the first stdin message (the `line` handler below emits init).
+  if (!lateInit) init()
+}
 
 const stdinLines = []
 const rl = createInterface({ input: process.stdin })
-rl.on('line', (line) => { if (line.trim().length > 0) stdinLines.push(line) })
+rl.on('line', (line) => {
+  if (line.trim().length === 0) return
+  stdinLines.push(line)
+  if (lateInit && stdinLines.length === 1) init()
+})
 rl.on('close', () => {
   if (record !== undefined) writeFileSync(record, `${JSON.stringify({ argv, stdinLines, cwd: process.cwd() })}\n`)
+  if (recordDir !== undefined) writeFileSync(join(recordDir, `${process.env.DSH_BOT_ROOMS_DISPATCH_ID ?? 'turn'}.json`), `${JSON.stringify({ argv, stdinLines, cwd: process.cwd() })}\n`)
   const user = stdinLines.length === 0 ? {} : JSON.parse(stdinLines[0])
   const prompt = String(user?.message?.content ?? '')
-  const sessionId = resume ?? 'sess-fresh-1'
-  const out = (frame) => { process.stdout.write(`${JSON.stringify(frame)}\n`) }
-  const init = () => out({ type: 'system', subtype: 'init', session_id: sessionId, cwd: process.cwd(), model: 'fake-model', tools: ['Bash'], uuid: 'init-uuid' })
-  const assistant = (content, extra = {}) => out({ type: 'assistant', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake-model', content, stop_reason: null, usage: { input_tokens: 0, output_tokens: 0 } }, parent_tool_use_id: null, session_id: sessionId, ...extra })
-  const result = (frame) => out({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, num_turns: 1, result: '', stop_reason: 'end_turn', session_id: sessionId, uuid: 'result-uuid', ...frame })
-  const toolUse = (id, name, input, extra = {}) => out({ type: 'assistant', message: { id: `msg_${id}`, type: 'message', role: 'assistant', model: 'fake-model', content: [{ type: 'tool_use', id, name, input }], stop_reason: null }, parent_tool_use_id: null, session_id: sessionId, ...extra })
-  const toolResult = (toolUseId, content, isError) => out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, is_error: isError }] }, parent_tool_use_id: null, session_id: sessionId })
   // Ref'd on purpose: nothing else holds the fake's loop open once stdin is at EOF.
   const later = (ms, fn) => setTimeout(fn, ms)
 
@@ -73,6 +107,11 @@ rl.on('close', () => {
   if (mode === 'w-hang') {
     init()
     toolUse('toolu_1', 'Write', { file_path: '/wt/notes/worker.txt', content: 'ok' })
+    setInterval(() => undefined, 1_000)
+    return
+  }
+  if (mode === 'w-silent') {
+    // Design 010 L34: a CLI that boots but prints no init (a `--resume` whose verdict never comes) and never ends.
     setInterval(() => undefined, 1_000)
     return
   }
@@ -141,8 +180,9 @@ rl.on('close', () => {
     process.stderr.write('Error: died after init\n')
     process.exit(3)
   }
-  if (mode === 'hang') {
-    init()
+  if (mode === 'hang' || (mode === 'trunk-hang' && !forking)) {
+    // A fork's child under `hang` printed its init at startup already; a trunk-hang fork answers like echo below.
+    if (!forking) init()
     assistant([{ type: 'text', text: 'still working' }])
     setInterval(() => undefined, 1_000)
     return
@@ -174,11 +214,13 @@ rl.on('close', () => {
     result({ subtype: 'error_max_turns', is_error: true, stop_reason: null, errors: ['Reached max turns (1).'], result: undefined })
     process.exit(1)
   }
-  init()
+  // A fork's child printed its init at startup; a trunk's prints it once its message is in.
+  if (!forking) init()
   if (mode === 'prompt' || mode === 'prompt:hang') {
     void runPrompts().then((text) => {
       assistant([{ type: 'text', text }])
-      if (mode === 'prompt:hang') {
+      // `prompt:hang` holds the trunk's child; a fork's child (design 011) answers, so a test can have both asking at once.
+      if (mode === 'prompt:hang' && !forking) {
         setInterval(() => undefined, 1_000)
         return
       }
@@ -218,7 +260,7 @@ rl.on('close', () => {
     toolUse('toolu_3', 'Bash', { command: `echo ${token} done` })
     toolResult('toolu_3', 'ok', false)
   }
-  assistant([{ type: 'text', text: `Part one for ${prompt}` }])
+  assistant([{ type: 'text', text: forking ? `Fork reply for ${prompt}` : `Part one for ${prompt}` }])
   if (mode === 'tool') assistant([{ type: 'text', text: 'after the tool' }])
   if (mode.startsWith('bad:')) {
     const count = Number(mode.slice(4))

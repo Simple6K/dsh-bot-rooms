@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,7 +48,7 @@ describe('B · permission settings through the real composition root: room level
   after(async () => {
     await app?.dispose()
     await storage?.close()
-    if (repo !== undefined) await rm(repo, { recursive: true, force: true })
+    if (repo !== undefined) await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   it('bot-level flags; the room replaces them; the room sends nothing; back to the bot; a worker follows the room', async () => {
@@ -82,8 +83,11 @@ describe('B · permission settings through the real composition root: room level
       const operationId = posted.turns[0]?.operationId
       assert.ok(operationId !== undefined, 'the designated bot got a turn')
       await waitFor(() => facade.turns.get(operationId)?.state, (state) => state === 'done', 'the turn to finish', 15_000)
-      const call = spawn.calls.slice(before).find((entry) => entry.spec.cwd === repo)
-      assert.ok(call !== undefined, 'the stream-json backend ran the turn in the bot\'s working directory')
+      // Design 011 F3: the bot's working directory is a repository, so the session runs in its own worktree under it (never elsewhere).
+      // The repository root is a realpath (`git rev-parse --show-toplevel`), and macOS's tmp is a symlink (`/var` → `/private/var`).
+      const root = realpathSync(repo as string)
+      const call = spawn.calls.slice(before).find((entry) => entry.spec.cwd === repo || entry.spec.cwd === root || entry.spec.cwd?.startsWith(`${root}/.agents/worktrees/`) === true)
+      assert.ok(call !== undefined, 'the stream-json backend ran the turn in the bot\'s working directory or its session worktree')
       return call.spec.argv
     }
     /** The permission flags of an argv with their values, in order (`[]` = none sent). */

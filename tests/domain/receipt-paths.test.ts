@@ -58,6 +58,8 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
     'turns/index.ts: for (const record of live) runtime.get(record.operationId)?.controller.abort(reason)',
     "turns/index.ts: for (const record of live) await settle(record.operationId, { kind: 'cancelled', reason })",
     "turns/index.ts: if (turn.botId === botId && turn.state === 'reserved') await settle(turn.operationId, { kind: 'cancelled', reason: 'bot removed' })",
+    // Design 011 S3: a cli-acp fork's teardown (reached only through its trunk's disposal) aborts its in-flight prompt with the trunk's reason.
+    "backends/cli-acp/index.ts: if (target.inflight !== undefined) target.inflight.abort('session closed')",
     // Design 009 K11: the delivery-time clear-point guard (S2) ends a system turn reserved after a clear's C2 — the human just cleared, no receipt.
     "turns/index.ts: await endUndelivered(turn, { kind: 'cancelled', reason: 'history cleared' }, false)",
   ],
@@ -75,8 +77,9 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
     'backends/claude-stream-json/index.ts: controller.abort(new TurnCancelled(cause))',
     "backends/claude-stream-json/index.ts: for (const [, live] of liveWorkers) live.controller.abort(new TurnCancelled('plugin disposed'))",
     "backends/claude-stream-json/index.ts: for (const [, live] of own) live.controller.abort(new TurnCancelled('bot removed'))",
-    'backends/dsh-agent/index.ts: const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(workerRunMaxMs)} ms`)) }, workerRunMaxMs)',
-    'backends/dsh-agent/index.ts: controller.abort(new TurnCancelled(cause))',
+    // Design 010 S2: the worker session moved to `backends/dsh-agent/worker.ts` (same two sites, the budget read from the deps).
+    'backends/dsh-agent/worker.ts: const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(deps.workerRunMaxMs)} ms`)) }, deps.workerRunMaxMs)',
+    'backends/dsh-agent/worker.ts: controller.abort(new TurnCancelled(cause))',
   ],
   // Forwards a reason decided elsewhere (the host's own abort, `failLive`'s TurnFailed, a worker prompt's cancel): the origin line is classified above.
   relay: [
@@ -89,6 +92,14 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
     'backends/claude-stream-json/index.ts: throw new TurnCancelled(causeOf(controller.signal.reason))',
     'backends/dsh-agent/index.ts: if (signal.aborted) throw new TurnCancelled(String(signal.reason))',
     'backends/dsh-agent/index.ts: if (signal.aborted) throw new TurnCancelled(String(signal.reason))',
+    // Design 011 S3: the forks' session objects forward the host's abort / cancel cause (the L9 `session.cancel`, the dispose paths' reasons);
+    // the dsh-agent fork's guard after a close relays the reason it was closed with.
+    'backends/claude-stream-json/fork.ts: const onLinked = (): void => { controller.abort(signal.reason) }',
+    'backends/claude-stream-json/fork.ts: if (controller.signal.aborted) throw new TurnCancelled(causeOf(controller.signal.reason))',
+    'backends/claude-stream-json/fork.ts: controller.abort(cause)',
+    'backends/claude-stream-json/fork.ts: for (const entry of own) entry.controller.abort(cause)',
+    'backends/cli-acp/index.ts: if (fork.conn === target.conn) fork.inflight?.abort(cause)',
+    'backends/dsh-agent/fork.ts: if (closed) throw new TurnCancelled(closedWith)',
     'turns/index.ts: state.controller.abort(reason)',
     'turns/index.ts: settlement = timedOut === undefined ? { kind: \'cancelled\', reason } : { kind: \'failed\', reason: timedOut }',
     // rooms settles what turn-finished brought; S3 reads the outcome from `receiptOutcomeOf` right before this line.
@@ -170,7 +181,8 @@ const SETTLE_SITES: Readonly<Record<SettleClass, readonly string[]>> = {
     "index.ts: await cancelDispatch(dispatchId, reason ?? '', 'cancelled')",
     "index.ts: await withStorageRetry(() => table.update(record.id, (current) => ({ ...current, state: 'unknown', settledAt: now(), reason: 'host restarted' })), retry)",
   ],
-  // failOpen (the error already reached the bot's tool / CLI call synchronously — a receipt would spin, WF7) and the structural cancelRoom / cancelBot (WF8).
+  // failOpen (the error already reached the bot's tool / CLI call synchronously — a receipt would spin, WF7), the structural cancelRoom / cancelBot (WF8),
+  // and the design 010 D4 cancel of a running tip before a follow-up round (user decision: silent, the bot learns from the new round's card and receipt).
   silent: [
     "index.ts: await withStorageRetry(() => table.update(id, (current) => ({ ...current, state: 'failed', settledAt: now(), reason })), retry)",
     "index.ts: await settleCard(table.get(id) as DispatchRecord, 'failed')",
@@ -178,6 +190,7 @@ const SETTLE_SITES: Readonly<Record<SettleClass, readonly string[]>> = {
     "index.ts: await failOpen(`worker open failed: ${error instanceof Error ? error.message : String(error)}`)",
     "index.ts: if (table.get(id)?.state === 'running') await failOpen(`dispatch start failed: ${error instanceof Error ? error.message : String(error)}`)",
     "index.ts: await cancelDispatch(record.id, reason, undefined).catch((error: unknown) => { log('dispatch.cancelFailed', { dispatchId: record.id, reason: String(error) }) })",
+    "follow-up.ts: internals.cancelDispatch(dispatchId, reason, undefined),",
   ],
   // Definitions and the writes / card patches inside them: the decision is at the call sites above.
   definition: [
@@ -195,12 +208,18 @@ const SETTLE_SITES: Readonly<Record<SettleClass, readonly string[]>> = {
 
 const SETTLE_LINE = /failOpen\(|settleWithoutReport\(|settleCard\(|cancelDispatch\(|const cancelDispatch = async|state: 'failed'|state: 'unknown'|state, settledAt|'succeeded' \? 'succeeded' : 'failed'/
 
+const DISPATCH_DIR = fileURLToPath(new URL('../../host/dispatch/', import.meta.url))
+
+/** Design 010 split the module into `index.ts` + `follow-up.ts`: every `.ts` file is read, each line prefixed with its file name. */
+const dispatchFiles = (): readonly string[] => readdirSync(DISPATCH_DIR).filter((name) => name.endsWith('.ts')).sort()
+
 test('every dispatch settlement in host/dispatch is one of: send a receipt / do not send / definition — a new path is undecided until it is listed', () => {
-  const source = readFileSync(new URL('../../host/dispatch/index.ts', import.meta.url), 'utf8')
-  const found = source.split('\n').filter((line) => SETTLE_LINE.test(line)).map((line) => `index.ts: ${line.trim()}`)
+  const found = dispatchFiles().flatMap((file) => readFileSync(path.join(DISPATCH_DIR, file), 'utf8').split('\n').filter((line) => SETTLE_LINE.test(line)).map((line) => `${file}: ${line.trim()}`))
   assertClassified(found, SETTLE_SITES)
-  // The cancel settlement is split by caller (DW3 / WF8): the structural cancelRoom / cancelBot pass no outcome, the human's own cancel passes 'cancelled'.
+  const source = dispatchFiles().map((file) => readFileSync(path.join(DISPATCH_DIR, file), 'utf8')).join('\n')
+  // The cancel settlement is split by caller (DW3 / WF8 / design 010 D4): the structural cancelRoom / cancelBot and a follow-up's cancel of the running tip pass no outcome, the human's own cancel passes 'cancelled'.
   assert.ok(SETTLE_SITES.silent.some((line) => line.includes('await cancelDispatch(record.id, reason, undefined)')))
+  assert.ok(SETTLE_SITES.silent.some((line) => line.startsWith('follow-up.ts:') && line.includes(', undefined)')), 'the D4 cancel of a follow-up is silent')
   assert.ok(SETTLE_SITES.send.some((line) => line.includes("cancelDispatch(dispatchId, reason ?? '', 'cancelled')")))
   // DW4: a failed worker_done wakes its bot through the receipt and owes the item no mail; success keeps the pump unchanged.
   assert.ok(source.includes("await notifyReceipt(record, state === 'failed' ? 'failed' : undefined)"))

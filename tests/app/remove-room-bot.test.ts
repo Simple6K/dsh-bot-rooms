@@ -343,6 +343,50 @@ describe('bots.remove (design 002 S5)', () => {
     }
   })
 
+  it('design 011 §4.4: every worktree the row names goes with the bot — the sessions the cap evicted included (not in the cache) — and before the row that names them', async () => {
+    const worktree = new FakeWorktree()
+    const h = await createAppHarness({ sessionRow: true, worktree, maxOpenSessions: 1 })
+    h.backend.reportSessions = 'open'
+    try {
+      const { facade } = h.app()
+      const bot = await facade.bots.create({ name: 'Ada' })
+      const roomA = await facade.rooms.create({ name: 'A', memberIds: [bot.id], replyMode: 'mentions', defaultWorkingDir: '/repo/a' })
+      const roomB = await facade.rooms.create({ name: 'B', memberIds: [bot.id], replyMode: 'mentions', defaultWorkingDir: '/repo/b' })
+      worktree.repos.set('/repo/a', '/repo/a')
+      worktree.repos.set('/repo/b', '/repo/b')
+      h.backend.script = () => 'ok'
+      const oneTurn = async (roomId: string) => {
+        await facade.rooms.post({ roomId, authorId: 'human', text: '@Ada hi', commandId: commandId() })
+        await waitFor(() => facade.turns.list(roomId).map((turn) => turn.state), (states) => states.length > 0 && states.every((state) => state === 'done'), 'done')
+      }
+      await oneTurn(roomA.id)
+      await oneTurn(roomB.id)
+      assert.ok(h.logs.some((entry) => entry.event === 'backend.sessionEvicted'), 'room A\'s session was evicted for B')
+      const [pathA, pathB] = worktree.prepares.map((prepared) => `${prepared.repo}/.agents/worktrees/${prepared.branch.replaceAll('/', '-')}`)
+      assert.deepEqual(h.app().storage.backends.get(bot.id)?.sessions.map((entry) => entry.worktreePath), [pathA, pathB])
+      assert.deepEqual(worktree.removals, [])
+      // Room A goes while its row write fails (after the commit point, R6): the entry stays, so its directory does — the
+      // evicted session is in no cache; only the row still knows the directory. Room B leaves normally.
+      const table = h.app().storage.backends
+      const update = table.update
+      table.update = (() => { throw new Error('disk gone') }) as typeof table.update
+      await facade.rooms.remove(roomA.id)
+      table.update = update
+      assert.deepEqual(worktree.removals, [], 'A\'s directory stayed: its entry does')
+      assert.deepEqual(h.app().storage.backends.get(bot.id)?.sessions.map((entry) => entry.worktreePath), [pathA, pathB], 'both entries are still there')
+      await facade.rooms.removeMember(roomB.id, bot.id)
+      assert.deepEqual(worktree.removals, [pathB], 'B\'s directory went with its entry')
+      assert.deepEqual(h.app().storage.backends.get(bot.id)?.sessions.map((entry) => entry.worktreePath), [pathA], 'A\'s entry is what the bot\'s removal still has')
+
+      await facade.bots.remove(bot.id)
+
+      assert.deepEqual(worktree.removals, [pathB, pathA], 'the evicted session\'s directory went by ROW, before the row did')
+      assert.equal(h.app().storage.backends.get(bot.id), undefined)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   it('BotInRoom still refuses and its message names the rooms; nothing is deleted then', async () => {
     const h = await createAppHarness()
     try {

@@ -4,7 +4,8 @@
  * approval resolvers. The scheduler delivers a reserved turn through `BotBackend` and reports the
  * outcome to the room executor through `enqueueSystem(turn-finished)`; the executor settles the turn
  * (terminal write, F9 resolver sweep, slot release) and appends the reply post. Nothing here is
- * awaited from inside an executor except the plain Facade methods.
+ * awaited from inside an executor except the plain Facade methods. Design 011: a busy trunk's next
+ * trigger becomes a fork line (`pump` decides through `lines.ts`, `fork.ts` delivers it).
  */
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import type { ApprovalOutcome } from '../../shared/protocol/enums.ts'
@@ -19,11 +20,14 @@ import type { BotsFacade, ReserveOptions, TurnsFacade, TurnSettlement } from '..
 import { newId } from '../ids.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type HistoryReader, type QuestionOutcome, type TurnActivityEvent, type TurnInput,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type GitWorktree, type HistoryReader, type QuestionOutcome, type TurnActivityEvent, type TurnInput,
 } from '../ports.ts'
 import { toTurn, turnKey, type DispatchRecord, type Storage, type TurnRecord } from '../storage/index.ts'
 import { withStorageRetry, type Sleeper, type RetryOptions } from '../storage/retry.ts'
 import { createActivityRing, type ActivityRing } from './activity.ts'
+import { createForkLines, type LineRef } from './fork.ts'
+import { lineDecisionOf, queuedReasonOf } from './lines.ts'
+import { createSessionWorktrees, type CwdPlan, type SessionEntry } from './worktree.ts'
 
 export interface MailInfo {
   readonly type: 'handoff' | 'handoff_result'
@@ -68,6 +72,18 @@ export interface TurnsDeps {
   readonly turnWallMaxMs?: number | undefined
   /** Design 003 R0: sessions open at once, plugin-wide (the plugin config `sessions.maxOpen`); default `LIMITS.sessionsOpenMax`, 0 = no limit. */
   readonly maxOpenSessions?: number | undefined
+  /**
+   * Design 011 F2: fork lines a busy (bot, room) may run next to its trunk (the plugin config `turns.maxForks`);
+   * default `LIMITS.turnForksMax`, `0` = never fork = the queueing of before the design. Read by `pump`'s line
+   * decision and by the board's `queuedReason`.
+   */
+  readonly maxForks?: number | undefined
+  /** Design 011 F3 / N7: the adapter a session's worktree is created through; absent → every session runs on the room directory, as before the design. */
+  readonly worktree?: GitWorktree | undefined
+  /** Design 011 §4.3: the (bot, room)'s row entry (`{ roomId, sessionId, worktreePath? }`), read at every session creation. */
+  readonly sessionEntryOf?: ((botId: string, roomId: string) => SessionEntry | undefined) | undefined
+  /** Design 011 §4.4: every entry of the bot's row — `forgetBot` removes their worktrees by row, cached or evicted (N7: an evicted session keeps id and worktree). */
+  readonly sessionEntriesOf?: ((botId: string) => readonly SessionEntry[]) | undefined
   readonly now?: (() => number) | undefined
   readonly sleep?: Sleeper | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
@@ -265,6 +281,17 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   /** F17 startup replay: at most `replayConcurrencyMax` replayed turns are in flight at once. */
   let replayQueue: Turn[] = []
   const replaying = new Set<string>()
+  /** Design 011 F2: fork lines per busy (bot, room); 0 = never fork (L4). */
+  const maxForks = deps.maxForks ?? LIMITS.turnForksMax
+  /**
+   * Design 011 N3: the line a turn was claimed on, for the board's 「分叉 n」 badge — host memory only, the record
+   * never has it (§10-1). Written at the pump's claim (trunk → delete, fork → set); freed with the 008 ring.
+   */
+  const lineOf = new Map<string, number>()
+  /** Design 011 N11: turns whose fork open was refused retryably — never forked again (the head would hot-loop). */
+  const forkRefused = new Set<string>()
+  /** Design 011 L2: keys whose backend refused a fork for good (unsupported); no fork attempt until the session is replaced. */
+  const forkless = new Map<string, string>()
 
   const recordOf = (operationId: string): TurnRecord | undefined => table.get(turnKey(operationId))
   const notify = (operationId: string, state: TurnState): void => {
@@ -275,6 +302,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         console.error(`bot-rooms.turns: listener failed for ${operationId}: ${String(error)}`)
       }
     }
+  }
+  /** Design 011 §4.1: a queued turn's `queuedReason` is derived when its entry is built, so a change of line state re-pushes it. */
+  const notifyQueued = (key: string): void => {
+    for (const turn of fifo.get(key) ?? []) if (recordOf(turn.operationId)?.state === 'reserved') notify(turn.operationId, 'reserved')
   }
   const releasePending = (count: number): void => {
     pending = Math.max(0, pending - count)
@@ -313,18 +344,21 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const catchUp = turn.context ?? ''
     // The roster the room rules list: every other member's full name (a removed member or room reads as none).
     const members = (deps.roomMembers(turn.roomId) ?? []).filter((memberId) => memberId !== turn.botId).map(botName)
+    // 分歧七: a delivery on a fork line opens with the fork preamble. At delivery time `lineOf` names exactly the fork
+    // deliveries (the pump writes it at the claim and deletes it when the same turn takes the trunk).
+    const fork = lineOf.has(turn.operationId)
     switch (turn.trigger.kind) {
       case 'post': {
         const post = deps.postOf(turn.trigger.postId)
         if (post === undefined) throw new BotRoomsError('InternalError', `post ${turn.trigger.postId} of turn ${turn.operationId} is gone`)
-        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body: buildTurnBody({ roomName, botName: name, original: messageOf(post), catchUp, quoted: quotedOf(post), members }) }
+        return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body: buildTurnBody({ roomName, botName: name, original: messageOf(post), catchUp, quoted: quotedOf(post), members, fork }) }
       }
       case 'handoff': {
         const post = deps.postOf(turn.trigger.fromPostId)
         if (post === undefined) throw new BotRoomsError('InternalError', `post ${turn.trigger.fromPostId} of turn ${turn.operationId} is gone`)
         const mail = deps.mailOf(turn.trigger.mailId)
         const body = buildTurnBody({
-          roomName, botName: name, original: messageOf(post), catchUp, members,
+          roomName, botName: name, original: messageOf(post), catchUp, members, fork,
           handoff: { requesterName: mail === undefined ? name : botName(mail.fromBotId), handoffId: turn.trigger.mailId },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
@@ -333,7 +367,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const mail = deps.mailOf(turn.trigger.mailId)
         const original: RoomMessage = { id: turn.trigger.mailId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: '', createdAt: now(), turns: [] }
         const body = buildTurnBody({
-          roomName, botName: name, original, catchUp: '', members,
+          roomName, botName: name, original, catchUp: '', members, fork,
           handoffRejected: { fromName: mail === undefined ? name : botName(mail.fromBotId), reason: mail?.reason },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp: '', body }
@@ -342,7 +376,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const wake = deps.wakeOf(turn.trigger.eventId)
         const original: RoomMessage = { id: turn.trigger.eventId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: wake?.note ?? '', createdAt: now(), turns: [] }
         const body = buildTurnBody({
-          roomName, botName: name, original, catchUp, members,
+          roomName, botName: name, original, catchUp, members, fork,
           wake: wake ?? { itemTitle: turn.trigger.eventId, itemStatus: 'working', note: '' },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
@@ -354,7 +388,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const sinceThen = receiptSinceThenOf(turn.trigger, recordOf(targetId))
         const original: RoomMessage = { id: turn.trigger.mailId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: '', createdAt: now(), turns: [] }
         const body = buildTurnBody({
-          roomName, botName: name, original, catchUp, members,
+          roomName, botName: name, original, catchUp, members, fork,
           handoffFailed: {
             targetName: mail === undefined ? turn.trigger.targetName : botName(mail.toBotId),
             outcome: turn.trigger.outcome,
@@ -373,7 +407,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const card = turn.trigger.cardPostId === undefined ? undefined : deps.postOf(turn.trigger.cardPostId)?.card
         const original: RoomMessage = { id: turn.trigger.dispatchId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: '', createdAt: now(), turns: [] }
         const body = buildTurnBody({
-          roomName, botName: name, original, catchUp, members,
+          roomName, botName: name, original, catchUp, members, fork,
           workerFailed: {
             dispatchId: turn.trigger.dispatchId,
             task: record?.task ?? '(record gone)',
@@ -597,6 +631,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const oldest = history.shift()
     if (oldest === undefined) return
     dropRing(oldest)
+    // Design 011 N3: the badge lives as long as the ring (E-5); the push below carries its absence.
+    lineOf.delete(oldest)
     flush(oldest)
   }
 
@@ -643,8 +679,16 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
 
   /* ------------------------------------------------------------------ backends */
 
-  /** The turn a sink request belongs to: the (bot, room) session's slot, else the request's own turn when it is one of this bot's. */
-  function ownerOf(botId: string, roomId: string, turnOpId: string): TurnRecord | undefined {
+  /**
+   * The turn a sink request belongs to: the (bot, room) session's slot, else the request's own turn when it is one of this bot's.
+   * A fork's sink (design 011 N6, `line`) owns its turn only: the trunk's slot is never asked, so an approval /
+   * question / activity of a fork line opens a card on that fork and nothing else.
+   */
+  function ownerOf(botId: string, roomId: string, turnOpId: string, line?: LineRef): TurnRecord | undefined {
+    if (line !== undefined) {
+      const own = recordOf(line.turnOpId)
+      return own === undefined || TERMINAL.includes(own.state) ? undefined : own
+    }
     const owner = slots.get(keyOf(botId, roomId))
     const ownerRecord = owner === undefined ? undefined : recordOf(owner)
     const named = turnOpId.length > 0 ? recordOf(turnOpId) : undefined
@@ -654,13 +698,13 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     return target === undefined || TERMINAL.includes(target.state) ? undefined : target
   }
 
-  function sinkFor(botId: string, roomId: string): BackendSink {
+  function sinkFor(botId: string, roomId: string, line?: LineRef): BackendSink {
     return {
       onStatus: (state: BackendStatus) => {
         if (state.kind === 'error') log('backend.status', { botId, reason: state.reason })
       },
       onApproval: (request) => {
-        const target = ownerOf(botId, roomId, request.turnOpId)
+        const target = ownerOf(botId, roomId, request.turnOpId, line)
         // F8: no live turn owns the request → fail closed (`unavailable`), never a default allow.
         if (target === undefined) return Promise.resolve('unavailable' as const)
         // The card id is minted here (turn-scoped, so two agents that both say "call-1" never share a card);
@@ -690,7 +734,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       },
       onQuestion: (request) => {
         // S2: the same ownership rule as an approval — the slot is the truth, the request's turnOpId only counts when it is this bot's.
-        const target = ownerOf(botId, roomId, request.turnOpId)
+        const target = ownerOf(botId, roomId, request.turnOpId, line)
         // Fail closed: no live turn owns the question → the agent is denied, never answered by a default.
         if (target === undefined) return Promise.resolve({ kind: 'denied', message: 'no live turn of this bot can take the question' } as const)
         const callId = request.callId.length > 0 ? `${target.operationId}#${request.callId}` : newId('ask')
@@ -724,7 +768,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         // The port is synchronous and must never throw into the adapter (K4): a bug here is logged, not propagated.
         try {
           // The session's slot is the owner (a request names no turn); a turn that already ended owns nothing (F9).
-          const target = ownerOf(botId, roomId, '')
+          const target = ownerOf(botId, roomId, '', line)
           if (target === undefined) return
           const state = runtime.get(target.operationId)
           if (state === undefined) {
@@ -745,6 +789,21 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const cwdOf = (bot: BotBackendInput['bot'], roomId: string): string | undefined => deps.roomDefaultWorkingDir(roomId) ?? bot.workingDirs[0]
 
   /**
+   * Design 011 §4.3: the session worktree seam — which cwd the next session of a (bot, room) runs on, the prepared
+   * worktrees whose id has not landed yet, and the directories that go with a replaced session. Built over the
+   * closures below (`closeThrough` / `forgetStored` are function declarations, so they are hoisted).
+   */
+  const worktrees = createSessionWorktrees({
+    worktree: deps.worktree,
+    log,
+    keyOf,
+    baseOf: cwdOf,
+    ...(deps.sessionEntryOf === undefined ? {} : { sessionEntryOf: deps.sessionEntryOf }),
+    isMember: (botId, roomId) => deps.roomMembers(roomId)?.includes(botId) === true,
+    forgetGeneration,
+  })
+
+  /**
    * Design 003 R0: makes one open slot. Past the cap the least recently used idle session — no turn of its
    * (bot, room) holds the slot — is closed (it resumes from its stored id next time); while every open
    * session is busy the open waits, and is woken by the next release (`freeSlot`, a closed session).
@@ -758,8 +817,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       if (recordOf(operationId)?.state !== 'reserved') return false
       // This open counts once: not yet registered on the first pass, in `opening` on the ones after an eviction.
       if (sessions.size + opening.size + (opening.has(key) ? 0 : 1) <= maxOpen) return true
+      // Design 011 L10: a session whose trunk is idle but that still runs a fork is not idle either.
       const victim = [...sessions]
-        .filter(([key]) => !slots.has(key))
+        .filter(([key]) => !slots.has(key) && forks.countOf(key) === 0)
         .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)[0]
       if (victim !== undefined) {
         const [key, cached] = victim
@@ -809,26 +869,44 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
    */
   async function openSession(bot: BotBackendInput['bot'], roomId: string, operationId: string): Promise<BackendSession | undefined> {
     const key = keyOf(bot.id, roomId)
-    const cwd = cwdOf(bot, roomId)
+    // Design 011 §4.3: the cwd of the next session — the room directory, or the session's worktree (one is prepared
+    // below when the row has none and the directory is inside a repository).
+    const plan = await worktrees.planOf(bot, roomId)
     const cached = sessions.get(key)
-    if (cached !== undefined && cached.cwd === cwd) {
+    // A `cwd` of `undefined` (a bot without any directory) is a cwd too: only a `prepare` plan has none yet.
+    if (cached !== undefined && plan.kind === 'cwd' && cached.cwd === plan.cwd) {
       cached.lastUsedAt = now()
       return cached.session
     }
-    // Design 003 F3: the room's directory (or the bot's own) changed since the session opened — it is dropped and
-    // opened again on the new cwd; the adapter restarts a session that cannot change directory in place.
-    if (cached !== undefined) sessions.delete(key)
+    // Design 003 F3 / 011 L16 / L17: the room's directory (or the bot's own, or its repository) changed since the session
+    // opened — it is dropped and opened again on the new cwd; the adapter restarts a session that cannot change
+    // directory in place. A session about to get a worktree, or whose old worktree lies in another repository, was
+    // deleted by hand, or belongs to a directory that left every repository, is closed through the adapter first: its
+    // process runs in a directory that is about to go (the stale entry goes with it).
+    if (cached !== undefined) {
+      sessions.delete(key)
+      if (plan.kind !== 'cwd') {
+        releaseCapacity()
+        // The old session closes before its directory can go (it runs in it), then the stale entry leaves — the row
+        // closure removes the directory of the entry it drops; without one (`onSessionClosed` absent) it is this module's.
+        await closeThrough(cached, plan.stale === undefined ? 'session worktree prepared' : 'session worktree replaced')
+        if (plan.stale !== undefined) {
+          await forgetStored(bot.id, roomId)
+          if (deps.onSessionClosed === undefined) await worktrees.remove(plan.stale)
+        }
+      }
+    }
     // One `open` per (bot, room) at a time (design 002 review; another room of the same bot opens its own, design 003): a turn cancelled while its session was still opening
     // gives its slot back before the adapter returns, so the pump may hand the bot its next turn to an `open`
-    // that is pending — two processes would be started and the first one orphaned. The next turn waits for
-    // the open in flight and takes the session it produces.
+    // that is pending — two processes would be started and the first one orphaned. The next turn waits for the
+    // open in flight and takes the session it produces.
     const pending = opening.get(key)
     if (pending !== undefined) {
       const session = await pending
       // The open in flight may have been abandoned (its own turn cancelled while it waited for a slot): this turn opens its own.
       if (session !== undefined) return session
     }
-    const run = openSessionOnce(bot, roomId, cwd, operationId)
+    const run = openSessionOnce(bot, roomId, plan, operationId)
     opening.set(key, run)
     const done = (): void => { opening.delete(key) }
     const released = (): void => {
@@ -843,12 +921,30 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     }
     void run.then((session) => {
       if (session === undefined) released()
-      else done()
+      else {
+        done()
+        // Design 011 L1: a turn queued while the trunk was opening waited on `trunkReady`; the session is here now,
+        // so the queue hears of it and the head is judged again (a fork, or the trunk itself when the slot is free).
+        notifyQueued(key)
+        pump(bot.id, roomId)
+      }
     }, released)
     return run
   }
 
-  async function openSessionOnce(bot: BotBackendInput['bot'], roomId: string, cwd: string | undefined, operationId: string): Promise<BackendSession | undefined> {
+  /**
+   * Design 011 §4.3: the cwd of a plan — a `prepare` plan's worktree is created here, before the open (the CLI
+   * archives transcripts per cwd, the session must be born inside it). `undefined` = the (bot, room) was forgotten
+   * meanwhile: the directory went back and no session may open.
+   */
+  const prepareWorktreeOf = async (bot: BotBackendInput['bot'], roomId: string, plan: CwdPlan): Promise<string | undefined> => {
+    if (plan.kind !== 'prepare') return plan.cwd
+    const key = keyOf(bot.id, roomId)
+    const made = await worktrees.prepare(key, bot, roomId, plan.root, forgetGeneration(key))
+    return made === undefined ? undefined : made.cwd
+  }
+
+  async function openSessionOnce(bot: BotBackendInput['bot'], roomId: string, plan: CwdPlan, operationId: string): Promise<BackendSession | undefined> {
     const backend = deps.backendFor(bot)
     if (backend === undefined) throw new BotRoomsError('BackendUnavailable', `no backend for agent kind '${bot.agent.kind}'`)
     const key = keyOf(bot.id, roomId)
@@ -856,8 +952,34 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       log('turn.openAbandoned', { operationId, botId: bot.id, roomId })
       return undefined
     }
-    const input: BotBackendInput = { bot, roomId, cwd }
-    for (;;) {
+    let current: CwdPlan = plan
+    let cwd: string | undefined
+    // `prepared` = this open made a directory it gives back when no session comes out of it (L25); a cwd on a worktree the
+    // row or the prepared table already knows is not this open's to remove.
+    let prepared = false
+    /** The plan's cwd — a `prepare` plan's worktree first. False = the (bot, room) was forgotten / the bot left while the directory was made and nothing may open. */
+    const makeWorktree = async (): Promise<boolean> => {
+      cwd = await prepareWorktreeOf(bot, roomId, current)
+      prepared = current.kind === 'prepare' && worktrees.isPrepared(key)
+      if (current.kind !== 'prepare' || cwd !== undefined) return true
+      // The directory went back. A turn still reserved for a member gets a fresh plan under the new generation (Y-4: otherwise it would wedge in its slot); anything else opens nothing.
+      if (disposed || deps.roomMembers(roomId)?.includes(bot.id) !== true || recordOf(operationId)?.state !== 'reserved') {
+        log('turn.openAbandoned', { operationId, botId: bot.id, roomId, reason: 'worktree discarded' })
+        return false
+      }
+      current = await worktrees.planOf(bot, roomId)
+      cwd = await prepareWorktreeOf(bot, roomId, current)
+      prepared = current.kind === 'prepare' && worktrees.isPrepared(key)
+      if (current.kind === 'prepare' && cwd === undefined) {
+        log('turn.openAbandoned', { operationId, botId: bot.id, roomId, reason: 'worktree discarded' })
+        return false
+      }
+      return true
+    }
+    if (!(await makeWorktree())) return undefined
+    // L13: the id + path write failed once — the session lives in the room directory from here on (one reopen, no attempt).
+    let fallback = false
+    outer: for (;;) {
       // The generation this open starts under: a forget during it makes the result a late open (below).
       const generation = forgetGeneration(key)
       const delays = LIMITS.backendOpenRetryDelaysMs
@@ -865,11 +987,27 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       let session: BackendSession | undefined
       for (;;) {
         try {
-          session = await backend.open(input, sinkFor(bot.id, roomId))
+          session = await backend.open({ bot, roomId, cwd }, sinkFor(bot.id, roomId))
           break
         } catch (error) {
           const retryable = error instanceof BackendOpenError && error.retryable
           if (!retryable || attempt >= delays.length) {
+            if (prepared && !worktrees.isPrepared(key) && !fallback) {
+              // Design 011 L13 (dsh-agent / cli-acp shape): the id landed inside `open`, the row write failed, the adapter
+              // closed the session it just made and `worktreeRecordFailed` already gave the directory back — the open is
+              // redone once on the room directory and the turn is delivered as usual (no attempt counted).
+              fallback = true
+              prepared = false
+              cwd = cwdOf(bot, roomId)
+              log('session.worktreeFallback', { botId: bot.id, roomId, operationId, reason: String(error) })
+              continue outer
+            }
+            // Design 011 L25: the first open failed and no session exists — the directory goes back; the next trigger prepares
+            // a new one (a new short id, a new branch; the old branch stays, F3).
+            if (prepared) {
+              prepared = false
+              await worktrees.discard(key, 'backend open failed')
+            }
             log('backend.failed', { botId: bot.id, attempt, reason: String(error) })
             throw error
           }
@@ -891,12 +1029,20 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       if (session !== undefined) await closeThrough({ session, botId: bot.id, roomId, cwd, lastUsedAt: now() }, 'session forgotten')
       // dsh-agent / cli-acp write their session id inside `open`: the entry the forget ran before is removed again (a no-op for stream-json).
       await forgetStored(bot.id, roomId)
+      // Design 011 L25: a worktree this open prepared for a session that is now late goes back with it.
+      if (prepared) {
+        prepared = false
+        await worktrees.discard(key, 'session forgotten')
+      }
       // Not `reserved` any more (cancelled by C2 meanwhile): nothing is delivered, the caller returns like a
       // `markDelivered` that yielded and the next turn waiting on this open opens its own session. The open's
       // capacity goes back in `openSession` once this promise settles and it stops counting.
       if (disposed || recordOf(operationId)?.state !== 'reserved') return undefined
       // Still `reserved` (reserved after C2): `pump` already put this turn in `slots`, and nobody else would
-      // settle or free it — so it opens again under the new generation and is delivered as usual.
+      // settle or free it — so it opens again under the new generation and is delivered as usual, on the cwd the
+      // replaced (bot, room) now deserves (a fresh worktree when it has none; design 011 §4.3).
+      current = await worktrees.planOf(bot, roomId)
+      if (!(await makeWorktree())) return undefined
     }
   }
 
@@ -941,23 +1087,34 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     })
   }
 
-  async function deliver(turn: Turn): Promise<void> {
+  /**
+   * Steps ① of a delivery, shared by the trunk (`deliver`) and a fork (`fork.ts`, design 011 §4.2): the guards that
+   * end a turn before any session is touched. False = the turn ended undelivered.
+   */
+  async function guarded(turn: Turn): Promise<boolean> {
     const bot = deps.bots.get(turn.botId)
     if (bot === undefined) {
       await endUndelivered(turn, { kind: 'failed', reason: 'bot removed' }, true)
-      return
+      return false
     }
     // I20 holds until delivery: a member removed after the reservation keeps no claim on the room.
     const members = deps.roomMembers(turn.roomId)
     if (members === undefined || !members.includes(turn.botId)) {
       await endUndelivered(turn, { kind: 'cancelled', reason: members === undefined ? 'room removed' : 'bot left the room' }, false)
-      return
+      return false
     }
     // Design 009 K11 (N6): a history clear does not run through the executor, so a system turn reserved between its C2 and C5 (or after a clear) is caught only here — at delivery, before a session opens, the clear point is certain to exist.
     if (turn.trigger.kind !== 'post' && underClearPoint(turn.roomId, turn.trigger)) {
       await endUndelivered(turn, { kind: 'cancelled', reason: 'history cleared' }, false)
-      return
+      return false
     }
+    return true
+  }
+
+  async function deliver(turn: Turn): Promise<void> {
+    if (!(await guarded(turn))) return
+    const bot = deps.bots.get(turn.botId)
+    if (bot === undefined) return
     let session: BackendSession | undefined
     try {
       session = await openSession(bot, turn.roomId, turn.operationId)
@@ -968,6 +1125,15 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     }
     // The turn ended while it waited for a session slot: `settle` freed its slot already, nothing runs.
     if (session === undefined) return
+    await deliverThrough(turn, session, () => { freeSlot(keyOf(turn.botId, turn.roomId), turn.operationId) })
+  }
+
+  /**
+   * Steps ④–⑥ of a delivery (design 011 §4.2: the trunk and a fork are the same here — `markDelivered` is one
+   * call, the record never learns the line). `release` hands the line back once the delivery has left the adapter
+   * and the turn is terminal or gone (a turn still `delivered` keeps its line until the executor settles it).
+   */
+  async function deliverThrough(turn: Turn, session: BackendSession, release: () => void): Promise<void> {
     if (!(await markDelivered(turn))) return
     const controller = new AbortController()
     const deliveredAt = now()
@@ -1006,8 +1172,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     // a second delivery of the same bot until the first has returned (stream-json's in-flight guard,
     // cli-acp's prompt), so the slot passes on only now that this delivery has really left.
     if (!disposed && (current === undefined || TERMINAL.includes(current.state))) {
-      const key = keyOf(turn.botId, turn.roomId)
-      freeSlot(key, turn.operationId)
+      release()
       pump(turn.botId, turn.roomId)
     }
     // An aborted turn of a disposing plugin has no executor to report to any more; neither has a turn
@@ -1021,38 +1186,108 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     })
   }
 
+  /** Design 011 L5 / the trunk's own crash path: a delivery that threw outside its mapping ends `failed`, its line goes back through `settle`. */
+  const onDeliveryCrash = (turn: Turn) => async (error: unknown): Promise<void> => {
+    if (disposed) return
+    console.error(`bot-rooms.turns: delivery of ${turn.operationId} crashed: ${String(error)}`)
+    // The turn may have crashed before or after `markDelivered`; `settle` releases only a still-reserved one.
+    // A crash skipped the delivery's own clean-up, so the runtime entry goes here — `settle` would
+    // otherwise take the turn for a delivery still inside the adapter and keep the slot for it.
+    const crashed = runtime.get(turn.operationId)
+    if (crashed?.timer !== undefined) clearTimeout(crashed.timer)
+    // §4.1 ⑥: a crashed delivery ends its turn — lines still running close as failed (F12), with the time so far.
+    if (crashed !== undefined) {
+      const at = now()
+      freezeRing(turn.operationId, at - crashed.deliveredAt - pausedMsOf(crashed, at), false)
+    }
+    runtime.delete(turn.operationId)
+    const reason = String(error)
+    try {
+      await settle(turn.operationId, { kind: 'failed', reason }, { countAttempt: true })
+      if (!disposed) await deps.enqueueSystem(turn.roomId, { type: 'turn-finished', roomId: turn.roomId, turnOpId: turn.operationId, error: reason, state: 'failed' })
+    } catch (nested) {
+      console.error(`bot-rooms.turns: settle failed: ${String(nested)}`)
+    }
+  }
+
+  /** Design 011 L2 / L9 / M-44: a fork turn that could not run goes back to the head of its FIFO, still `reserved`; the caller pumps (the refusal mark keeps the pump from re-forking). */
+  const requeueHead = (turn: Turn): void => {
+    const key = keyOf(turn.botId, turn.roomId)
+    const queue = fifo.get(key)
+    if (queue === undefined) fifo.set(key, [turn])
+    else queue.unshift(turn)
+  }
+
+  /** Design 011 N1: a fork line goes back here (the fork table is `fork.ts`'s); the waiting turns re-read their reason. */
+  const releaseFork = (key: string, operationId: string): void => {
+    if (forks.free(key, operationId)) notifyQueued(key)
+  }
+
+  const forks = createForkLines({
+    log, keyOf, recordOf,
+    botOf: (botId) => deps.bots.get(botId),
+    backendOf: (botId) => {
+      const bot = deps.bots.get(botId)
+      return bot === undefined ? undefined : deps.backendFor(bot)
+    },
+    trunkOf: (key) => sessions.get(key),
+    trunkReadyOf: (key) => sessions.has(key) && !opening.has(key),
+    forgetGeneration,
+    sinkFor,
+    guarded,
+    deliverThrough,
+    requeueHead,
+    notifyQueued,
+    pump,
+    maxForks,
+    maxOpen,
+    forkRefused,
+    forkless,
+  })
+
+  /**
+   * Design 011 §4.1 / F1: claim as much as the lines allow, in FIFO order, and re-push the queue after every claim —
+   * a claim changes what every turn still waiting reads (the new head may fork onto the next free line; the rest
+   * read `lines-full` / `trunk-busy`), so the loop goes on until the head can only wait. It stops by itself: each
+   * round either returns or takes one turn off the queue, and the fork count is bounded by `maxForks`.
+   */
   function pump(botId: string, roomId: string): void {
     const key = keyOf(botId, roomId)
-    if (slots.has(key)) return
     const queue = fifo.get(key)
     if (queue === undefined) return
-    while (queue.length > 0) {
+    for (;;) {
+      if (slots.has(key)) {
+        // The trunk is busy — the head becomes a fork line or waits with its reason; it never steps aside for a later
+        // turn that could fork (分歧十三), so FIFO order holds for the trunk too.
+        const head = queue[0]
+        if (head === undefined) return
+        const record = recordOf(head.operationId)
+        // A finished / replayed head is dropped like the trunk path does below.
+        if (record === undefined || record.state !== 'reserved') {
+          queue.shift()
+          continue
+        }
+        const decision = lineDecisionOf(forks.decisionInputOf(botId, roomId, record.operationId))
+        if (decision.kind !== 'fork') return
+        queue.shift()
+        forks.claim(key, record.operationId, decision.n)
+        lineOf.set(record.operationId, decision.n)
+        log('turn.forkClaimed', { operationId: record.operationId, botId, roomId, line: decision.n })
+        notifyQueued(key)
+        void forks.deliverFork(toTurn(record), decision.n).catch(onDeliveryCrash(toTurn(record)))
+        continue
+      }
       const turn = queue.shift()
       if (turn === undefined) return
       const record = recordOf(turn.operationId)
       // Second-dequeue protection (F17): a replayed or already finished turn is dropped, not re-delivered.
       if (record === undefined || record.state !== 'reserved') continue
       slots.set(key, turn.operationId)
-      void deliver(toTurn(record)).catch((error: unknown) => {
-        if (disposed) return
-        console.error(`bot-rooms.turns: delivery of ${turn.operationId} crashed: ${String(error)}`)
-        // The turn may have crashed before or after `markDelivered`; `settle` releases only a still-reserved one.
-        // A crash skipped the delivery's own clean-up, so the runtime entry goes here — `settle` would
-        // otherwise take the turn for a delivery still inside the adapter and keep the slot for it.
-        const crashed = runtime.get(turn.operationId)
-        if (crashed?.timer !== undefined) clearTimeout(crashed.timer)
-        // §4.1 ⑥: a crashed delivery ends its turn — lines still running close as failed (F12), with the time so far.
-        if (crashed !== undefined) {
-          const at = now()
-          freezeRing(turn.operationId, at - crashed.deliveredAt - pausedMsOf(crashed, at), false)
-        }
-        runtime.delete(turn.operationId)
-        const reason = String(error)
-        void settle(turn.operationId, { kind: 'failed', reason }, { countAttempt: true })
-          .then(() => (disposed ? undefined : deps.enqueueSystem(turn.roomId, { type: 'turn-finished', roomId: turn.roomId, turnOpId: turn.operationId, error: reason, state: 'failed' })))
-          .catch((nested: unknown) => { console.error(`bot-rooms.turns: settle failed: ${String(nested)}`) })
-      })
-      return
+      // N3: the trunk claim forgets an earlier fork line of the same operationId (a retried fork runs as the trunk).
+      lineOf.delete(turn.operationId)
+      // The turn behind the new trunk now waits behind a busy one: its reason is pushed, and judged as a fork next round.
+      notifyQueued(key)
+      void deliver(toTurn(record)).catch((error: unknown) => { void onDeliveryCrash(turn)(error) })
     }
   }
 
@@ -1087,8 +1322,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       runtime.delete(record.operationId)
     }
     freeSlot(keyOf(record.botId, record.roomId), record.operationId)
+    releaseFork(keyOf(record.botId, record.roomId), record.operationId)
     answerCardsOf(record.operationId)
     dropRing(record.operationId)
+    // Design 011 N3 / N11: the line and the refusal mark are this process's, like the ring.
+    lineOf.delete(record.operationId)
+    forkRefused.delete(record.operationId)
     if (record.state === 'reserved') releasePending(1)
   }
 
@@ -1134,7 +1373,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       throw error
     }
     if (!written) return
-    if (reserved) releasePending(1)
+    if (reserved) {
+      releasePending(1)
+      // A turn that ends `reserved` never ran on any line: a fork claimed whose open was refused (L2) and was then cancelled
+      // keeps no 「分叉 n」 badge — a delivered one keeps it until its ring goes (N3 / §4.6).
+      lineOf.delete(operationId)
+    }
     answerCardsOf(operationId)
     // §4.1 ⑥ / F11: only a settlement that beat the delivery's return (cancelRoom / cancelBot) still finds running
     // lines — they close as failed here; the `ranMs` a done turn got in `deliver` is kept. A pending push dies
@@ -1150,6 +1394,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     // delivery that left meanwhile is the one that released the slot itself.
     if (runtime.has(operationId)) return
     freeSlot(keyOf(record.botId, record.roomId), operationId)
+    // Design 011 N1 / N11: a fork line goes back with its turn's settlement (a fork still inside the adapter keeps
+    // it until `deliverThrough` returns, like the slot above); the turn's refusal mark ends with the turn.
+    releaseFork(keyOf(record.botId, record.roomId), operationId)
+    forkRefused.delete(operationId)
     pump(record.botId, record.roomId)
   }
 
@@ -1229,9 +1477,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     pendingCount: () => pending,
     slotOf: (botId, roomId) => slots.get(keyOf(botId, roomId)),
     hasPending: (botId, roomId) => {
-      if (roomId !== undefined) return slots.has(keyOf(botId, roomId)) || (fifo.get(keyOf(botId, roomId))?.length ?? 0) > 0
+      if (roomId !== undefined) return slots.has(keyOf(botId, roomId)) || forks.countOf(keyOf(botId, roomId)) > 0 || (fifo.get(keyOf(botId, roomId))?.length ?? 0) > 0
       // Without a room: any room of the bot (the keys are the pair, so a prefix scan is exact).
       for (const key of slots.keys()) if (key.startsWith(BOT_PREFIX(botId))) return true
+      for (const key of forks.keys()) if (key.startsWith(BOT_PREFIX(botId))) return true
       for (const [key, queue] of fifo) if (key.startsWith(BOT_PREFIX(botId)) && queue.length > 0) return true
       return false
     },
@@ -1298,7 +1547,13 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         queue.push(turn)
       }
       // One pump per (bot, room): a bot's rooms are delivered in parallel (design 003 N3).
-      for (const turn of turns) if (turn.state === 'reserved') pump(turn.botId, turn.roomId)
+      for (const turn of turns) {
+        if (turn.state !== 'reserved') continue
+        pump(turn.botId, turn.roomId)
+        // Design 011 F7: the `reserved` event of `reserve` went out before this push, so a turn the pump just
+        // left queued (its trunk busy) tells its reason only now; a forked head is out of the FIFO and silent here.
+        notifyQueued(keyOf(turn.botId, turn.roomId))
+      }
     },
 
     addPending(count) {
@@ -1346,6 +1601,48 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     // the turn ended (N5), absent for a turn that never signalled, was evicted (N7) or predates this process (N3).
     activityOf: (operationId) => activity.get(operationId)?.ring.snapshot(),
     updatedAtOf: (operationId) => recordOf(operationId)?.updatedAt,
+    /**
+     * Design 011 N3 / F7: the line-dependent keys of a board entry, read from memory at push time. A `reserved` turn
+     * behind a busy trunk carries its `queuedReason` (a fork turn is claimed before it is delivered, so a reserved
+     * entry never carries `fork`); a delivered or terminal one carries `fork` when it runs on a fork line. Neither
+     * after a restart (§10-1).
+     */
+    lineOf: (operationId) => {
+      const record = recordOf(operationId)
+      if (record === undefined) return undefined
+      if (record.state !== 'reserved') return lineOf.has(operationId) ? { fork: lineOf.get(operationId) } : undefined
+      const key = keyOf(record.botId, record.roomId)
+      if (!slots.has(key)) return undefined
+      // A reserved turn outside the FIFO is not waiting behind anything: it is being pushed (reserve notifies before
+      // `pushFifo`) or claimed as a fork whose open is in flight — no reason to show either way.
+      const queue = fifo.get(key) ?? []
+      if (!queue.some((turn) => turn.operationId === operationId)) return undefined
+      const head = queue.find((turn) => recordOf(turn.operationId)?.state === 'reserved')?.operationId === operationId
+      const reason = queuedReasonOf({ ...forks.decisionInputOf(record.botId, record.roomId, operationId), head })
+      return reason === undefined ? undefined : { queuedReason: reason }
+    },
+
+    // Design 011 N7 / L13: the prepared-worktree window `host/session-row.ts` closes when the session id lands.
+    preparedWorktreeOf: (botId, roomId) => worktrees.preparedOf(botId, roomId),
+    worktreeRecorded: (botId, roomId) => { worktrees.recorded(botId, roomId) },
+    // Design 011 L1: the trunk's id landed in the row (`onSession`) — for stream-json that is what makes the trunk forkable
+    // (`forkReady`), so the queue behind it is re-pushed and judged again instead of waiting for the trunk's turn to end.
+    sessionIdLanded: (botId, roomId) => {
+      notifyQueued(keyOf(botId, roomId))
+      pump(botId, roomId)
+    },
+    async worktreeRecordFailed(botId, roomId) {
+      const key = keyOf(botId, roomId)
+      // The session (stream-json's, whose id lands inside its first delivery) must not run on in the directory that goes.
+      const cached = sessions.get(key)
+      if (cached !== undefined) {
+        sessions.delete(key)
+        releaseCapacity()
+        await closeThrough(cached, 'session worktree discarded')
+      }
+      await worktrees.forget(key, 'session record failed')
+      worktrees.refuse(key)
+    },
 
     subscribe(listener) {
       listeners.add(listener)
@@ -1459,17 +1756,36 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       // Design 008 §4.1 ⑧ / F17: the bot's summaries go with it. `forgetSession` (removeMember, clearHistory) keeps
       // them on purpose — the folded-away replies keep their summaries, bounded by the LRU and gone on restart.
       for (const [operationId, entry] of [...activity]) if (entry.botId === botId) dropRing(operationId)
+      // Design 011: the bot's line marks go the same way, and its keys are no longer `forkless` (the next session re-probes).
+      for (const record of table.list()) {
+        if (record.botId !== botId) continue
+        lineOf.delete(record.operationId)
+        forkRefused.delete(record.operationId)
+      }
+      for (const key of [...forkless.keys()]) if (key.startsWith(BOT_PREFIX(botId))) forkless.delete(key)
+      // Design 011 §4.4: the bot's worktrees go BY ROW — every entry's `worktreePath`, the sessions the cap evicted
+      // included (they are not in `sessions` above; N7 keeps their id and directory). Runs before `backends.forgetBot`
+      // deletes the row (`host/app` `afterRemove`). A prepared worktree of an open still in flight goes too.
+      for (const entry of deps.sessionEntriesOf?.(botId) ?? []) {
+        if (entry.worktreePath !== undefined) await worktrees.remove(entry.worktreePath)
+      }
+      await worktrees.forgetWhere((key) => key.startsWith(BOT_PREFIX(botId)), 'bot removed')
     },
 
     async forgetSession(botId, roomId) {
       const key = keyOf(botId, roomId)
+      // Design 011 L2: a replaced session probes forking again.
+      forkless.delete(key)
       // Design 004 §4.2: whether or not a session is cached, an open in flight for this key is forgotten too.
       forget(key)
       const cached = sessions.get(key)
       sessions.delete(key)
       releaseCapacity()
       if (cached !== undefined) await closeThrough(cached, 'session closed')
+      // The row entry leaves first (its directory goes with it through the row closure, Z-1); then this module's own
+      // prepared worktree of the key, if the id never landed. A replaced session gets a fresh worktree (design 011 §4.3).
       await forgetStored(botId, roomId)
+      await worktrees.forget(key, 'session replaced')
     },
 
     async forgetRoom(roomId) {
@@ -1487,8 +1803,17 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         if (key.endsWith(`\u0000${roomId}`)) forget(key)
       }
       for (const botId of botIds) await forgetStored(botId, roomId)
+      // Design 011 §4.3: every key of the room forgets its prepared worktree (an open still in flight) and its marks.
+      await worktrees.forgetWhere((key) => key.endsWith(`\u0000${roomId}`), 'room removed')
       // Design 008 §4.1 ⑧ / F17: every ring of the room goes with it, whatever bot holds it.
       for (const [operationId, entry] of [...activity]) if (entry.roomId === roomId) dropRing(operationId)
+      // Design 011: the room's line marks and its keys' `forkless` go the same way.
+      for (const record of table.list()) {
+        if (record.roomId !== roomId) continue
+        lineOf.delete(record.operationId)
+        forkRefused.delete(record.operationId)
+      }
+      for (const key of [...forkless.keys()]) if (key.endsWith(`\u0000${roomId}`)) forkless.delete(key)
     },
 
     get: (operationId) => {
@@ -1575,6 +1900,15 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       // Design 008 N3 / F16: the rings are this process's only — their pending pushes die with them.
       for (const operationId of [...activity.keys()]) dropRing(operationId)
       historyOf.clear()
+      // Design 011: the fork lines, the badges and the refusal marks are memory too (a fork still inside its adapter
+      // ends with the abort above; its line is nobody's to take any more).
+      forks.clear()
+      lineOf.clear()
+      forkRefused.clear()
+      forkless.clear()
+      // Design 011 §4.6: the prepared-worktree window and the per-directory marks are this process's; a directory whose
+      // id never landed is the startup sweep's (§4.4 ③), nothing is removed here.
+      worktrees.dispose()
     },
   }
 

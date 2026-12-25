@@ -277,6 +277,8 @@ export const DispatchDtoSchema = z.object({
   startedAt: ms,
   settledAt: ms.optional(),
   reason: z.string().optional(),
+  /** Design 010: the previous round's dispatch id; absent = round 1 (the client derives round / tip / chain from it). */
+  followUpOf: id.optional(),
 })
 export type DispatchDto = z.infer<typeof DispatchDtoSchema>
 
@@ -340,6 +342,17 @@ export const TurnBoardEntryDtoSchema = z.object({
   catchUpBytes: z.number().int().nonnegative().optional(),
   /** Design 008 K6: the turn's activity ring, live while delivered and frozen once terminal; absent when the turn never signalled. */
   activity: TurnActivityDtoSchema.optional(),
+  /**
+   * Design 011 N3: the fork line the turn runs on (1..`turns.maxForks`). Host memory only (`lineOf`), never on the
+   * record: absent on a trunk turn, on a reserved entry and on every entry after a restart.
+   */
+  fork: z.number().int().positive().optional(),
+  /**
+   * Design 011 F7: why a reserved turn still waits while its bot is busy — `lines-full` (every fork taken), `no-fork`
+   * (the backend cannot fork), `trunk-busy` (the trunk session is not ready to fork from yet). Derived by the host
+   * from memory at every push, never stored; absent while the turn is not queued behind a busy trunk.
+   */
+  queuedReason: z.enum(['lines-full', 'no-fork', 'trunk-busy']).optional(),
 })
 export type TurnBoardEntryDto = z.infer<typeof TurnBoardEntryDtoSchema>
 

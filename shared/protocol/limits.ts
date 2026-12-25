@@ -56,6 +56,13 @@ export const LIMITS = {
   /** Design 008 N7: rings kept per (bot, room) in host memory, the least recently created evicted first. */
   turnActivityHistoryMax: 10,
   /**
+   * Design 011 F2: fork lines a busy (bot, room) may run next to its trunk (the user's "3 lines" = trunk + 2); the plugin
+   * config `turns.maxForks` overrides it, `0` there = never fork = today's queueing (the rollback switch).
+   */
+  turnForksMax: 2,
+  /** Design 011 §3: the most `turns.maxForks` may be configured to; the wire schema and the config read the same number. */
+  turnForksHardMax: 8,
+  /**
    * Design 009 K5 / DW10: failure-receipt turn bodies are bounded — the reason (both links, code units), the last
    * activity steps of a failed hand-off turn (each already ≤ `turnActivityTextMax`), and the worker-card steps (each
    * cut to `workerReceiptStepMax`); the task reuses `itemTitleMax`.
@@ -65,6 +72,15 @@ export const LIMITS = {
   workerReceiptStepsMax: 5,
   workerReceiptStepMax: 200,
   workerRunMaxMs: 2 * 3600_000,
+  /**
+   * Design 010 D5: rounds one follow-up lineage may have (round 1 + 4 revisions); the plugin config `workers.followUpRoundsMax`
+   * overrides it. A lineage one round longer is still read (and refused as over the limit); anything deeper is corrupt (N5).
+   */
+  workerFollowUpRoundsMax: 5,
+  /** Design 010 §4.2: `git log --oneline <base>..HEAD` lines `prev-round` returns; steps reuse `workerReceiptStepsMax` / `workerReceiptStepMax`. */
+  workerPrevRoundCommitsMax: 20,
+  /** Design 010 L13: how long a follow-up waits for the previous round's execution to end before opening the new worker anyway. */
+  workerRetireWaitMs: 10_000,
   memoryQueueMax: 16,
   memoryRetryDelaysMs: [1_000, 3_000, 9_000] as const,
   mailRetryMax: 5,

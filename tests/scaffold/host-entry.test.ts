@@ -23,7 +23,8 @@ interface HostPlugin {
 
 interface ConfigShape {
   readonly sessions: { readonly maxOpen: number }
-  readonly turns: { readonly maxWallMs: number }
+  readonly turns: { readonly maxWallMs: number; readonly maxForks: number }
+  readonly workers: { readonly followUpRoundsMax: number }
 }
 
 // lib/ is build output without declarations; a computed specifier keeps the import untyped.
@@ -111,6 +112,31 @@ test('the config schema defaults turns.maxWallMs to the LIMITS ceiling, keeps a 
   assert.throws(() => plugin.Config!({ turns: { maxWallMs: Number.POSITIVE_INFINITY } }), /2147483647/u, 'Infinity is refused like any other over-bound value')
 })
 
+test('the config schema defaults turns.maxForks to LIMITS (design 011 F2), keeps a user value (0 = never fork) and refuses more than the hard max', () => {
+  const defaults = plugin.Config!({})
+  assert.equal(defaults.turns.maxForks, LIMITS.turnForksMax)
+  assert.equal(defaults.turns.maxForks, 2, 'trunk + 2 fork lines = the user\'s 3 lines')
+  assert.equal(defaults.turns.maxWallMs, LIMITS.turnWallMaxMs, 'the other key of the section is unchanged')
+  assert.equal(plugin.Config!({ turns: {} }).turns.maxForks, LIMITS.turnForksMax, 'an empty section gets the default')
+  assert.equal(plugin.Config!({ turns: { maxForks: 0 } }).turns.maxForks, 0, '0 is the rollback switch: never fork, queue as before')
+  assert.equal(plugin.Config!({ turns: { maxForks: LIMITS.turnForksHardMax } }).turns.maxForks, LIMITS.turnForksHardMax, 'the hard max itself is kept')
+  assert.throws(() => plugin.Config!({ turns: { maxForks: LIMITS.turnForksHardMax + 1 } }), /8/u, 'one over the hard max is refused')
+  assert.throws(() => plugin.Config!({ turns: { maxForks: -1 } }), 'a negative count is refused')
+  assert.throws(() => plugin.Config!({ turns: { maxForks: Number.POSITIVE_INFINITY } }))
+})
+
+test('the config schema defaults workers.followUpRoundsMax to LIMITS (design 010 D5), keeps a user value and refuses anything under one round', () => {
+  const defaults = plugin.Config!({})
+  assert.equal(defaults.workers.followUpRoundsMax, LIMITS.workerFollowUpRoundsMax)
+  assert.equal(defaults.workers.followUpRoundsMax, 5)
+  assert.equal(defaults.sessions.maxOpen, LIMITS.sessionsOpenMax, 'the other sections are unchanged')
+  assert.equal(plugin.Config!({ workers: { followUpRoundsMax: 2 } }).workers.followUpRoundsMax, 2)
+  assert.equal(plugin.Config!({ workers: {} }).workers.followUpRoundsMax, LIMITS.workerFollowUpRoundsMax, 'an empty section gets the default')
+  // The limit cannot be switched off through 0 (a lineage with no rounds at all would refuse every follow-up).
+  assert.throws(() => plugin.Config!({ workers: { followUpRoundsMax: 0 } }))
+  assert.throws(() => plugin.Config!({ workers: { followUpRoundsMax: -1 } }))
+})
+
 test('apply registers the load marker, then the app effect (liveness + CLI routes even without storage) and logs the outage', async () => {
   await withFakeHost(async (host) => {
     const { ctx, logs, errors, effects, routes, tokenFile } = host
@@ -122,7 +148,7 @@ test('apply registers the load marker, then the app effect (liveness + CLI route
     await waitFor(() => logs.map((entry) => entry[0]), (events) => events.includes('bot-rooms.routes.registered'), 'routes registered', 5_000)
     assert.ok(routes.includes('/dsh-bot-rooms/api/ping') && routes.includes('/dsh-bot-rooms/api/events'))
     assert.equal(routes.includes('/dsh-bot-rooms/api/cmd'), false, 'no Facade routes without storage')
-    assert.equal(routes.filter((path) => path.startsWith('/dsh-bot-rooms/cli/')).length, 8, 'the eight CLI verbs (prompt and dispatch included) are registered without the Facade')
+    assert.equal(routes.filter((path) => path.startsWith('/dsh-bot-rooms/cli/')).length, 10, 'the ten CLI verbs (prompt, dispatch and design 010\'s two included) are registered without the Facade')
     assert.ok(errors.some((entry) => entry[0] === 'bot-rooms.storage.unavailable'))
     // The token file exists for the whole run, owner-only, and its token never reaches a log line.
     assert.ok(existsSync(tokenFile), 'cli.json is written under $DSH_HOME')

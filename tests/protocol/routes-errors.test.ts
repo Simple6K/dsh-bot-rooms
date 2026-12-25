@@ -14,7 +14,7 @@ test('naming prefixes follow the locked product decisions', () => {
   assert.equal(TOOL_NAME_PREFIX, 'bot-rooms_')
   assert.equal(TAB_ITEMS_ID, 'dsh-bot-rooms:items')
   assert.equal(TAB_MEMBERS_ID, 'dsh-bot-rooms:members')
-  assert.deepEqual(CLI_VERBS, ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply', 'prompt', 'dispatch'])
+  assert.deepEqual(CLI_VERBS, ['worker-done', 'item-update', 'item-ask', 'progress', 'memory-write', 'handoff-reply', 'prompt', 'dispatch', 'dispatch-follow-up', 'prev-round'])
 })
 
 test('route helpers build the absolute paths the browser passes through hostRouteUrl', () => {
@@ -23,6 +23,9 @@ test('route helpers build the absolute paths the browser passes through hostRout
   assert.equal(resourceUrl({ kind: 'post', roomId: 'r1', beforeSeq: 200, limit: 50 }), '/dsh-bot-rooms/api/resource?kind=post&roomId=r1&beforeSeq=200&limit=50')
   assert.equal(resourceUrl({ kind: 'item', id: 'i1' }), '/dsh-bot-rooms/api/resource?kind=item&id=i1')
   assert.equal(cliRoutePath('worker-done'), '/dsh-bot-rooms/cli/worker-done')
+  // Design 010: the two new verbs sit under the same prefix (one route each, registered from `CLI_VERBS`).
+  assert.equal(cliRoutePath('dispatch-follow-up'), '/dsh-bot-rooms/cli/dispatch-follow-up')
+  assert.equal(cliRoutePath('prev-round'), '/dsh-bot-rooms/cli/prev-round')
 })
 
 test('every route sits under the API prefix', () => {
@@ -34,9 +37,13 @@ test('error codes are unique and map to the designed HTTP statuses', () => {
   const expected: Partial<Record<(typeof ERROR_CODES)[number], number>> = {
     MentionInvalid: 400, MentionAmbiguous: 400, RoomQueueFull: 429, GlobalTurnQueueFull: 429, RoomNotFound: 404,
     PostNotFound: 404, TextTooLong: 413, AlreadyDecided: 409, ItemClosed: 409, badToken: 401, storageUnavailable: 503, internal: 500,
+    TooManyWorkers: 429,
   }
   for (const [code, status] of Object.entries(expected)) assert.equal(httpStatusOf(code as 'internal'), status, code)
   for (const code of ERROR_CODES) assert.ok(httpStatusOf(code) >= 400 && httpStatusOf(code) <= 503, code)
+  // Design 010 D5: a lineage at its round limit is a capacity refusal like the pool limits, not a 400.
+  assert.equal(httpStatusOf('FollowUpLimit'), 429)
+  assert.equal(isErrorCode('FollowUpLimit'), true)
 })
 
 test('BotRoomsError carries the code and a stable message', () => {
@@ -61,6 +68,10 @@ test('queue bounds and caps match design 1.3', () => {
   assert.equal(LIMITS.catchUpWindow, 40)
   assert.equal(LIMITS.handoffDepthMax, 3)
   assert.equal(LIMITS.askWriteRetryDelaysMs.length, 3)
+  // Design 010: rounds per lineage, prev-round commits, the retire wait.
+  assert.equal(LIMITS.workerFollowUpRoundsMax, 5)
+  assert.equal(LIMITS.workerPrevRoundCommitsMax, 20)
+  assert.equal(LIMITS.workerRetireWaitMs, 10_000)
   for (const delays of [LIMITS.mailBackoffMs, LIMITS.memoryRetryDelaysMs, LIMITS.askWriteRetryDelaysMs, LIMITS.storageRetryDelaysMs]) {
     assert.ok(delays.every((delay, index) => index === 0 || delay > delays[index - 1]!), 'backoff must grow')
   }

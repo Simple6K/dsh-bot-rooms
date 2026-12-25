@@ -123,7 +123,7 @@ export function MembersTab(props: {
                         <span className="br-ava" style={{ background: bot?.avatarColor }}>{(bot?.name ?? botId).slice(0, 1)}</span>
                         <span className="br-member__name">{bot?.name ?? botId}{bot?.paused === true ? <i className="br-dim"> ({props.t('members.paused')})</i> : null}{bot !== undefined && isExternalAgentKind(bot.agent.kind) ? <i className="br-dim" data-bot-rooms-member-agent={bot.agent.kind}> · {agentNameOf(bot.agent, props.t)}</i> : null}</span>
                         <span className="br-member__dirs">
-                          {/* Design 003 N1: a room directory is what every member works in here; the member's own directories only count in a room without one. */}
+                          {/* Design 003 N1: a room directory is what every member works in here; the member's own directories only count in a room without one. Design 011 F3: in a repository the bot works in a worktree copy of it, which the label says (the button still reveals the room directory). */}
                           {roomDefault !== undefined
                             ? <button type="button" className="br-path br-dim" onClick={() => { reveal(roomDefault) }} title={roomDefault} data-bot-rooms-member-dir="room">{props.t('members.followRoom')}</button>
                             : dirs.length === 0

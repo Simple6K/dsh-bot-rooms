@@ -5,6 +5,7 @@
  * owns `dispose()`. `host/index.ts` only hands in the dsh services and backends.
  */
 import type { CliPromptReply } from '../../shared/protocol/cli.ts'
+import type { BackendKind } from '../../shared/protocol/enums.ts'
 import { isOpenItem } from '../../shared/domain/index.ts'
 import type { RoomMessage } from '../../shared/domain/types.ts'
 import type { Facade } from '../facade.ts'
@@ -22,6 +23,7 @@ import { createTurns, type TurnsDeps, type TurnsModule } from '../turns/index.ts
 import { createToolRegistrar, type ToolRegistrarModule } from '../tools/index.ts'
 import type { ShellRunner } from '../tools/shell.ts'
 import type { BotBackendInput, GitWorktree, HistoryReader, SkillMount, WorkerInput, WorkerSession } from '../ports.ts'
+import { removeWorktree, sessionWorktreeBotIdOf } from '../worktree-paths.ts'
 
 export type Log = (event: string, data: Record<string, unknown>) => void
 
@@ -55,6 +57,11 @@ export interface BackendRegistry {
   disposeRoom?(botId: string, roomId: string): Promise<void>
   /** Design 003: the room's session id leaves the bot's `backends` row; never throws. */
   forgetRoomSession?(botId: string, roomId: string): Promise<void>
+  /**
+   * Design 011 §4.4 「换绑后端种类」: the adapter of `kind` — the bot's OLD one, the new one is mid-`open` — closes
+   * the room's session, so the worktree that entry names can go. No adapter built for that kind → a no-op.
+   */
+  disposeRoomOfKind?(kind: BackendKind, botId: string, roomId: string): Promise<void>
 }
 
 export interface AppOptions {
@@ -71,6 +78,12 @@ export interface AppOptions {
   readonly turnWallMaxMs?: number | undefined
   /** Design 003 R0: sessions open at once, plugin-wide (the plugin config `sessions.maxOpen`); default `LIMITS.sessionsOpenMax`, 0 = no limit. */
   readonly maxOpenSessions?: number | undefined
+  /** Design 011 F2: fork lines per busy (bot, room) (the plugin config `turns.maxForks`); default `LIMITS.turnForksMax`, 0 = never fork. */
+  readonly maxForks?: number | undefined
+  /** Design 010 D5: rounds one worker lineage may have (the plugin config `workers.followUpRoundsMax`); default `LIMITS.workerFollowUpRoundsMax`. */
+  readonly workerFollowUpRoundsMax?: number | undefined
+  /** Design 010 L13: how long a follow-up round waits for the previous round's execution to end (tests inject a short one); default `LIMITS.workerRetireWaitMs`. */
+  readonly workerRetireWaitMs?: number | undefined
   /** Facade event taps for the L4 adapters (`skills.imported` → `backends.skills.invalidate`). */
   readonly onBotEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
 }
@@ -124,12 +137,14 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     // B1: the names, for the BotInRoom message the client shows.
     inAnyRoom: (botId) => storage.rooms.list().filter((room) => room.memberIds.includes(botId)).map((room) => room.name),
     // B3 → B4 → R4' (design 002), after the bots row is gone. Late-bound: these modules are built below.
+    // Design 011 §4.4: `turns.forgetBot` runs BEFORE `backends.forgetBot` — it removes the bot's session worktrees by
+    // reading the `backends` row, which the latter deletes.
     afterRemove: async (botId) => {
       await turns.cancelBot(botId)
       await dispatch.cancelBot(botId)
+      await turns.forgetBot(botId)
       await backends.forgetBot?.(botId)
       await approval.forgetBot(botId)
-      await turns.forgetBot(botId)
     },
   })
 
@@ -184,12 +199,23 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     enqueueSystem,
     // Design 003: a closed session of (bot, room) leaves the bot's `backends` row too.
     onSessionClosed: (botId, roomId) => backends.forgetRoomSession?.(botId, roomId) ?? Promise.resolve(),
+    // Design 011 F3 / N7: the session's worktree — the adapter, and the row entry read at every session creation.
+    worktree: backends.worktree,
+    // Design 011 §4.4 「换绑」: like `knownSessionOf`, the entry is the bot's only while the row has its CURRENT kind —
+    // a rebound bot's first new-kind session must not open in the old kind's worktree (the id landing would remove it
+    // under the new session, L13); it prepares its own, and the old entries go when the new id lands.
+    sessionEntryOf: (botId, roomId) => {
+      const row = storage.backends.get(botId)
+      return row !== undefined && row.kind === bots.get(botId)?.agent.kind ? row.sessions.find((entry) => entry.roomId === roomId) : undefined
+    },
+    sessionEntriesOf: (botId) => storage.backends.get(botId)?.sessions ?? [],
     now,
     sleep: options.sleep,
     log,
     ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
     ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),
     ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),
+    ...(options.maxForks === undefined ? {} : { maxForks: options.maxForks }),
   })
 
   const handoff = createHandoff({ storage, bots, rooms, turns, now, retry, log })
@@ -211,7 +237,14 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     },
     // Design 009 DW4: `dispatch.start`'s Orca guard reads the linked item (items is built right below; start is only called later).
     itemOf: (itemId) => itemsRef?.get(itemId),
+    // Design 011 N12: a dispatch's default repo is the session's worktree root; no explicit repo may lie inside any session worktree.
+    sessionWorktreeOf: (botId, roomId) => storage.backends.get(botId)?.sessions.find((entry) => entry.roomId === roomId)?.worktreePath,
+    sessionWorktreesOf: () => storage.backends.list().flatMap((record) => record.sessions.flatMap((entry) => entry.worktreePath === undefined ? [] : [entry.worktreePath])),
     ...(options.workerRunMaxMs === undefined ? {} : { workerRunMaxMs: options.workerRunMaxMs }),
+    ...(options.workerFollowUpRoundsMax === undefined ? {} : { followUpRoundsMax: options.workerFollowUpRoundsMax }),
+    ...(options.workerRetireWaitMs === undefined ? {} : { workerRetireWaitMs: options.workerRetireWaitMs }),
+    // Design 010 §4.2: `previousRound` reads the lineage's commits with git; the same runner as `bot-rooms_worker_shell`.
+    ...(options.shell === undefined ? {} : { shell: options.shell }),
     now,
     retry,
     log,
@@ -290,13 +323,15 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
       return purged
     })
     // Design 003 N6: a session entry for a room that is gone, or that the bot is no longer a member of, is an orphan of a
-    // removal that stopped before its row update; the bot's other entries stay.
+    // removal that stopped before its row update; the bot's other entries stay. Design 011 §4.4 ①: a stale entry's worktree
+    // directory goes before the entry does (the row is the truth afterwards, a failed removal is only logged).
     await step('backend sessions', async () => {
       let purged = 0
       for (const record of storage.backends.list()) {
         if (!botIds.has(record.botId)) continue
         const stale = record.sessions.filter((entry) => !roomIds.has(entry.roomId) || storage.rooms.get(entry.roomId)?.memberIds.includes(record.botId) !== true)
         if (stale.length === 0) continue
+        for (const entry of stale) if (entry.worktreePath !== undefined) await removeWorktree(backends.worktree, entry.worktreePath, log)
         const gone = new Set(stale.map((entry) => entry.roomId))
         await storage.backends.update(record.botId, (current) => ({ ...current, sessions: current.sessions.filter((entry) => !gone.has(entry.roomId)) }))
         purged += stale.length
@@ -304,10 +339,14 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
       return purged
     })
     // Each module deletes its own table (I16); the backends row is the registry's (`forgetSession`).
+    // Design 011 §4.4 ②: an orphan bot row's worktree directories go before the row that names them does.
     for (const botId of [...new Set([...storage.allowlist.keys(), ...storage.backends.keys()])]) {
       if (botIds.has(botId)) continue
       await step('backends', async () => {
         if (backends.forgetBot === undefined) return 0
+        for (const entry of storage.backends.get(botId)?.sessions ?? []) {
+          if (entry.worktreePath !== undefined) await removeWorktree(backends.worktree, entry.worktreePath, log)
+        }
         await backends.forgetBot(botId)
         return 1
       })
@@ -316,6 +355,37 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
         return 1
       })
     }
+    // Design 011 §4.4 ③ / L14: a worktree prepared for a session whose id never landed (a crash anywhere in the first open —
+    // the row entry is written only when the id lands, §10-1) is known to no row. Only directories the repository lists under
+    // `.agents/worktrees/`, named after a bot's session branch, that no entry references go; a dispatch's `bot-rooms-disp_…`
+    // never. Startup only: a first open in flight is in the same window at any other moment.
+    await step('worktrees', async () => {
+      const worktree = backends.worktree
+      if (worktree?.list === undefined || worktree.repoRootOf === undefined) return 0
+      const botIdsKnown = new Set(storage.bots.list().map((bot) => bot.id))
+      const listed = new Map<string, readonly string[]>()
+      let removed = 0
+      for (const room of storage.rooms.list()) {
+        for (const botId of room.memberIds) {
+          const bot = storage.bots.get(botId)
+          const base = room.defaultWorkingDir ?? bot?.workingDirs[0]
+          const root = base === undefined ? undefined : await worktree.repoRootOf(base).catch(() => undefined)
+          if (root === undefined) continue
+          // One `list` per repository: several rooms may sit in the same one (`--show-toplevel` answers a realpath).
+          if (!listed.has(root)) listed.set(root, await worktree.list(root).catch(() => []))
+          for (const path of listed.get(root) ?? []) {
+            if (sessionWorktreeBotIdOf(path, root, botIdsKnown) === undefined) continue
+            // Judged at the moment of removal, like every other step: an entry written meanwhile keeps its directory.
+            const referenced = storage.backends.list().some((record) => record.sessions.some((entry) => entry.worktreePath === path))
+            if (referenced) continue
+            await removeWorktree(worktree, path, log)
+            removed += 1
+            log('session.worktreeOrphanRemoved', { path })
+          }
+        }
+      }
+      return removed
+    })
   }
 
   return {

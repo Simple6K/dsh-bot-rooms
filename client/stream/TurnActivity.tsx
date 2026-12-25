@@ -2,17 +2,24 @@
  * Turn activity (design 008 §4.3, K10): what a bot is doing while its turn runs, and the one-line summary
  * left above its reply once the turn settled. Both read one board entry through the `selectTurnEntry`
  * selector, so only this component re-renders on a push (F20); the expansion state is local, so the summary
- * starts collapsed each time it mounts. Step lines are plain text, like the worker card's.
+ * starts collapsed each time it mounts. Step lines are plain text, like the worker card's. Design 011 §4.5: a fork
+ * turn's head carries the 「分叉 n」 badge from `entry.fork` (host memory; gone after a restart, not special-cased).
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TurnActivityDto } from '../../shared/protocol/dto.ts'
+import type { TurnActivityDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { selectTurnEntry } from '../store/reducer.ts'
 import { useClientState } from '../store/react.tsx'
-import { formatDuration, hasStepList, runningElapsedMs, summaryPartsOf } from './activityModel.ts'
+import { formatDuration, forkPartOf, hasStepList, runningElapsedMs, summaryPartsOf } from './activityModel.ts'
 
 const STOPWATCH_HZ_MS = 1_000
+
+/** Design 011 §4.5: 「分叉 n」 on a fork turn's head (running and summary alike); a trunk turn renders nothing here. */
+function ForkBadge(props: { readonly entry: Pick<TurnBoardEntryDto, 'fork'>; readonly t: BotRoomsTranslate }): ReactNode {
+  const part = forkPartOf(props.entry)
+  return part === undefined ? null : <span className="br-badge br-badge--fork" data-bot-rooms-fork={props.entry.fork}>{props.t(part.key, part.params)}</span>
+}
 
 /**
  * Tool lines, oldest first: 「更早的 N 步已省略」 when the ring dropped lines (F4). The running / done / failed
@@ -78,6 +85,7 @@ export function TurnActivityRunning(props: { readonly operationId: string; reado
   return (
     <div className="br-activity br-activity--running" data-bot-rooms-activity={props.operationId}>
       <Head expandable={expandable} open={open} operationId={props.operationId} t={props.t} onToggle={() => { setOpen((was) => !was) }}>
+        <ForkBadge entry={entry} t={props.t} />
         <span className="br-activity__dot" aria-hidden="true">●</span>
         <TextShimmer active>{title}</TextShimmer>
       </Head>
@@ -102,6 +110,7 @@ export function TurnActivitySummary(props: { readonly operationId: string; reado
   return (
     <div className="br-activity br-activity--summary" data-bot-rooms-activity-summary={props.operationId}>
       <Head expandable={expandable} open={open} operationId={props.operationId} t={props.t} onToggle={() => { setOpen((was) => !was) }}>
+        <ForkBadge entry={entry} t={props.t} />
         {parts.map((part) => props.t(part.key, part.params)).join(' · ')}
       </Head>
       {open && expandable ? <StepList activity={activity} t={props.t} /> : null}

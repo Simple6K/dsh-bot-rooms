@@ -3,6 +3,7 @@
  * Each status is this layer's own literal union; `tests/protocol` asserts set equality with the
  * protocol unions (I15). Persistence records map into these on read and back on write.
  */
+import type { FollowUpMode } from './dispatch-lineage.ts'
 
 export const ITEM_STATUSES = ['planned', 'working', 'waiting', 'needs_you', 'done', 'canceled'] as const
 export type ItemStatus = (typeof ITEM_STATUSES)[number]
@@ -347,6 +348,11 @@ export interface TurnBodyInput {
   /** Present when the human post quotes a bot's reply: that reply is repeated as quoted data after the instruction. */
   readonly quoted?: { readonly postId: string; readonly authorName: string; readonly text: string } | undefined
   /**
+   * Present for a fork turn (design 011 分歧七): the instruction opens with the fork preamble. The transcript a fork
+   * inherits may hold the trunk's in-progress request (verified on ccb-dev 2.7.1), so the body must say not to answer it.
+   */
+  readonly fork?: boolean | undefined
+  /**
    * The full names of the other members of the room, as `@Name` addresses them: listed in the room rules so the
    * bot never guesses a name (seen in use: a name in 「」 quotes, or a shortened one, wakes nobody). Absent → not listed.
    */
@@ -396,7 +402,32 @@ export interface Dispatch {
   readonly startedAt: number
   readonly settledAt: number | undefined
   readonly reason: string | undefined
+  /** Design 010 D1 / D7: the previous round's dispatch id (a linear lineage); undefined = round 1. Every other field is this round's own. */
+  readonly followUpOf: string | undefined
 }
+
+/**
+ * Design 010 §4.2 (D3): what a follow-up round's worker learns about its previous round on demand (`previousRound`,
+ * worker scope only). `report` is the previous `worker_done` body — the subject is not persisted (§10 open question 1);
+ * `lastSteps` are the last worker-card steps, `commits` the `baseCommit..HEAD` log lines (the whole lineage's).
+ */
+export type PreviousRound = {
+  readonly round: number
+  readonly task: string
+  readonly state: DispatchState
+  readonly report: string | undefined
+  readonly lastSteps: readonly string[]
+  readonly commits: readonly string[]
+  readonly branch: string
+  readonly baseCommit: string
+}
+
+/**
+ * Design 010 R2 (分歧十三): what `followUp` answers — the new round and the mode that actually ran. The effective mode is
+ * a fact of this one call (a `resume` that could not be restored opened `fresh`), so it travels with the answer and is never
+ * stored on the record (N7).
+ */
+export type FollowUpOpened = { readonly dispatch: Dispatch; readonly mode: FollowUpMode }
 
 export type ItemActor = { readonly kind: 'bot'; readonly botId: string } | { readonly kind: 'human' } | { readonly kind: 'system' }
 

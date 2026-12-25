@@ -186,8 +186,9 @@ describe('turn question cards (S2)', () => {
       const { roomId } = await roomWithBot(h, 'Dan')
       h.backend.script = () => new Promise<string>(() => undefined)
       const posted = await facade.rooms.post({ roomId, authorId: 'human', text: '@Dan pick', commandId: commandId() })
-      const sink = h.backend.sinks.get(facade.bots.list()[0]!.id)
-      assert.ok(sink?.onQuestion !== undefined)
+      // The session opens a few ticks after the post (design 011 §4.3 decides its cwd first); the sink is the delivery's.
+      const sink = await waitFor(() => h.backend.sinks.get(facade.bots.list()[0]!.id), (candidate) => candidate !== undefined, 'the session sink')
+      assert.ok(sink !== undefined && sink.onQuestion !== undefined)
       void sink.onQuestion({ ...QUESTION, turnOpId: posted.turns[0]!.operationId }).catch(() => undefined)
       const card = await questionCard(h, roomId, posted.post.seq)
       assert.equal(card.card?.state, 'open')

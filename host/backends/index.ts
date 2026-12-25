@@ -11,10 +11,11 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { CliPromptReply } from '../../shared/protocol/cli.ts'
+import type { BackendKind } from '../../shared/protocol/enums.ts'
 import { effectivePermission, type EffectivePermission } from '../../shared/domain/permissions.ts'
 import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
 import type { MemberPermission } from '../../shared/domain/types.ts'
-import { BackendOpenError, type BotBackend, type BotBackendInput, type DisposableBackend, type WorkerInput, type WorkerSession } from '../ports.ts'
+import { BackendOpenError, type BotBackend, type BotBackendInput, type DisposableBackend, type SessionRecorder, type WorkerInput, type WorkerSession } from '../ports.ts'
 import { dataPath } from '../storage/dsh-home.ts'
 import type { SkillFile } from '../storage/home.ts'
 import { createClaudeStreamJsonBackend, type ClaudeStreamJsonLimits, type PromptRequestInfo } from './claude-stream-json/index.ts'
@@ -38,7 +39,7 @@ export interface CliAcpOptions {
   readonly cliPath?: string | undefined
   /** Last ACP session id of the bot in the room (`backends` table row of kind `cli-acp`; one session per bot per room, design 003). */
   readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
+  readonly onSession?: SessionRecorder | undefined
   readonly limits?: Partial<CliAcpLimits> | undefined
   /** cwd of a bot without working dirs and without a room default; default: `$DSH_HOME/data/dsh-bot-rooms/cwd/<botId>` (decision 13). */
   readonly fallbackCwd?: ((bot: BotBackendInput['bot']) => string) | undefined
@@ -58,7 +59,7 @@ export interface ClaudeStreamJsonOptions {
   readonly cliPath?: string | undefined
   /** Last session id of the bot in the room (`backends` table row whose kind is the bot's; one session per bot per room, design 003). */
   readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
+  readonly onSession?: SessionRecorder | undefined
   readonly limits?: Partial<ClaudeStreamJsonLimits> | undefined
   readonly fallbackCwd?: ((bot: BotBackendInput['bot']) => string) | undefined
   readonly issueToken?: ((identity: SpawnIdentity) => string) | undefined
@@ -143,6 +144,8 @@ export interface BackendsRegistry extends BackendRegistry {
    * rejects before its commit point; `room.remove` / `removeMember` log (the startup sweep is their backstop).
    */
   forgetRoomSession(botId: string, roomId: string): Promise<void>
+  /** Design 011 §4.4 「换绑后端种类」: `disposeRoom` of the one adapter built for `kind` (`claude-code` / `ccb-dev` share theirs); never throws. */
+  disposeRoomOfKind(kind: BackendKind, botId: string, roomId: string): Promise<void>
 }
 
 export function createBackends(options: BackendsOptions): BackendsRegistry {
@@ -233,7 +236,8 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
       return backend.openWorker(input, worker)
     },
     skills,
-    worktree: createGitWorktree(options.worktree),
+    // Design 011 N9 / L27: the exclude line's failure is the adapter's to log.
+    worktree: createGitWorktree({ log, ...(options.worktree ?? {}) }),
     attach(hooks) {
       hasPending = hooks.hasPending
     },
@@ -279,6 +283,16 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     // next open would resume. Logging here (as before) made that fix dead code.
     async forgetRoomSession(botId, roomId) {
       await options.forgetRoomSession?.(botId, roomId)
+    },
+    async disposeRoomOfKind(kind, botId, roomId) {
+      // Only the adapter built for that kind can hold the session; one never built holds nothing.
+      const adapter = kind === 'dsh-agent' ? dshAgent : kind === 'cli-acp' ? cliAcp : kind === 'claude-code' || kind === 'ccb-dev' ? streamJson : undefined
+      if (adapter?.disposeRoom === undefined) return
+      try {
+        await adapter.disposeRoom(botId, roomId)
+      } catch (error) {
+        log('backend.disposeRoomFailed', { botId, roomId, kind, reason: causeOf(error) })
+      }
     },
   }
 }

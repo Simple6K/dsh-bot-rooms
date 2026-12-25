@@ -9,6 +9,8 @@ import { createHarness, cleanupHomes, type Harness as StorageHarness } from '../
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
 import { createBackends } from '../../host/backends/index.ts'
 import { BackendOpenError, TurnCancelled, TurnFailed, type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type GitWorktree, type ProbeReply, type TurnInput, type WorkerInput, type WorkerSession } from '../../host/ports.ts'
+import { createSessionRow } from '../../host/session-row.ts'
+import { removeWorktree } from '../../host/worktree-paths.ts'
 
 export type ReplyScript = (botId: string, input: TurnInput) => string | Promise<string>
 
@@ -43,20 +45,72 @@ export class ScriptedBackend implements BotBackend {
   abortExitMs = 0
   /** While set, every `open` waits for it before a session exists: a turn that is still opening its session. */
   openGate: Promise<void> | undefined
+  /** Design 011 F7: whether `canFork` answers true (the backend supports forking this trunk at all). */
+  forkable = false
+  /** Design 011 L1 / L21: whether `forkReady` answers true — the real adapters answer it once the trunk has its resume id / a completed turn; a test flips it mid-turn like an init frame landing. */
+  forkableNow = true
+  /** Every `open` with `input.fork` (attempts, in order — a refused one included). */
+  readonly openForks: BotBackendInput[] = []
+  /** While set, every fork `open` rejects with it before a session exists (design 011 L2). */
+  forkOpenError: Error | undefined
+  /** The fork sessions' sinks by the fork turn's operationId (a fork's sink is its own, N6). */
+  readonly forkSinks = new Map<string, BackendSink>()
+  /**
+   * Design 011 §4.3 / L13: like the real adapters, a session reports its id through `onSession` — `'open'` inside `open`
+   * before it returns (dsh-agent / cli-acp), `'deliver'` at the first delivery (stream-json's init frame, after `markDelivered`).
+   * A rejected report closes the session just made and fails the open (L13), or fails the delivery.
+   */
+  reportSessions: 'open' | 'deliver' | undefined
+  onSession: ((botId: string, roomId: string | undefined, sessionId: string) => Promise<void> | void) | undefined
+  /** The stored session id of (bot, room) — the row the real adapters resume from; wired by the harness with `sessionRow`. */
+  knownSessionOf: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
+  /** Runs at the start of every trunk `open` (a test asserts the row's state before the session exists). */
+  openHook: ((input: BotBackendInput) => Promise<void> | void) | undefined
+  /** `bot.remove` through the adapter (design 002 B4). */
+  readonly disposedBots: string[] = []
+
+  canFork(): boolean {
+    return this.forkable
+  }
+
+  forkReady(): boolean {
+    return this.forkableNow
+  }
 
   async open(input: BotBackendInput, sink: BackendSink): Promise<BackendSession> {
+    if (input.fork !== undefined) this.openForks.push(input)
+    if (input.fork !== undefined && this.forkOpenError !== undefined) throw this.forkOpenError
     if (this.openError !== undefined) throw this.openError
     this.opens.push(input.bot.id)
     this.openInputs.push(input)
+    if (this.openHook !== undefined) await this.openHook(input)
     if (this.openGate !== undefined) await this.openGate
-    this.sinks.set(input.bot.id, sink)
-    // Design 003 N2: like the real adapters, a session is the bot's in one room; the in-flight guard is per session.
-    const key = `${input.bot.id}\u0000${input.roomId ?? ''}`
+    // Design 011 N2 / N6: a fork is a session of its own, never the trunk's — its sink belongs to its turn.
+    if (input.fork === undefined) this.sinks.set(input.bot.id, sink)
+    else this.forkSinks.set(input.fork.turnOpId, sink)
+    // Design 003 N2: like the real adapters, a session is the bot's in one room; the in-flight guard is per session (a fork's is its turn).
+    const key = `${input.bot.id}\u0000${input.roomId ?? ''}${input.fork === undefined ? '' : `\u0000${input.fork.turnOpId}`}`
+    // Like a real adapter: a stored id is resumed (and not reported again), a new session mints one.
+    const sessionId = this.knownSessionOf?.(input.bot.id, input.roomId) ?? `sess-${String(this.opens.length + (input.fork === undefined ? 0 : 1000))}`
+    const cancel: BackendSession['cancel'] = async (cause) => { this.cancels.push(cause) }
+    const report = async (): Promise<void> => {
+      if (this.reportSessions === undefined || input.fork !== undefined) return
+      if (sessionId === this.knownSessionOf?.(input.bot.id, input.roomId)) return
+      try {
+        await this.onSession?.(input.bot.id, input.roomId, sessionId)
+      } catch (error) {
+        // L13: the session made for a worktree the row could not learn goes, like the real adapters do.
+        await cancel('session record failed')
+        throw error
+      }
+    }
+    if (this.reportSessions === 'open') await report().catch((error: unknown) => { throw new BackendOpenError('config', false, `the session could not be recorded: ${String(error)}`) })
     return {
       deliver: async (turn, signal) => {
         if (this.inflightKeys.has(key)) {
           throw new TurnFailed(`another turn of bot ${input.bot.id} is already running in this room`)
         }
+        if (this.reportSessions === 'deliver') await report().catch((error: unknown) => { throw new TurnFailed(`the session could not be recorded: ${String(error)}`) })
         this.inflightKeys.add(key)
         this.inflight.add(input.bot.id)
         const delivery: Delivery = { botId: input.bot.id, input: turn, signal }
@@ -75,12 +129,16 @@ export class ScriptedBackend implements BotBackend {
           if (![...this.inflightKeys].some((other) => other.startsWith(`${input.bot.id}\u0000`))) this.inflight.delete(input.bot.id)
         }
       },
-      cancel: async (cause) => { this.cancels.push(cause) },
+      cancel,
     }
   }
 
   async openWorker(_input: BotBackendInput, _worker: WorkerInput): Promise<WorkerSession> {
     throw new BackendOpenError('config', false, 'the scripted backend runs no workers')
+  }
+
+  async disposeBot(botId: string): Promise<void> {
+    this.disposedBots.push(botId)
   }
 
   /** `bot\u0000room` of every session the host closed for good or for the cap (design 003 `disposeRoom`). */
@@ -127,11 +185,19 @@ export interface AppHarnessOptions {
   /** Design 008 K2: the delivery ceiling (`Config.turns.maxWallMs`); also the session-capacity wait bound (K11). */
   readonly turnWallMaxMs?: number | undefined
   readonly maxOpenSessions?: number | undefined
+  /** Design 011 F2: the fork lines per busy (bot, room) (`Config.turns.maxForks`); default `LIMITS.turnForksMax`. */
+  readonly maxForks?: number | undefined
   readonly forgetRoomSession?: ((botId: string, roomId: string) => Promise<void>) | undefined
   /** `BackendRegistry.openWorker`: a workers double (`tests/dispatch/helpers.ts` `FakeWorkers.openWorker`); absent → no worker backend. */
   readonly openWorker?: ((input: BotBackendInput, worker: WorkerInput) => Promise<WorkerSession>) | undefined
   /** The `GitWorktree` behind dispatches (`FakeWorktree`); absent → dispatch.start answers WorktreeFailed. */
   readonly worktree?: GitWorktree | undefined
+  /**
+   * Design 011: the `backends` row through the production `createSessionRow` (`host/index.ts`'s closures): session ids land
+   * in the row — with a prepared worktree, id + path in one awaited write (L13) — and the deletion closures remove the
+   * worktree directories. The scripted backend reports ids when `backend.reportSessions` is set.
+   */
+  readonly sessionRow?: boolean | undefined
 }
 
 export async function createAppHarness(options: AppHarnessOptions = {}): Promise<AppHarness> {
@@ -142,18 +208,39 @@ export async function createAppHarness(options: AppHarnessOptions = {}): Promise
   let app: BotRoomsApp | undefined
   const build = async (): Promise<void> => {
     const opened = await storage.open()
+    const row = options.sessionRow === true
+      ? createSessionRow({
+        storageOf: () => app?.storage.backends,
+        kindOf: (botId) => app?.facade.bots.get(botId)?.agent.kind,
+        turnsOf: () => app?.facade.turns,
+        disposeRoomOfKind: async (kind, botId, roomId) => { log('backend.disposeRoomOfKind', { kind, botId, roomId }); await backend.disposeRoom(botId, roomId) },
+        removeWorktree: async (path) => { await removeWorktree(options.worktree, path, log) },
+        log,
+      })
+      : undefined
+    // Like the real adapters (`host/index.ts` `storedKind`): a stored id is another kind's after a rebind, so a rebound bot
+    // mints a new one and the kind-change branch of `record` runs.
+    backend.knownSessionOf = (botId, roomId) => {
+      const row = app?.storage.backends.get(botId)
+      const kind = app?.facade.bots.get(botId)?.agent.kind
+      return row !== undefined && row.kind === kind ? row.sessions.find((entry) => entry.roomId === roomId)?.sessionId : undefined
+    }
+    backend.onSession = (botId, roomId, sessionId) => row?.record(app?.facade.bots.get(botId)?.agent.kind ?? 'dsh-agent', botId, roomId, sessionId)
     // `forgetBot` is wired the way `host/index.ts` wires it (`forgetSession` → the `backends` row goes); the
     // scripted backend owns no process, so there is nothing to dispose.
     app = createApp(opened, {
       backendFor: () => backend, openWorker: options.openWorker, worktree: options.worktree,
-      forgetBot: async (botId) => { await opened.backends.delete(botId) },
-      ...(options.forgetRoomSession === undefined ? {} : { forgetRoomSession: options.forgetRoomSession }),
+      disposeRoomOfKind: (_kind, botId, roomId) => backend.disposeRoom(botId, roomId),
+      forgetBot: row === undefined ? async (botId) => { await opened.backends.delete(botId) } : (botId) => row.forgetRow(botId),
+      ...(row !== undefined ? { forgetRoomSession: (botId, roomId) => row.forgetRoom(botId, roomId) }
+        : options.forgetRoomSession === undefined ? {} : { forgetRoomSession: options.forgetRoomSession }),
     }, {
       log, sleep: async () => {},
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
       ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),
       ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),
+      ...(options.maxForks === undefined ? {} : { maxForks: options.maxForks }),
     })
     apps.push(app)
     await app.recover()

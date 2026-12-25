@@ -627,3 +627,121 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 真机一次跑通链 1 的完整环路（房间成员 ccb + 测试）：ccb 交接给「测试」→「测试」回合失败（`backend open failed … session: ConnectionClosed: peer closed the stream`，cli-acp 后端，该 bot 的 agent 进程建立会话时即退出——与「ws acp」真实 CLI 的老症状相同，属 bot 配置 / 凭据问题，不是插件逻辑）→ 失败帖带「· 已通知 ccb」与「重试」按钮 → ccb 自己开了回执回合（回复上方有 008 摘要行），说明失败原因并**再 @「测试」改派**（depth 2）→ 第二次失败帖同样带「已通知 ccb」→ ccb 再收一条回执（「已重试、再次失败」），向人报告并停止。对应清单 1、2 ✅；第 3 行（取消）等 #27；其余行未逐条回报。
 
 本轮发现：cli-acp 开会话失败时错误里没有子进程 stderr 尾巴 / 退出码，用户只看到「peer closed the stream」，无法自查原因（待记 issue）。
+
+## 设计 010 · 续活：在同一 worktree 开新一轮（2026-12-22；第二版 R1–R3 2026-12-23）
+
+设计 `docs/arch/010-worker-follow-up-rounds.md`（两张图已按第二版重绘），实现决定见 `DECISIONS.md` J（第一版 J.1–J.3，第二版 J.4–J.5）。**第二版改了入口与续法**：人类不再有「修订」框，而是引用 tip 的 worker 卡并 @ 派工的 bot B；B 在自己的回合里调 `bot-rooms_dispatch_follow_up { dispatch_id, revision, mode }`（dsh-agent）或 `bot-rooms dispatch-follow-up … --mode resume|fresh`（外部 CLI），`resume` = 恢复上一轮 worker 的 agent 会话、修订是它的下一条消息，`fresh` = 新会话只拿指针 + 修订；答案带**实际用的** `mode`。协议 / 领域纯函数 / 存储 / `host/dispatch` 的编排 / 三个后端的会话 id 捕获与恢复 / 两个入口 / 客户端纯函数由自动化覆盖；**界面这一半（轮次徽章与缩进、上一轮面板与跳转、旧客户端降级）还没有在真实客户端上看过**，组件在 Node 里渲染不了。第二版 S2 后非真实全量 **963 pass / 0 fail**（第一版 949；S1 952），`pnpm typecheck` 0 错，`pnpm build` 通过；S1 / S2 的关键实现都做过变异验证并按 /tmp 副本复原（S2：去掉 resume 的退役拒绝 → (y) 红；`onSession` 不写 `worker.sessionId` → (a) 红；claude 不回落 → L29 例红；S1：去掉 `mode` 校验等）。**真机验收待用户**：下面的清单是第二版的新流程；第一版的清单（「修订」框）随 R1 作废，从未执行过。
+
+### 自动化覆盖了什么（第二版）
+
+第一版的不变量用例仍在跑（N5 链完整 / 轮数上限、N4 静默取消 + 源码钉死、L4 / L6 / L2 / L1 / L5 / L15 / L7 / L8 / L9 / L14 / L17 / N8 / F22 / L11 / L13 / L15b / L28 / prev-round / 两端一份契约 / 客户端血缘索引），下面只列第二版新增或改动的行；每一行的用例都带 `mode`。
+
+| 不变量 / 失败路径 | 测试 | 覆盖 |
+|---|---|---|
+| R1：没有人类入口（L24） | `tests/protocol/commands-dto.test.ts`、`tests/dispatch/worker-follow-up-rounds.test.ts` (l)、`tests/client-infra/worker-lineage.test.ts`、`tests/client-infra/locale.test.ts` | `dispatch.followUp` 在 wire 上就是未知命令（`invalidRequest`）；经 API 发它 → 在去重表与模块之前被拒、什么都没开，卡上的 `dispatch.cancel` 仍到模块；客户端源码钉死：`Cards.tsx` / `Stream.tsx` 没有 `dispatch.followUp`、没有 `br-card__revise`、`workerLineage.ts` 没有 `tipOf` / `canRevise`；zh / en 留 5 键（`card.roundLabel` / `card.previousRound*` / `error.FollowUpLimit`）、删 5 键 |
+| R2：`mode` 必填（L3 / N6） | `tests/protocol/cli-verbs.test.ts`、`tests/cli-acp/cli-routes.test.ts`、`tests/cli-acp/cli-follow-up.test.ts`、`tests/tools/bot-tools.test.ts`、`tests/dispatch/worker-follow-up.test.ts` (L33) | CLI schema：`mode` 缺 / `'new'` 被拒；bin 对 `--mode new` 退出码 2 且不发请求（与 `--accept` 同款），`--mode fresh` 经映射到达 Facade；经 CLI 缺 mode → invalidRequest，worker 令牌仍 unauthorized；bot 工具：缺 mode → InvalidArguments、枚举外 → 「"mode" must be one of」、NotOwner 全句不动、输出含 `mode`；模块对枚举外的 mode 再拒一次 |
+| R2：两种简报（分歧一 / D3 改） | `tests/domain/dispatch-lineage.test.ts`、`tests/dispatch/worker-follow-up.test.ts` (a)(y)(z) | `followUpBrief` 含 tip id、工具名、动词名、修订，**不含**上一轮的任何摘要；`revisionBrief` 只有轮次标题 + 修订；`FOLLOW_UP_MODES` 与协议枚举集合相等；`roundTitleOf` 的根任务仍折行后截断；fresh 轮的 `WorkerInput.task` 是指针简报、resume 轮是修订简报 + `freshBrief` 作回落正文 |
+| R3：会话 id 捕获（N1） | `tests/dispatch/worker-follow-up.test.ts` (a)(y)(ab)、`tests/storage/domain-spec.test.ts`、`tests/dispatch/worker-backend.test.ts`（dsh-agent / cli-acp 两例）、`tests/dispatch/worker-stream-json.test.ts`（claude 一例） | 每轮记录**自己** worker 的会话 id（第一版「恒不写」的断言翻转）；resume 轮记的是**同一个** id；有 id 的旧行照旧解析并映射到领域 / DTO；`onSession` 在记录已删后到达不复活记录、写失败只记 `dispatch.sessionIdWriteFailed`；三个后端都在 `openWorker` 返回前报告 mode（claude 的 init 帧在 worker 路径不再被丢弃） |
+| R2 / L33：resume 请求但 tip 没有会话 id | `tests/dispatch/worker-follow-up.test.ts` (L33)、`tests/cli-acp/cli-follow-up.test.ts` | 在取消之前判：实际 fresh、指针简报、答案 `mode: 'fresh'`、`dispatch.followUpResumeSkipped { reason: 'no session id' }`，照常续活 |
+| R2 / L29–L32：resume 的回落 | `tests/dispatch/worker-follow-up.test.ts` (z)、`tests/dispatch/worker-stream-json.test.ts`（L29 / L34）、`tests/dispatch/worker-backend.test.ts`（dsh-agent L32、cli-acp L29）、`tests/tools/bot-tools.test.ts` | 后端答 fresh → 答案 `mode: 'fresh'` + `dispatch.followUpResumeFallback`、简报是 fresh 的；claude：转录没了（假 CLI「No conversation found」）→ 第一个子进程被收尾、第二个子进程不带 `--resume` 跑指针简报；10 s 无判决（假 CLI `w-silent`）→ 同样回落；dsh-agent：`registry.resume` 抛（无持久化 / 活句柄 / 未知 id）→ `registry.create` + 指针简报 + `worker.resumeFailed`；cli-acp：load / resume 失败 → `session/new`，prompt 换成指针简报 |
+| R2 / L31：resume 的退役等待拒绝 | `tests/dispatch/worker-follow-up-rounds.test.ts` (y) | 握住 tip 的 `ended` 超过 `workerRetireWaitMs` → invalidRequest「has not exited」、`dispatch.followUpFailed{stage:'retire'}`、无记录无 worker、tip 已被 D4 取消、锁与预约释放；同一 tip 在前任退出后重试 → 第 2 轮 resume 成功 |
+| R2 主路径：resume 成功 | `tests/dispatch/worker-follow-up.test.ts` (y)、`tests/dispatch/worker-stream-json.test.ts`、`tests/dispatch/worker-backend.test.ts`（dsh-agent / cli-acp） | 后端拿到 tip 的 id 与修订简报；claude 真 spawn `--resume <round 1's id>` 且 stdin 消息带 `session_id`，修订是消息；dsh-agent：`registry.resume` 不 create、不带 cwd，工具在新 dispatch id 下重注册，修订是第一条 `followup`；cli-acp：`session/load` 带该 id、修订是 prompt；答案 `mode: 'resume'` |
+| 入口的答案形状（J-14 / J-23） | `tests/tools/bot-tools.test.ts`、`tests/cli-acp/cli-follow-up.test.ts` | 工具 → `{ ok, dispatch_id, round, branch, mode }`，CLI → `{ dispatchId, round, branch, state, mode }`；resume 回落时两者都答 `fresh` |
+| 两端一份契约（ADR-13） | `tests/backends/cli-prompt.test.ts` | `cliSection` 的 `dispatch-follow-up` 行带 `--mode <resume\|fresh>`、两种 mode 的取舍（「resume continues the previous round's agent session …」「fresh starts a new session that gets only a pointer …」）与「答案的 mode 说明回落」；`workerCliSection` 的 `prev-round` 行 |
+| 客户端显示部分（R1 KEEP） | `tests/client-infra/worker-lineage.test.ts`（9 例）、`tests/client-infra/worker-approvals.test.ts`、`tests/client-infra/refusal.test.ts` | 徽章 `card.roundLabel`、`br-card--round` 缩进、「上一轮」面板（`aria-controls` / `id` 按本卡 dispatch id）与跳转链接在源码里；D4 取消读作「已被本轮修订接替」；`FollowUpLimit` 是自己的句子（兜底） |
+
+### 待用户在真实客户端验证（第二版的新流程）
+
+先 ⌘Q 完全退出应用再打开（后台一半改了：dispatch、三个后端的 worker 路径、存储记录的 `worker.sessionId` 写入、CLI 路由；刷新页面不够），再 ⌘R 一次让新客户端加载（卡上不再有「修订」框）。dsh-agent 的 resume 要宿主挂了会话持久化；没挂时下面 3 / 4 会答 `fresh`——那也是正确的回落，照 5 读。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 ▶ 准备 | 让 bot B 派一个 worker（dsh-agent 的 B 用 `bot-rooms_dispatch`，外部 CLI 的 B 用 `bot-rooms dispatch`），任务里埋一个只有第 1 轮知道的细节（例如「把变量命名为 `flakyRetryCount`，别写进报告」），等它结束——成功 / 失败 / 未知 / 已取消都可以 | 卡上**没有**「修订」框，也没有「修订」按钮；记录里已有 `worker.sessionId`（dsh-agent 的 B 可在下一轮用答案反推：见 2） |
+| 2 ▶ 人类引用 → B 决定（R1） | 在第 1 轮的 worker 卡上点「引用」，写「再补一个用例，顺便告诉我那个变量叫什么」，发帖 | B 被叫醒（引用 bot 卡片 = @ 它），它的回复上方有活动行；B 自己调 `bot-rooms_dispatch_follow_up { dispatch_id, revision, mode }`（dsh-agent）或跑 `bot-rooms dispatch-follow-up --bot-id … --dispatch-id … --revision "…" --mode resume`（外部 CLI；B 选 fresh 也行，见 4） |
+| 3 ▶ mode = resume：worker 记得 | 2 里 B 选 `resume` | 答案 `{ …, mode: 'resume' }`；第 2 轮卡缩进一级 + 「第 2 轮 · 修订」+ 进行中；worker **不问就答出那个变量名** `flakyRetryCount`（它带着第 1 轮的完整上下文）；它的第一条消息就是修订（dsh-agent 的记录里两轮 `worker.sessionId` 相同） |
+| 4 ▶ mode = fresh：按指引读取 | 再续一轮，让 B 选 `fresh` | 答案 `mode: 'fresh'`；worker 的会话是新的；它要么调 `bot-rooms_worker_prev_round`（dsh-agent）要么跑 `bot-rooms prev-round --dispatch-id <自己>`，然后才答出变量名（或答不出——fresh 本来就不带上下文，这是预期） |
+| 5 ▶ 回落 | 对一个 `worker.sessionId` 为空的轮请求 resume：最简单是让第 1 轮的 open 失败一次（如把 bot 的后端参数临时改坏再改回）后续活；或删掉 claude / ccb-dev 的会话转录后再 resume | 答案仍是成功，但 `mode: 'fresh'`；B 的回复若提到「回落 / fresh」即说明它读了 `mode`；第 2 轮照常跑 |
+| 6 ▶ 正在跑的 tip：静默取消 | 派一个长任务的 worker，趁它「进行中」让 B 对它续活（resume 或 fresh） | 正在跑的那轮变「已终止」、**卡内没有「已取消」回执行**、B 没被叫醒；等前任退出（≤ 10 s）后第 2 轮出现并开始工作；resume 时若前任 10 s 内没退 → B 得到 invalidRequest「the previous round's process has not exited …; try again」，**没有新卡**，稍后对同一 tip 重试即可 |
+| 7 🔍 prev-round | 第 2 轮 worker 在跑时：dsh-agent 的调 `bot-rooms_worker_prev_round`，外部 CLI 的跑 `bot-rooms prev-round --dispatch-id <自己>` | 拿到上一轮任务 / 结局 / 报告 body / 最后几步 / `git log` 行；第 1 轮的 worker 调 → `previous: null`；简报的「Details on demand」点名了两者 |
+| 8 ▶ 上一轮 | 在第 2 轮卡上点「上一轮」 | 就地展开：上一轮任务 · 结局 · 报告 · 分支；底部「跳到上一轮卡」→ 滚动到第 1 轮卡（折叠区先展开；未加载时 toast）；再点收起 |
+| 9 ⛔ 上限 | 插件配置 `workers.followUpRoundsMax: 1`（⌘Q 重开）后让 B 对第 1 轮续活 | B 得到 `FollowUpLimit`（「this task already has 1 rounds (limit 1); start a new task」），没有新卡、第 1 轮不动；B 的回复说明到了上限 |
+| 10 ⛔ 拒绝 | 让 B 对已被续过的旧卡（非 tip）续活；手工删掉链根的 worktree 目录后续活 | 前者 invalidRequest 并指出 tip 的 id（B 应去最新一轮）；后者 WorktreeFailed「round 1's worktree … is gone; start a new task」，running 的 tip 不动 |
+| 11 📜 回执 | 第 2 轮失败 / 超时 / 被「取消派工」 | B 收到的回执行写「[round 2 · revision of <根任务>] <修订>」；人类取消的那轮有「已取消」回执（与 D4 的静默取消不同） |
+| 12 🤖 外部 CLI 的 B 的令牌 | 用 worker 的 token 跑 `bot-rooms dispatch-follow-up …` | `unauthorized`（续活只属于 bot 的令牌） |
+| 13 🪟 旧客户端 | 不刷新页面的旧界面下发生一次续活；在旧界面的卡上点残留的「发出修订」（若还有） | 前者：旧客户端把第 2 轮卡当普通 worker 卡（无徽章 / 缩进）；后者：`dispatch.followUp` 被 host 拒（invalidRequest，toast），什么都没开；⌘R 后卡上没有框了 |
+
+### 第一版的记录（历史，2026-12-22）
+
+第一版的自动化（942 → 953 → 949）与真机清单针对「修订」框 / 三入口 / 带一行摘要的简报，已被第二版取代；清单从未执行过。保留的事实：独立验证第一轮 **FAIL**——配置的上限没有生效（`host/app/index.ts` 传给派工模块的键写成 `workerFollowUpRoundsMax`，而 `DispatchDeps` 读的是 `followUpRoundsMax`），修复后新增 (c')（配置 2 → 第 3 轮被拒且文案含 `limit 2`），非真实全量 949 / 949。
+
+### 独立验证（第二版，2026-12-23）
+
+**PASS**，附一条低危缺陷已修：dsh 自带 agent 的 worker 被有界取消后，`ended`（= 运行链）在 `agent.dispose()` 完成前就 resolve（第二个 `finish` 调用直接返回）——恢复会话可能在旧 agent 还没真正释放时开始（后果只是恢复失败退回 fresh，不会两个写者）。修复：`finish` 记下 dispose 的 promise，重复调用等同一个；新增 `tests/dispatch/worker-backend.test.ts`「`ended` waits for the real dispose」（去掉修复即红）。非真实全量 **975 / 975**。
+
+另修一条测试竞态：`tests/dispatch/worker-stream-json.test.ts`「F14 for a resumed round」在记录变 `unknown` 的瞬间就读 `dispatch.settled` 日志，而日志写在回执入队之后，满负载下约 1/3 概率读空 → 改为等待。全量连跑 3 次 975 / 975。
+
+## 设计 011 · 分叉回合 + 每会话工作副本（2026-12-23，第二版）
+
+设计 `docs/arch/011-fork-turns-and-session-worktree.md`（第二版，§10 三个问题已答），实现决定见 `DECISIONS.md` M。协议 / 存储 / 调度器（ScriptedBackend）/ 三个适配器的分叉路径（假 CLI、假注册表、假 ACP agent）/ 会话副本（FakeWorktree + 真 git 的适配器用例）/ 删除与启动清孤儿 / 派工默认仓库 / 正文前言 / 客户端纯函数与 locale 由自动化覆盖；**界面这一半（「分叉 n」徽标、占位三句、成员行文案）还没有在真实客户端上看过**，组件在 Node 里渲染不了（E.2 同款）。**真机**（2026-12-24 探针修正）：真实 ccb-dev 2.7.1 的健康 fork 子进程在读 stdin 之前 8 s 零帧、拒绝的 1.5–2 s 内吐 error result 并 exit 1——原「open 等 init」契约因此在真机上把每条健康分叉等成拒绝，已改为首三件竞速（M-43）；真机验收仍待用户：该 open 握手端到端、分叉首条不带 `session_id` 的 stdin 消息被接受、真实 dsh 对活父会话的 `registry.create` 分叉、真实 ACP agent 的 `session/fork`、真实 CLI 从副本 `--resume <id>` 找回归档的转录。S6 后非真实全量 **1059 pass / 0 fail**（S1 986 → S3 1021 → 各片累加；基线 976），约 32 s；各片 `pnpm typecheck` 0 错、`pnpm build` 通过（S6 只改文档）。变异验证按片记录在 `DECISIONS.md` M.4（S1 五处、S3 的 `forkInitWaitMs` 挂死、S4 由真 git 用例抓到的两处）。
+
+### 自动化覆盖了什么
+
+| 不变量 / 失败路径 | 测试 | 覆盖 |
+|---|---|---|
+| F6 / N7（存储）：`sessions[]` 只加 `worktreePath?`，`sessionId` 仍必填；回合记录不加 `fork` | `tests/storage/domain-spec.test.ts`、`tests/backends/session-key.test.ts`、`tests/protocol/turn-forks.test.ts` | 旧行（无键）可解析；带路径的条目往返；回合记录里出现 `fork` 键被剥掉（钉死「不持久化线别」）；`withSessionEntry` 带路径一次写（一个完整条目、别的房间不动）、不带路径保留同房间既有路径、换种类丢路径；DTO `fork` 正整数（0 / 负 / 小数 / 字符串被拒）、`queuedReason` 三值往返、旧条目逐字不变、两个 LIMITS 是用户的数 |
+| F2（配置）：`turns.maxForks` | `tests/scaffold/host-entry.test.ts` | 默认 = `LIMITS.turnForksMax`、用户值 0 保留、> 8 被拒（读 lib/，需先 `pnpm build`） |
+| N1 / N2 / §4.1：主线忙、可分叉 → 第二回合立即为 fork 1；第三条 fork 2；第四条排队并在任一分叉结束时补位 | `tests/turns/fork-lines.test.ts` (a)(b)(c)、`tests/app/post-flow.test.ts`（设计 011 F1 两帖并行各归其帖） | 主线槽不动、看板条目带 `fork: 1` / `fork: 2`、`lines-full` 原因、补位后再分叉；真组合根 + ScriptedBackend 两帖并行、回复各落自己的帖 |
+| F7 / L3 / L4：`forkable=false` → `no-fork`；`maxForks 0` → `lines-full`；两者都在主线空出后照旧作为主线跑 | `tests/turns/fork-lines.test.ts` (d)、`tests/app/post-flow.test.ts:75`（I2 改口径：不能分叉时第二回合仍在第一回合之后） | 排队原因到达线；之后的主线投递不带 `fork` |
+| N3 / §10-1（线只在内存）：分叉 done 后看板仍带 `fork: n`，`releaseMemoryOf` 后消失；同一 opId 重试走主线不带 `fork`；重建 turns 后同一 done 行无 `fork` 键 | `tests/turns/fork-lines.test.ts` (k)(a)(g) | `freeFork` 不删 `lineOf`、认领主线时删、`retry` 无分叉清理代码；分叉正文以前言开头、主线没有；被拒的分叉后来作为主线跑也没有 |
+| N6：分叉的审批 / 提问 / 活动归分叉回合，主线 sink 仍槽位优先 | `tests/turns/fork-lines.test.ts` (e)、`tests/backends/claude-stream-json-fork.test.ts`（N6）、`tests/cli-acp/cli-acp.test.ts`（N6 / L8） | 分叉 sink 只认自己的 opId；stream-json 分叉子进程的 token 带 `turnOpId`，提问 / 权限请求落分叉自己的队列（去掉路由 → 落主线）；ACP 按 `params.sessionId` 路由 |
+| L8：清空 / 删房间 / 删 bot 时分叉在跑 | `tests/turns/fork-lines.test.ts` (f)、`claude-stream-json-fork.test.ts`（disposeRoom）、`dsh-agent-fork.test.ts`（L8）、`cli-acp.test.ts`（N6 / L8） | `cancelRoom` 结算主线与分叉、两条线都回来、`hasPending` 为假；三个适配器 `disposeRoom` 连分叉一起关、分叉先于主线取消 |
+| L2 / N11：分叉 open 被拒 → 回队头不失败、attempts 不变、不再二次分叉、重推 `trunk-busy`；最终拒绝 → 键 `forkless`、下一条 `no-fork` 且不再尝试；可重试拒绝归队后立即 `pump`（M-44） | `tests/turns/fork-lines.test.ts` (g)(g′)(u)、`claude-stream-json-fork.test.ts`（L2 / L20 / 握手三态）、`dsh-agent-fork.test.ts`（L2 / L20）、`cli-acp.test.ts`（fork-refuse） | 可重试拒绝只按回合记、最终拒绝按会话键记（`retryable: false` 的 `BackendOpenError`）；claude：exit 1 带尾巴、消息前不吐 init 的拒绝立即返回、静默窗口后仍活接受、外来 cwd 最终；dsh：无已完成回合可重试、无 `turnBoundaryOf` / 外来 cwd 最终；ACP：method-not-found 最终、其它可重试 |
+| L5：分叉投递崩溃 | `tests/turns/fork-lines.test.ts` (h) | failed、线归还、下一条触发再分叉 |
+| L9：分叉 open 在途时清空 / 遗忘 | `tests/turns/fork-lines.test.ts` (l)、`dsh-agent-fork.test.ts`（L9） | 迟到的分叉会话关闭、不缓存、不投递；回合仍 reserved → 回队头作为主线重投；dsh 的 `cancel` 在 deliver 前 → 立刻 dispose，之后 deliver 抛 `TurnCancelled` |
+| L10 / 分歧十一：名额驱逐不选有活分叉的键；全忙时新键 open 到 `turnWallMaxMs` 后 `BackendOpenError`；分叉不占 `maxOpen`、`releaseFork` 不唤醒容量等待者；全局上限 `maxOpen × maxForks` → `lines-full` | `tests/turns/fork-lines.test.ts` (i)(j)(n) | 受害者过滤算上 forks；等待者到点失败可重试；满名额下分叉照跑、容量等待者不被空醒；全局上限在纯函数上钉（组合根里该界不可达，M.4） |
+| L11：主线先结束、分叉续跑、队首成主线 | `tests/turns/fork-lines.test.ts` (m) | 新回合占主线槽、旧分叉继续、两条回复都落 |
+| §4.1 / §4.6：分叉 settle 后排队回合的 `reserved` 重推带新原因；主线 open 在途 → `trunk-busy`，open 返回后分叉 | `tests/turns/fork-lines.test.ts` (o)(p) | `lines-full` 消失后重推；预约事件早于入队的回合经 `pushFifo` 重推拿到第一个原因 |
+| L1 / L21 / 分歧三（审查修订 2026-12-23）：`canFork`（永久）与 `forkReady`（瞬态，并入 `trunkReady`）拆开；`onSession` 落地 → `sessionIdLanded` 重推 + pump | `tests/turns/fork-lines.test.ts` (n)(q)(r)、`tests/backends/claude-stream-json-fork.test.ts`（canFork / forkReady）、`dsh-agent-fork.test.ts`、`tests/cli-acp/cli-acp.test.ts` | 支持分叉但未就绪的后端读 `trunk-busy`，永不 `no-fork`；stream-json 形状的 id 在首轮投递中落地（带副本 / 不带两支）→ 排队回合当场分叉、SSE 上过时的 `trunk-busy` 重推消失；三适配器各自的 ready 事实 |
+| §4.1 pump 循环（审查修订）：每次认领后重推并再判队首；被拒后取消的 reserved 分叉不带徽标 | `tests/turns/fork-lines.test.ts` (s)(t)(g″) | 主线 open 期间排队的两条在 open 返回后同一次 pump 都分叉；被拒的队首接过主线时后面那条同一次 pump 分叉；`settle` 删掉仍 reserved 回合的 `lineOf` |
+| §4.2 ⑥ / ⑦：分叉的看板 `done` 不早于回复帖；009 回执给忙 asker 也分叉、分叉回复再交接 → `handoffEvaluated`；两个 delivered 交接回合 → `AmbiguousPendingHandoff` | `tests/app/post-flow.test.ts`（§4.2 ⑥ / 009 两例）、`tests/tools/bot-tools.test.ts` | 先 settle 再落回复帖；回执回合作为分叉跑、回复里再 @ 被评估；`handoff_reply` 不带 `handoff_id` 被拒并点名两封邮件，带上放行 |
+| 分歧七：分叉正文前言 | `tests/domain/turn-body.test.ts`、`tests/turns/fork-lines.test.ts` (a)(g) | 前言在 `</quoted_room_history>` 之后、指令之前，四句逐字；post / 交接（带自己的回复注记）/ 唤醒 / 两种回执都以前言开头；主线永远没有 |
+| F7（stream-json）：`--resume <trunk> --fork-session`、init id 不写行、两子进程并行；`canFork` | `tests/backends/claude-stream-json-fork.test.ts`（7） | argv 与 cwd = 主线 cwd；行里只有主线 id；分叉回复 `Fork reply for …`；用户参数里的 `--fork-session` 被丢弃；`canFork` 在首个回合前为假 |
+| F7 / 分歧十（dsh-agent）：`registry.create` 带 `parentSession` / `isSeeded` / `inheritedEventCount = boundary + 1` / 真 `buildForkSeed`、无 `parentSource`；`canFork` 随 `turnBoundaryOf`；`completedBoundaryOf` 是宿主的规则 | `tests/backends/dsh-agent-fork.test.ts`（5） | 假注册表收到全部参数、`seed` 含完成前缀；首轮运行中 `canFork` 假、结束后真；无 `turnBoundaryOf` 的注册表假且 open 最终拒绝；`completedBoundaryOf` 的边界取法 |
+| F7 / 分歧八（cli-acp）：`canFork` 随广告、`session/fork` 带主线 id、同连接 | `tests/cli-acp/cli-acp.test.ts`（3） | `session/new` 应答前假、广告后真；请求 `session/fork { cwd, mcpServers, sessionId }`；不广告 → 假且 open 最终拒绝、不 prompt；分叉 Live 共享主线的子进程 |
+| F3 / N7 / C3：副本先于首次 open 建、会话生在副本里、行条目在 id 落地时**一次写** `{ roomId, sessionId, worktreePath }` | `tests/turns/session-worktree.test.ts`（主例、restart、session cap） | `openHook` 断言 open 之前行无条目、之后恰一次写；重启后条目的路径就是会话 cwd、不再 prepare；名额驱逐不碰条目与目录、下回合在副本里续 |
+| F5 / N8 / L12：存量条目住房间目录；非仓库目录；`prepare` 失败 | `tests/turns/session-worktree.test.ts`（3） | 无路径 → 不 prepare、不调 git；非仓库 → 每目录一次 `session.worktreeUnavailable`、条目无路径；从未提交的仓库 → 房间目录 + 带原因的日志一次 |
+| L25：首次 open 失败 → 副本立即删、行无条目、下次重新 prepare（新短 id） | `tests/turns/session-worktree.test.ts` | 目录回去、`session.worktreeDiscarded`、第二次 prepare 的分支名不同 |
+| L13（两种形状）：id + 路径写失败 | `tests/turns/session-worktree.test.ts`（2） | dsh-agent / cli-acp 形状：会话关、副本删、房间目录重开一次、回合照常投递（不计 attempts）；stream-json 形状（id 在首个 init 帧、`markDelivered` 之后落地）：投递 `TurnFailed` → failed 可重试、副本删、重试在房间目录 |
+| 清空 / 离开房间撞上 prepare 在途 | `tests/turns/session-worktree.test.ts`（2） | 清空：迟到的目录回去、仍 reserved 的回合在新代数下重开一次；bot 离开：目录回去、什么都不开（回合留 reserved，M-29） |
+| L16 / L17 → L12（审查修订）：行里的副本目录被手删 → 替换（`exists` 为假、`session.worktreeMissing` 一次、`remove` 抛 → `prune`、新副本、id + 新路径一次写）；换到非仓库目录 → `replace` 计划（旧会话关、条目 + 旧目录删、新 id 无路径） | `tests/turns/session-worktree.test.ts`（+2）、`tests/turns/worktree-paths.test.ts`（纯 +3） | 开在新副本 / 房间目录而不是被删的目录；行与 cwd 一致；`cwdPlanOf` 的 `exists === false` / `root === undefined` 两支 |
+| 换绑后端种类在同一房间（审查修订，L13）：`sessionEntryOf` 按 `knownSessionOf` 的规则认种类 | `tests/app/room-sessions.test.ts`（+2） | 换绑 + 重启：新种类 prepare 自己的副本、旧条目的目录在旧适配器关过之后才删、新条目带新路径；换绑后旧会话仍在缓存：新种类不被塞给旧种类的会话 |
+| N13 / L17 / L26：子路径变体 | `tests/turns/session-worktree.test.ts`（5）、`tests/turns/worktree-paths.test.ts`（纯） | 房间目录是仓库子目录 → `prepare` 收到仓库根、cwd = 副本里的子路径；子路径未跟踪 → 副本根 + 一次 `session.worktreeSubpathMissing`；符号链接房间目录 → 仍建副本、cwd 是真实子路径；同仓库挪动 → 副本不变、cwd 换；换到别的仓库 → 旧会话关、副本与条目去、新副本 |
+| N9 / §10-3：`.git/info/exclude` | `tests/backends/git-worktree.test.ts`（真 git，3） | 两次 prepare 后恰一行 `.agents/worktrees/`、`git status` 不列副本目录；写失败只是一条日志、`prepare` 照常（L27）；分支 `bot-rooms/<bot>-<hex>` 在 HEAD 上、remove 后分支仍在（F3）；目录被手删 → `prune` 后 `worktree list` 不再列出（L15）、`repoRootOf` 答真实根 |
+| §4.4：替换 → 删副本（目录删、分支留）、行先目录后、换绑后端种类、启动清孤儿 ①②③ | `tests/app/room-sessions.test.ts`（+5）、`tests/app/remove-room-bot.test.ts`（+1） | remove / removeMember / clearHistory → 条目消失、目录在行写之后删、分支留；行写失败 → 什么都不删、条目留给启动清孤儿（Z-1 不变）；换绑 → 旧适配器 disposeRoom、副本删；删房间条目先删目录、孤儿 bot 行的副本先于行删、无记录的副本删、有记录的保留、派工目录不碰、同一仓库只 `list` 一次；删 bot → 行里每个（含已驱逐、不在缓存的）副本目录删、且在行删之前 |
+| N12：派工默认仓库 = 副本根；显式 `repo` 落在副本之内 → `NotYourRepo` | `tests/dispatch/dispatch.test.ts`、`tests/domain/repos.test.ts` | 子路径变体下默认也是根；副本内（含根）被拒；缺省（无副本）规则不变 |
+| N12 / L26（审查修订）：`dispatch.start` 把 `repo` / 房间目录 / bot 目录 / 副本列表 realpath（`realpathDeep`）后再问 `repoAllowed` | `tests/dispatch/dispatch.test.ts`（+1）、`tests/turns/worktree-paths.test.ts` | 经符号链接拼出的会话副本路径被拒；经符号链接指向房间目录之下的仓库放行（不存在的尾段经最深存在的祖先解析） |
+| N9 / L27（审查修订）：exclude 读改写按文件串行；`.agents/worktrees` 布局单一事实（`WORKTREES_DIR`） | `tests/backends/git-worktree.test.ts`（+1） | 同一仓库 8 个并发 `prepare` × 20 轮，人类自己的 exclude 行不丢、我们的行恰一条（去掉串行即红，已做变异） |
+| N12 / L29（独立核对修复，M-41）：派工副本是会话副本的**兄弟**——`prepare(repo)` 的基点 = `repo` 的 HEAD，落点 = 主仓库根（`--git-common-dir` 的父目录），不是 `<repo>/…` | `tests/backends/git-worktree.test.ts`（+1，真 git）、`tests/dispatch/dispatch.test.ts`（+1，真 git 经组合根） | 从 linked worktree 与主仓库两侧 `--git-common-dir` 都答主 `.git`；worker 目录在主仓库根之下、不在副本之内、HEAD = 副本的提交；`worktree remove --force <副本>` 后 worker 目录完好、`worktree list` 无 `prunable`；exclude 一行在主 `.git`（落点改回 `${repo}/…` → 两例红，已做变异） |
+| M-18 / M-42 / M-43（独立核对修复 + 真机修复）：分叉握手计时器可取消——init / 退出 / 静默窗口任一生效就 `clearTimeout`；不再等 init，改为首三件竞速（`forkHandshakeMs`，默认 5 s）：真机 ccb-dev 2.7.1 fork 读到首条 stdin 才吐 init → 静默窗口接受、deliver 写消息、run 完成、N4；消息前 exit 1 的拒绝仍是可重试 `BackendOpenError` | `tests/backends/claude-stream-json-fork.test.ts`（晚 init / 静默 / 计时器不泄漏三例，+2） | 两次成功分叉、子进程退出后 `process.getActiveResourcesInfo()` 的 `Timeout` 数前后相等（改回 `sleep` 竞速 → +1 每分叉，红，已做变异）；晚 init 用例断言 open 经 `forkHandshakeMs` 才放行、消息不含 `session_id`、init 只记分叉 Binding；L2 拒绝用例照旧 |
+| M-44（真机修复）：分叉可重试拒绝归队头后立即 `pump`——trunk 在 fork open 在途时先 settle，回合随后作为主线投递并 `done`、`queuedReason` 清空、fork 尝试恰一次 | `tests/turns/fork-lines.test.ts` (u) | 用 deferred 握住 fork open → 释放并等 trunk done/槽空 → 可重试拒绝 → 等待 delivered/done；去掉拒绝 catch 的 `pump` 即红（已做变异） |
+| §4.5：客户端纯函数 | `tests/client-infra/activity-model.test.ts`（+2）、`tests/client-infra/locale.test.ts`（+1）、`tests/client-infra/subscribe.test.ts` | 徽标部件只在 `entry.fork` 存在时出现（reserved / 主线 / 重启后无）、摘要部件不变；占位键按状态 × 原因（zh + en 文案）；四个新键 parity、占位符、共同词干 + 括号原因、`trunk-busy` 中性；成员行文案 |
+
+### 待用户在真实客户端验证
+
+先 ⌘Q 完全退出应用再打开（后台一半改了：turns、三个后端、会话行、启动清孤儿、dispatch；刷新页面不够），再 ⌘R 让新客户端加载。准备：一个房间，工作目录是一个**已提交过**的 git 仓库（子路径变体：仓库的某个子目录）；至少一个 dsh-agent 或 claude-code / ccb-dev 的 bot（这两类能分叉；ACP agent 看 4）。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 ▶ 分叉 | 让 bot 跑一个长任务（如「读一下 README 再统计 src 行数，最后写一段总结」），趁它还在工作 @ 它第二件事 | 房间同时出现**两条**该 bot 的运行行：主线一条，另一条头部带徽标「分叉 1」；两者各自活动行各自走秒表；两条回复各落各的帖，**分叉的回复只答第二件事**（前言起作用的证据：它不重复答主线的任务）；主线的回复也不提第二件事 |
+| 2 ▶ 分叉 2 | 趁两条都在跑再 @ 第三件事 | 第三条运行行「分叉 2」；三条并行 |
+| 3 ⏳ 线满 | 再 @ 第四件事 | 没有第四条运行行；输入区上方占位读「{name} 的主线在忙 · 排队中（线数已满）」；任一分叉结束后它立即接上那条线、占位消失、徽标出现 |
+| 4 ⏳ 原因 | 换一个 ACP（cli-acp）agent 的 bot（如 `ws acp`）做 1；或在它首个回合还在跑时 @ 第二件事 | 前者若 agent 不广告 `session/fork`：占位「…（后端不支持分叉）」，主线结束后才跑；若广告：分叉照 1。后者（主线首轮未完成，dsh 无可分叉边界 / 主线会话还在开）：占位「{name} 的主线在忙 · 排队中」（中性），主线空出后照旧 |
+| 5 🪵 副本 | 房间工作目录是仓库；对该房间**新建**一个会话（清空聊天记录后 @ 一次，或新建房间）并让 bot 跑 `pwd` | bot 报的路径是 `<仓库根>/.agents/worktrees/bot-rooms-<botId>-<12 位 hex>`（子路径房间：`…/bot-rooms-…/<房间目录相对仓库根的路径>`）；人类在房间目录 `git status` 干净（`.agents/worktrees/` 被 `.git/info/exclude` 的一行隐藏，`cat .git/info/exclude` 能看到它，恰一行）；`git worktree list` 列出它、分支 `bot-rooms/<botId>-<hex>` |
+| 6 🪵 存量 | 升级前就有会话的房间（不清空）@ 它 | `pwd` 仍是房间目录（存量不迁移）；清空聊天记录后下一次才得到副本 |
+| 7 🧹 替换 | 在副本存在的房间点「清空聊天记录」 | `git worktree list` 不再列它、目录消失；`git branch --list 'bot-rooms/*'` 仍有那条分支（F3）；下一轮会话得到新短 id 的新副本。移出成员 / 删房间 / 删 bot 同样删目录 |
+| 8 ⚙️ 关分叉 | 插件配置 `turns.maxForks: 0`（⌘Q 重开）后做 1 | 没有分叉，占位「…（线数已满）」，主线结束后才跑第二件；**副本仍在**（5 不变——`0` 不是副本的开关） |
+| 9 🔄 重启 | 一条分叉回复落地后 ⌘Q 重开 | 那条回复上方的摘要行没有「分叉 n」徽标（线别只在内存，§10-1 接受）；重启前 delivered 的分叉按 F18 变 unknown（与主线同款） |
+| 10 👥 成员行 | 「设置」页签成员表的工作目录列 | 文案「在房间目录的副本里工作」（非仓库的房间也这么写——略偏，M-34；按钮仍揭示房间目录，不是副本） |
+| 11 📮 派工 | 让有副本的 bot 派一个 worker（`dispatch` 不带 `repo`） | worker 的 worktree 从**副本根**（而不是人类房间目录的 HEAD）开分支——worker 看得到 bot 在副本里的提交；带 `--repo <副本内路径>` 被拒 `NotYourRepo` |
+| 12 🧪 真实分叉握手 | 真实 ccb-dev 分叉期间看 dsh 的 stderr（`DSH_BOT_ROOMS_DEBUG=1`） | 2026-12-24 探针：健康 fork 子进程读 stdin 前 8 s 零帧、拒绝 1.5–2 s 吐 error result exit 1 → 实现按 M-43 改为首三件竞速（`forkHandshakeMs` 5 s 静默窗口）；`backend.fork { resumed: … }` 约 5 s 内出现、`turn.fork { line: 1 }` 正常落地且回复完成；消息前 exit 1 的拒绝仍是 `turn.forkRefused` 可重试并立即 `pump`（M-44） |
+| 13 🪟 旧客户端 | 不刷新页面的旧界面下发生一次分叉 | 旧客户端把分叉当普通运行行（无徽标）、排队占位读「思考中」；⌘R 后恢复 |

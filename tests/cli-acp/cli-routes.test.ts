@@ -19,6 +19,7 @@ import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { CLI_VERBS } from '../../shared/protocol/routes.ts'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { ApiRequest, ApiResponse } from '../../host/api/routes.ts'
+import { WorktreeFailed } from '../../host/ports.ts'
 import {
   CLI_LOG_PREFIX, createCliDispatcher, createCliIdentityRegistry, generateToken, isLoopback, registerCliRoutes, removeTokenFile, tokenFilePath, tokenMatches, writeTokenFile,
   type CliDispatcher, type CliIdentity,
@@ -143,6 +144,20 @@ describe('host/cli routes', () => {
     assert.equal(unknown.status, 403)
     assert.equal(logs.length, 2)
     assert.ok(logs.every((entry) => entry.event === `${CLI_LOG_PREFIX}auth.fail`))
+    dispose()
+  })
+
+  it('a WorktreeFailed (the room directory is not a git repository) answers its own code with the git message, not an opaque internal', async () => {
+    const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+    const { web, dispose } = registered(async () => { throw new WorktreeFailed('fatal: not a git repository (or any of the parent directories): .git') }, logs)
+    const handler = web.routes.get(`${CLI_PREFIX}/dispatch`)?.handler as Handler
+    const req = new FakeRequest('POST', `${CLI_PREFIX}/dispatch`, '{}', { remoteAddress: '127.0.0.1' })
+    req.headers[CLI_TOKEN_HEADER] = token
+    const res = await call(handler, req)
+    assert.equal(res.status, 400)
+    assert.equal(res.json.code, 'WorktreeFailed')
+    assert.match(String((res.json as { message?: string }).message), /not a git repository/u)
+    assert.equal(logs[0]?.data.code, 'WorktreeFailed')
     dispose()
   })
 
@@ -452,6 +467,18 @@ describe('bin/bot-rooms.mjs', () => {
     assert.equal(dispatched.code, 1, dispatched.stderr)
     assert.ok(dispatched.stderr.includes('WorktreeFailed'), `the body reached dispatch.start (no worktree backend in this harness): ${dispatched.stderr}`)
     assert.equal(dispatched.stderr.includes('invalidRequest'), false)
+    // Design 010: `--dispatch-id` (already in the key map), `--revision` and `--mode` reach facade.dispatch.followUp; a bad
+    // mode is refused by the bin (exit 2, no request); prev-round of an unknown dispatch is a plain null.
+    const badMode = await run(['dispatch-follow-up', '--bot-id', kai.id, '--dispatch-id', 'nope', '--revision', 'try again', '--mode', 'new'])
+    assert.equal(badMode.code, 2, badMode.stderr)
+    assert.ok(badMode.stderr.includes('--mode must be resume or fresh'), badMode.stderr)
+    const followed = await run(['dispatch-follow-up', '--bot-id', kai.id, '--dispatch-id', 'nope', '--revision', 'try again', '--mode', 'fresh'])
+    assert.equal(followed.code, 1, followed.stderr)
+    assert.ok(followed.stderr.includes('UnknownDispatch'), followed.stderr)
+    assert.equal(followed.stderr.includes('invalidRequest'), false)
+    const prev = await run(['prev-round', '--dispatch-id', 'nope'])
+    assert.equal(prev.code, 0, prev.stderr)
+    assert.deepEqual(JSON.parse(prev.stdout), { ok: true, result: null })
   })
 
   it('usage errors exit 2 without a request; --help exits 0', async () => {
@@ -464,6 +491,12 @@ describe('bin/bot-rooms.mjs', () => {
     assert.equal((await run(['handoff-reply', '--bot-id', 'b', '--handoff-id', 'h', '--accept', 'maybe'])).code, 2)
     assert.equal((await run(['dispatch', '--bot-id', 'b', '--room-id', 'r'])).code, 2, 'missing --task')
     assert.match(help.stdout, /^\s+dispatch\s+--bot-id <id> --room-id/mu, 'the usage text lists the dispatch verb')
+    assert.match(help.stdout, /^\s+dispatch-follow-up\s+--bot-id <id> --dispatch-id <id> --revision/mu, 'the usage text lists the follow-up verb (design 010)')
+    assert.match(help.stdout, /dispatch-follow-up .*--revision "[^"]*" --mode <resume\|fresh> \[--timeout-ms 120000\]/u, 'the usage text names the required mode and says the follow-up verb outlasts the default request timeout')
+    assert.match(help.stdout, /^\s+prev-round\s+--dispatch-id <id>/mu, 'the usage text lists the previous-round verb (design 010)')
+    assert.equal((await run(['dispatch-follow-up', '--bot-id', 'b', '--dispatch-id', 'd'])).code, 2, 'missing --revision')
+    assert.equal((await run(['dispatch-follow-up', '--bot-id', 'b', '--dispatch-id', 'd', '--revision', 'r'])).code, 2, 'missing --mode')
+    assert.equal((await run(['prev-round'])).code, 2, 'missing --dispatch-id')
     assert.equal((await run([])).code, 2)
     const noTarget = await run(['memory-write', '--bot-id', 'b', '--text', 'x', '--url', 'http://127.0.0.1:9'], { DSH_BOT_ROOMS_TOKEN: undefined, DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'missing.json') })
     assert.equal(noTarget.code, 1)

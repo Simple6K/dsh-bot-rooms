@@ -9,6 +9,11 @@
  * AskUserQuestion): it answers through `item.answer {postId, choices}` — the raw picks per question,
  * so the agent gets the labels unmunged — and it can be dismissed (`reject`), which denies the ask.
  * Option descriptions and the header are shown when the agent sent them; everything is text, never HTML.
+ *
+ * Design 010: a worker card that is a follow-up round shows its round, indents under its lineage (a class, never a
+ * DOM move — each round keeps its own approvals / receipt / frozen state) and opens an in-place panel on the previous
+ * round (`./workerLineage.ts`). Display only (R1): a person who wants the next round quotes this card and @-mentions the
+ * dispatching bot, which calls the follow-up tool with the mode it chooses — the card offers no control for it.
  */
 import { useState, type ReactNode } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -18,7 +23,9 @@ import type { BotRoomsTranslate } from '../locale.ts'
 import { useClientStore } from '../store/react.tsx'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { noticeReceiptOf, receiptLineOf } from '../stream/receiptLine.ts'
+import { scrollToPost } from '../stream/scroll.ts'
 import { useToast } from '../panel/toast.tsx'
+import { previousRoundPanelOf, type LineageIndex } from './workerLineage.ts'
 
 export function ApprovalCard(props: {
   readonly post: PostDto
@@ -140,11 +147,14 @@ export function WorkerCard(props: {
    * outcome line — reason and whether the bot was told — because a settled card carries no reason of its own.
    */
   readonly receipt: PostDto | undefined
+  /** Design 010: the room's follow-up lineage (`lineageIndexOf`, one `useMemo` in the stream) — round and previous round. */
+  readonly lineage: LineageIndex
   readonly t: BotRoomsTranslate
 }): ReactNode {
   const card = props.post.card
   const store = useClientStore()
   const { notify } = useToast()
+  const [prevOpen, setPrevOpen] = useState(false)
   if (card === undefined || card.type !== 'worker') return null
   // A running worker can be ended by hand (one command): the dispatch settles failed with a terminated card, the child is cancelled.
   const dispatchId = props.post.dispatchId
@@ -152,19 +162,55 @@ export function WorkerCard(props: {
     if (dispatchId === undefined) return
     await runCommand(store, notify, { type: 'dispatch.cancel', dispatchId, reason: 'cancelled from the worker card' }, props.t, props.t('toast.dispatchCancelled'))
   }
+  // Design 010: round / previous round come from the dispatch records, never from the card (N7). A card whose record has
+  // not landed yet (L26) reads as round 1 with no previous round until the record arrives and the index recomputes.
+  const round = dispatchId === undefined ? undefined : props.lineage.roundOf.get(dispatchId)
+  const prev = dispatchId === undefined ? undefined : props.lineage.prevOf.get(dispatchId)
+  const prevPanel = prev === undefined ? undefined : previousRoundPanelOf(prev)
+  // Keyed by this card's own dispatch id (a fork — two rounds naming one previous round — must not share a DOM id). ARIA 1.2
+  // lets `aria-controls` name an id that is absent while collapsed: the panel mounts in the same commit as `aria-expanded="true"`.
+  const prevPanelId = dispatchId === undefined ? undefined : `br-prev-panel-${dispatchId}`
+  // The panel's jump unfolds the fold first (design 004 Y-14); a previous round whose card is not loaded gets the existing toast.
+  const jumpToPrev = async (): Promise<void> => {
+    if (prev?.progressPostId === undefined) return
+    store.expandClearPost(props.post.roomId, prev.progressPostId)
+    if (!(await scrollToPost(prev.progressPostId))) notify(props.t('stream.quoteMissing'), 'info')
+  }
   // The badge is translated: a bot reading the room took the raw English "Done" for something else (real-machine round).
   const stateLabel = props.t(`card.worker.${card.state}`)
   const receipt = noticeReceiptOf(props.receipt?.notice)
   const line = receipt === undefined ? undefined : receiptLineOf(receipt)
   return (
-    <section className="br-card br-card--worker" data-bot-rooms-card="worker" data-state={card.state}>
-      <header className="br-card__head"><b>{props.t('card.workerTitle')}</b><span className={`br-badge br-badge--${card.state}`}>{stateLabel}</span></header>
+    <section className={round !== undefined && round > 1 ? 'br-card br-card--worker br-card--round' : 'br-card br-card--worker'} data-bot-rooms-card="worker" data-state={card.state}>
+      <header className="br-card__head">
+        <b>{props.t('card.workerTitle')}</b>
+        <span className="br-card__badges">
+          <span className={`br-badge br-badge--${card.state}`}>{stateLabel}</span>
+          {round !== undefined && round > 1 ? <span className="br-badge br-badge--round" data-bot-rooms-round={round}>{props.t('card.roundLabel', { n: round })}</span> : null}
+        </span>
+      </header>
       <div className="br-card__task">{card.task}</div>
       {card.branch !== undefined ? <div className="br-dim">{card.branch}</div> : null}
       {props.receipt === undefined ? null : (
         <div className="br-card__receipt br-dim" data-bot-rooms-worker-receipt={dispatchId ?? ''} data-state={receipt?.state}>
           {props.receipt.text}
           {line === undefined ? null : <> · {props.t(line.key, line.params)}</>}
+        </div>
+      )}
+      {prevPanel === undefined || prev === undefined ? null : (
+        <div className="br-card__prev">
+          <button type="button" className="br-btn br-btn--ghost br-btn--sm" data-bot-rooms-prev-round={dispatchId ?? ''} aria-expanded={prevOpen} aria-controls={prevPanelId} onClick={() => { setPrevOpen((was) => !was) }}>{props.t('card.previousRound')}</button>
+          {prevOpen ? (
+            <div className="br-card__prevpanel" id={prevPanelId} data-bot-rooms-prev-panel={prev.id}>
+              <div className="br-card__task">{prevPanel.task}</div>
+              <div className="br-dim"><span className={`br-badge br-badge--${prevPanel.cardState}`}>{props.t(`card.worker.${prevPanel.cardState}`)}</span> {prevPanel.branch}</div>
+              {/* A D4 cancel is read by its prefix (分歧四): that round was replaced by this revision, it did not fail. */}
+              {prevPanel.superseded ? <div className="br-dim">{props.t('card.previousRoundSuperseded')}</div> : prevPanel.reason === undefined ? null : <div className="br-card__report">{prevPanel.reason}</div>}
+              {prev.progressPostId === undefined ? null : (
+                <button type="button" className="br-link" data-bot-rooms-prev-jump={prev.progressPostId} onClick={() => { void jumpToPrev() }}>{props.t('card.previousRoundJump')}</button>
+              )}
+            </div>
+          ) : null}
         </div>
       )}
       {props.approvals !== undefined && props.approvals.length > 0 ? (

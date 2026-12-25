@@ -41,6 +41,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** A `void | Promise<void>` port return (design 011 `SessionRecorder`): whether there is something to await. */
+export function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function'
+}
+
 export function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value))
 }
@@ -78,11 +83,16 @@ export function redactor(token: string | undefined): (text: string) => string {
  * `ToolContext.botId` 不可伪造). Without a minted token the env's own token (if any) stays, so a
  * test double can supply one.
  */
-/** The subprocess identity a token is bound to. `roomId` names the room of a turn session's child (design 003 N2), so a prompt it raises routes back to that room's session; it is what the token stands for, never an env entry. */
+/**
+ * The subprocess identity a token is bound to. `roomId` names the room of a turn session's child (design 003 N2), so a prompt it raises routes back to that
+ * room's session; `turnOpId` names the fork turn a child was opened for (design 011 N6), so its prompt reaches that fork's own queue and not the trunk's
+ * — both are what the token stands for, never an env entry.
+ */
 export interface SpawnIdentity {
   readonly botId: string
   readonly dispatchId: string | undefined
   readonly roomId?: string | undefined
+  readonly turnOpId?: string | undefined
 }
 
 export function spawnEnvOf(

@@ -174,6 +174,9 @@ export const CancelDispatchCommandSchema = envelope('dispatch.cancel', {
   reason: z.string().max(LIMITS.itemTextMax).optional(),
 })
 
+// Design 010 R1: there is no human follow-up command. A person revises by quoting the worker card and @-mentioning the
+// dispatching bot, which calls bot-rooms_dispatch_follow_up (or the CLI verb) in its own turn with the mode it chooses.
+
 export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateBotCommandSchema, UpdateBotCommandSchema, ImportBotCommandSchema,
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,

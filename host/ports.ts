@@ -3,12 +3,22 @@
  * (`Agent`, `SessionEvent`, scope) appear only inside the L4 adapters that implement these.
  */
 import type { ApprovalOutcome } from '../shared/protocol/enums.ts'
+import type { FollowUpMode } from '../shared/domain/dispatch-lineage.ts'
 import type { Bot, Question, RoomMessage, TurnTrigger } from '../shared/domain/types.ts'
 
 export type { ApprovalOutcome }
 
 /** Opaque agent scope `backends/dsh-agent` hands to `ToolRegistrar.register`; its shape is dsh's, not ours. */
 export type ToolScope = object
+
+/**
+ * Design 003 N6 / 011 §3: the session id of (bot, room) landed, the row keeps it. Design 011: the host returns a promise
+ * exactly when a worktree was prepared for this session — the id and its path are one row write then, and the adapter
+ * awaits it; a rejection means the write failed after the session was made: the adapter closes that session and throws
+ * from `open` (dsh-agent / cli-acp) or fails the delivery (stream-json), and turns falls back to the room directory (L13).
+ * Without a worktree the return is `void` (fire-and-forget, a failure only logged).
+ */
+export type SessionRecorder = (botId: string, roomId: string | undefined, sessionId: string) => Promise<void> | void
 
 /** Identity a backend binds a session to; the home directory is never the agent cwd (R6). */
 export interface BotBackendInput {
@@ -20,6 +30,12 @@ export interface BotBackendInput {
    * for a turn session; absent only for a worker's input, whose session is the dispatch's own.
    */
   readonly roomId?: string | undefined
+  /**
+   * Design 011 F1 / F7: open a one-shot fork of the trunk session for this turn instead of the trunk itself —
+   * inheriting the conversation so far, same cwd, never written back to the row, closed by the adapter when
+   * `deliver` returns. The fork happens inside `open`, so a refusal is an `open` rejection (before `markDelivered`).
+   */
+  readonly fork?: { readonly turnOpId: string } | undefined
 }
 
 export interface ApprovalRequest {
@@ -113,6 +129,12 @@ export interface BackendSession {
 export interface WorkerSession {
   /** Idempotent; no deliver — worker results arrive through the `worker-done` CLI verb. */
   cancel(cause: string): Promise<void>
+  /**
+   * Design 010 L13: resolves when the execution really ended — the process exited / the agent session was disposed —
+   * never rejects. `host/dispatch` waits for it (bounded by `LIMITS.workerRetireWaitMs`) before opening a follow-up round
+   * in the same worktree; a backend or test double that leaves it out is simply not waited for.
+   */
+  readonly ended?: Promise<void> | undefined
 }
 
 export interface WorkerInput {
@@ -137,6 +159,20 @@ export interface WorkerInput {
    * (`shared/domain/permissions.ts`). Absent → only the bot level applies.
    */
   readonly roomId?: string | undefined
+  /**
+   * Design 010 R2: the previous round's worker session to resume (the revision is its next message); absent = a new session.
+   * A backend that cannot restore it opens a new one on `freshBrief` and reports `mode: 'fresh'` through `onSession`.
+   */
+  readonly resumeSessionId?: string | undefined
+  /** The `fresh` brief, read only on a resume fallback (some backends need a second spawn whose stdin cannot be replayed). */
+  readonly freshBrief?: string | undefined
+  /**
+   * Design 010 R2 / R3: the backend reports the mode that ran — once before `openWorker` resolves (a resume that could not be
+   * restored has fallen back by then) — and the worker's agent session id, with the mode when the backend has it already and
+   * once more when it lands later (`undefined` = that backend has no id). Never throws into the adapter; `host/dispatch`
+   * stores the id on the round, which is what the next round's `resume` names.
+   */
+  readonly onSession?: ((session: { readonly mode: FollowUpMode; readonly sessionId: string | undefined }) => void) | undefined
 }
 
 /** Optional teardown a `BotBackend` may offer beyond the frozen port; `createBackends` calls it on unload. */
@@ -150,12 +186,28 @@ export type ProbeReply = { readonly kind: 'text'; readonly text: string } | { re
 export interface BotBackend {
   /**
    * One session per bot per room for turn delivery (design 003 N2), opened lazily on first delivery;
-   * a second `open` of the same (bot, room) hands back that session with the new sink.
+   * a second `open` of the same (bot, room) hands back that session with the new sink — unless `input.fork`
+   * is set (design 011): then a NEW session is returned, the fork itself happens here and is refused by throwing.
    */
   open(input: BotBackendInput, sink: BackendSink): Promise<BackendSession>
   /** One independent session per worker (≤ 3 / bot, ≤ 8 global). */
   openWorker(input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession>
   probeReply(bot: Bot, operationId: string): Promise<ProbeReply>
+  /**
+   * Design 011 F7: whether this backend can fork the (bot, room)'s trunk AT ALL — `false` only when it is known not
+   * to (a `forkless` key, an ACP agent that did not advertise `session/fork`, a registry without `turnBoundaryOf`).
+   * The transient half (the trunk not ready to fork from yet) is `forkReady`, so a room never reads 「后端不支持分叉」
+   * for a backend that merely has no session id / completed turn yet (L1 / L21 / 分歧三). Synchronous, never throws;
+   * absent or `false` → the turns module queues the trigger with `queuedReason: 'no-fork'`.
+   */
+  canFork?(botId: string, roomId: string): boolean
+  /**
+   * Design 011 L1 / L21: whether the trunk can be forked RIGHT NOW — its resume id is known (claude), its log has a
+   * completed turn (dsh), the agent answered `initialize` / `session/new` (ACP). Synchronous, never throws; `false` →
+   * queued with `queuedReason: 'trunk-busy'` (the neutral text) and re-judged when the id lands / the turn completes.
+   * Absent = ready as soon as the trunk session is cached and no trunk open is in flight.
+   */
+  forkReady?(botId: string, roomId: string): boolean
   /**
    * Design 002 S4 (`bot.remove`): everything the adapter owns of one bot goes — its sessions, child
    * processes, agent and CLI tokens. A bot the adapter holds nothing of is a no-op; it never throws
@@ -172,8 +224,29 @@ export interface BotBackend {
 }
 
 export interface GitWorktree {
+  /**
+   * `git worktree add` on a new branch at `repo`'s HEAD, placed under the MAIN repository root's `.agents/worktrees/` —
+   * a sibling of `repo` when it is itself a linked worktree (a session's), never inside it (design 011 N12; N9: `prepare`
+   * also adds that directory to the repository's `.git/info/exclude` — local, idempotent, a failure only logged).
+   */
   prepare(repo: string, branch: string): Promise<{ readonly path: string; readonly baseCommit: string }>
+  /** `git worktree remove --force`: the directory goes, the branch stays; throws when the directory is already gone (`prune` is the fallback). */
   remove(path: string): Promise<void>
+  /**
+   * Design 011 N13 (the sub-path variant): the repository root of `dir` — `git rev-parse --show-toplevel` with both
+   * sides realpath'ed (`--show-toplevel` answers a realpath, so a symlinked room directory never compares equal as
+   * written); `undefined` outside any repository. Equal to `dir` = the room directory is the root itself.
+   */
+  repoRootOf?(dir: string): Promise<string | undefined>
+  /** Design 011 §4.4 ③: the paths `git worktree list --porcelain` reports for a repository (the startup sweep's orphan check). */
+  list?(repo: string): Promise<readonly string[]>
+  /** Design 011 L15: `git worktree prune`, the fallback when `remove` throws because the directory was deleted by hand. */
+  prune?(repo: string): Promise<void>
+  /**
+   * Design 011 L16: whether a worktree directory still exists. Absent → `existsSync`; a double whose paths are not on
+   * disk answers from its own table. A row entry whose directory is gone is replaced, never resumed in.
+   */
+  exists?(path: string): boolean
 }
 
 /**

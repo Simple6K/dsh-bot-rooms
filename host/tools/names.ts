@@ -20,6 +20,12 @@ export const TOOL_NAMES = {
   handoffReply: `${TOOL_NAME_PREFIX}handoff_reply`,
   dispatch: `${TOOL_NAME_PREFIX}dispatch`,
   workerDone: `${TOOL_NAME_PREFIX}worker_done`,
+  /**
+   * Design 010: the bot's follow-up of its own lineage (bot scope) and the worker's read of its previous round (worker
+   * scope — the dispatch comes from the scope binding, never from an argument, N6).
+   */
+  dispatchFollowUp: `${TOOL_NAME_PREFIX}dispatch_follow_up`,
+  workerPrevRound: `${TOOL_NAME_PREFIX}worker_prev_round`,
   workerShell: `${TOOL_NAME_PREFIX}worker_shell`,
 } as const
 
@@ -29,11 +35,11 @@ export type ToolName = (typeof TOOL_NAMES)[keyof typeof TOOL_NAMES]
 export const BOT_TOOL_NAMES: readonly ToolName[] = [
   TOOL_NAMES.memoryWrite, TOOL_NAMES.progressUpdate,
   TOOL_NAMES.itemAdd, TOOL_NAMES.itemSet, TOOL_NAMES.itemShow, TOOL_NAMES.itemList, TOOL_NAMES.itemLink, TOOL_NAMES.itemComment, TOOL_NAMES.itemDone, TOOL_NAMES.itemAsk,
-  TOOL_NAMES.handoffReply, TOOL_NAMES.dispatch,
+  TOOL_NAMES.handoffReply, TOOL_NAMES.dispatch, TOOL_NAMES.dispatchFollowUp,
 ]
 
 /** Registered into a worker session's scope only (identity = backend binding). */
-export const WORKER_TOOL_NAMES: readonly ToolName[] = [TOOL_NAMES.progressUpdate, TOOL_NAMES.workerDone, TOOL_NAMES.workerShell]
+export const WORKER_TOOL_NAMES: readonly ToolName[] = [TOOL_NAMES.progressUpdate, TOOL_NAMES.workerDone, TOOL_NAMES.workerPrevRound, TOOL_NAMES.workerShell]
 
 export function isBotRoomsToolName(name: string): name is ToolName {
   return (Object.values(TOOL_NAMES) as readonly string[]).includes(name)

@@ -7,7 +7,8 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
-import { commandId, createAppHarness, disposeAll, tick, waitFor, type AppHarness } from '../helpers/app-harness.ts'
+import { TurnFailed } from '../../host/ports.ts'
+import { commandId, createAppHarness, disposeAll, tick, waitFor, type AppHarness, type ReplyScript } from '../helpers/app-harness.ts'
 
 async function roomWithBots(h: AppHarness, names: readonly string[], replyMode: 'mentions' | 'bot' | 'all' = 'mentions') {
   const { facade } = h.app()
@@ -71,7 +72,7 @@ describe('post flow (S2)', () => {
     }
   })
 
-  it('the same bot @-mentioned by two posts runs the second turn only after the first (I2 slot + FIFO)', async () => {
+  it('the same bot @-mentioned by two posts runs the second turn only after the first when the backend cannot fork (I2 trunk slot + FIFO, design 011 F7 fallback)', async () => {
     const h = await createAppHarness()
     try {
       const { facade } = h.app()
@@ -88,6 +89,100 @@ describe('post flow (S2)', () => {
       release!()
       await waitFor(() => h.backend.deliveries.length, (n) => n === 2, 'second delivery')
       assert.equal(h.app().turns.pendingCount(), 0)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('design 011 F1: with a forkable backend the same bot @-mentioned by two posts runs both at once (trunk + fork 1) and each reply lands on its own post', async () => {
+    const h = await createAppHarness()
+    try {
+      h.backend.forkable = true
+      const { facade } = h.app()
+      const { room } = await roomWithBots(h, ['Alice'])
+      const releases: Array<() => void> = []
+      const gates = [0, 1].map(() => new Promise<string>((resolve) => { releases.push(() => { resolve('late') }) }))
+      h.backend.script = () => gates[Math.min(h.backend.deliveries.length - 1, 1)]!
+      const first = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice one', commandId: commandId() })
+      const second = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice two', commandId: commandId() })
+      await waitFor(() => h.backend.deliveries.length, (n) => n === 2, 'both deliveries')
+      assert.deepEqual([facade.turns.get(first.turns[0]!.operationId)!.state, facade.turns.get(second.turns[0]!.operationId)!.state], ['delivered', 'delivered'])
+      assert.equal(h.app().turns.slotOf(first.turns[0]!.botId, room.id), first.turns[0]!.operationId, 'the slot is the first turn\'s')
+      assert.equal(h.backend.openForks[0]!.fork?.turnOpId, second.turns[0]!.operationId)
+      // Both deliveries carry their own post's text and the same frozen catch-up (a fork inherits the room so far).
+      assert.ok(h.backend.deliveries[0]!.input.body.includes('@Alice one') && h.backend.deliveries[1]!.input.body.includes('@Alice two'))
+      for (const release of releases) release()
+      await waitFor(() => facade.turns.list(room.id).map((turn) => turn.state), (states) => states.length === 2 && states.every((state) => state === 'done'), 'both done')
+      const replies = await waitFor(async () => (await facade.posts.page(room.id)).filter((post) => post.author.kind === 'bot'), (posts) => posts.length === 2, 'both replies')
+      assert.deepEqual(replies.map((reply) => reply.turnOpId), [first.turns[0]!.operationId, second.turns[0]!.operationId])
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('design 011 §4.2 ⑥: a fork\'s board `done` and its reply post come in the trunk\'s order — the turn is settled first, the reply lands after', async () => {
+    const h = await createAppHarness()
+    try {
+      h.backend.forkable = true
+      const { facade } = h.app()
+      const { room } = await roomWithBots(h, ['Alice'])
+      let release: (() => void) | undefined
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      // The fork's body carries the second post; the trunk's was frozen before it (its catch-up holds only post one).
+      h.backend.script = (_botId, input) => (input.body.includes('@Alice two') ? Promise.resolve('quick') : gate.then(() => 'late'))
+      const replyAtDone = new Map<string, boolean>()
+      const close = facade.turns.subscribe((opId, state) => {
+        if (state !== 'done') return
+        replyAtDone.set(opId, (h.app().storage.posts.all(room.id)).some((post) => post.turnOpId === opId && post.author.kind === 'bot'))
+      })
+      const first = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice one', commandId: commandId() })
+      const second = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice two', commandId: commandId() })
+      await waitFor(() => facade.turns.get(second.turns[0]!.operationId)?.state, (state) => state === 'done', 'the fork done')
+      release!()
+      await waitFor(() => facade.turns.get(first.turns[0]!.operationId)?.state, (state) => state === 'done', 'the trunk done')
+      close()
+      assert.deepEqual([...replyAtDone.keys()].sort(), [first.turns[0]!.operationId, second.turns[0]!.operationId].sort())
+      assert.deepEqual([...new Set(replyAtDone.values())], [false], 'neither line\'s reply post exists at its done event (the executor writes it after settle)')
+      const replies = await waitFor(async () => (await facade.posts.page(room.id)).filter((post) => post.author.kind === 'bot'), (posts) => posts.length === 2, 'both replies')
+      assert.deepEqual(replies.map((reply) => reply.turnOpId).sort(), [first.turns[0]!.operationId, second.turns[0]!.operationId].sort())
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('design 011 / 009: a failure receipt for a busy asker forks too, and the fork\'s reply hands off again (handoffEvaluated)', async () => {
+    const h = await createAppHarness()
+    try {
+      h.backend.forkable = true
+      const { facade } = h.app()
+      const { bots, room } = await roomWithBots(h, ['Alice', 'Bob', 'Carol'])
+      const [alice, bob] = [bots[0]!.id, bots[1]!.id]
+      let aliceBusy: (() => void) | undefined
+      const aliceGate = new Promise<string>((resolve) => { aliceBusy = () => { resolve('later') } })
+      let bobFails: (() => void) | undefined
+      const bobGate = new Promise<string>((resolve) => { bobFails = () => { resolve('fail') } })
+      h.backend.script = ((botId: string, input: { readonly trigger: { readonly kind: string }; readonly body: string }) => {
+        if (botId === bob) return bobGate.then(() => { throw new TurnFailed('boom-target') })
+        if (botId !== alice) return Promise.resolve('ok')
+        if (input.trigger.kind === 'handoff_failed') return Promise.resolve('@Carol look at this')
+        return input.body.includes('and this') ? aliceGate : Promise.resolve('@Bob please')
+      }) as ReplyScript
+      await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice please', commandId: commandId() })
+      await waitFor(() => h.backend.deliveries.filter((delivery) => delivery.botId === bob).length, (n) => n === 1, 'Bob woken')
+      await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice and this', commandId: commandId() })
+      await waitFor(() => h.backend.deliveries.filter((delivery) => delivery.botId === alice).length, (n) => n === 2, 'Alice busy with her second post')
+      bobFails!()
+      const receipts = () => facade.turns.list(room.id).filter((turn) => turn.botId === alice && turn.trigger.kind === 'handoff_failed')
+      await waitFor(receipts, (list) => list.length === 1 && list[0]!.state === 'done', 'the receipt forked and done')
+      const receipt = receipts()[0]!
+      assert.equal(h.backend.openForks[0]!.fork?.turnOpId, receipt.operationId)
+      assert.ok(h.backend.deliveries.some((delivery) => delivery.botId === alice && delivery.input.trigger.kind === 'handoff_failed'))
+      // The fork's reply @-ed Carol: the executor judged it for hand-off like any done turn and woke Carol.
+      const carols = () => facade.turns.list(room.id).filter((turn) => turn.botId === bots[2]!.id && turn.trigger.kind === 'handoff')
+      await waitFor(carols, (list) => list.length === 1 && list[0]!.state === 'done', 'Carol woken by the fork\'s reply')
+      assert.equal(facade.turns.get(receipt.operationId)!.handoffEvaluated, true)
+      aliceBusy!()
+      await waitFor(() => facade.turns.list(room.id).map((turn) => turn.state), (states) => states.every((state) => state !== 'delivered' && state !== 'reserved'), 'every turn settled')
     } finally {
       await h.cleanup()
     }

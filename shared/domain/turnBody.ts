@@ -68,6 +68,13 @@ const WORKER_OUTCOME_WORD: Readonly<Record<'failed' | 'cancelled' | 'unknown', s
   unknown: 'ended with its result unknown — do not assume it succeeded, its branch may hold half-finished work',
 }
 
+/**
+ * Design 011 分歧七: only a fork's body opens with this. A claude `--fork-session` copies the transcript as it is, so the fork
+ * sees the request the trunk is still working on and would answer both; the `handoff_id` clause is §4.2 ⑦ — the trunk may hold
+ * a delivered hand-off of its own, so the reply tool cannot pick the mail by name.
+ */
+export const FORK_PREAMBLE = 'This is a parallel line of your session: your main line is handling another request right now, and the transcript you inherited may include that request in progress — do not answer it or continue its work here; answer only the request below. If you answer a hand-off, pass its handoff_id (your main line may hold a pending hand-off of its own).'
+
 /** Design 009 §4.2 ③ / DW9 / DW10: the receipt tells the bot what, why and how far, then discourages re-dispatching into the same failure and widening the loop. */
 function workerFailedInstruction(failed: NonNullable<TurnBodyInput['workerFailed']>): string {
   const where = [
@@ -83,7 +90,7 @@ function workerFailedInstruction(failed: NonNullable<TurnBodyInput['workerFailed
   return `Your worker (dispatch ${JSON.stringify(failed.dispatchId)}) ${WORKER_OUTCOME_WORD[failed.outcome]} — ${cutTailAtCodeUnits(failed.reason, LIMITS.handoffReceiptReasonMax)}.\n\n${facts.join('\n')}\n\n${steps}\n\nDo not dispatch this task again unless you can change what made it fail; if a second worker fails at it too, do it yourself or report it to the human in your reply. Do not @ other members for this worker.`
 }
 
-export function buildTurnBody({ roomName, botName, original, catchUp, handoff, wake, handoffRejected, handoffFailed, workerFailed, quoted, members }: TurnBodyInput): string {
+export function buildTurnBody({ roomName, botName, original, catchUp, handoff, wake, handoffRejected, handoffFailed, workerFailed, quoted, members, fork }: TurnBodyInput): string {
   // The addressable roster: a bot that has to guess a name writes 「大肥鱼一号」 in quotes or shortens it, and wakes nobody.
   const roster = members === undefined ? '' : members.length === 0
     ? ' You are the only member of this group: there is nobody to address.'
@@ -112,5 +119,6 @@ export function buildTurnBody({ roomName, botName, original, catchUp, handoff, w
       : ''
     instruction = `${handoffPrefix}${postLabel(original)}${source}:\n${text}${attachedImages(original)}${quotedBlock}${replyNote}`
   }
-  return `${room}\n\n${instruction}`
+  // The preamble sits between the quoted history and the instruction, so it reads as the instruction's first words (never as history).
+  return fork ? `${room}\n\n${FORK_PREAMBLE}\n\n${instruction}` : `${room}\n\n${instruction}`
 }

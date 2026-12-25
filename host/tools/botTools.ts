@@ -8,6 +8,7 @@
 import { ITEM_STATUSES } from '../../shared/protocol/enums.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
+import { FOLLOW_UP_MODES, roundOf } from '../../shared/domain/dispatch-lineage.ts'
 import type { ItemLink, ItemQuestion } from '../../shared/domain/types.ts'
 import type { Facade } from '../facade.ts'
 import {
@@ -118,13 +119,21 @@ export function resolveRoom(ctx: BotToolContext, requested: string | undefined):
   throw new ToolFailure('RoomRequired', 'Pass room_id: no turn names a room and you are not in exactly one room.')
 }
 
-/** The mail of the bot's delivered hand-off turn (I2: at most one delivered turn). */
+/**
+ * The mail of the bot's delivered hand-off turn. Design 011 rewrote I2: a trunk and a fork can both be delivered, so
+ * two hand-off turns are possible — then the model must name the mail (like `resolveDispatch` asks for `dispatch_id`),
+ * since an external CLI's tool call carries no line (W-4).
+ */
 export function pendingHandoffId(ctx: BotToolContext): string {
-  const delivered = ctx.facade.turns.list().find((turn) => turn.botId === ctx.botId && turn.state === 'delivered' && turn.trigger.kind === 'handoff')
-  if (delivered === undefined || delivered.trigger.kind !== 'handoff') {
+  const mails = ctx.facade.turns.list().flatMap((turn) => (turn.botId === ctx.botId && turn.state === 'delivered' && turn.trigger.kind === 'handoff' ? [turn.trigger.mailId] : []))
+  const [only, ...others] = mails
+  if (others.length > 0) {
+    throw new ToolFailure('AmbiguousPendingHandoff', `Several of your turns have a hand-off to answer; pass handoff_id: ${mails.join(', ')}`)
+  }
+  if (only === undefined) {
     throw new ToolFailure('NoPendingHandoff', 'Your current turn has no hand-off to answer; pass handoff_id.')
   }
-  return delivered.trigger.mailId
+  return only
 }
 
 /* ---------- dispatch progress (shared with the worker scope) ---------- */
@@ -375,7 +384,7 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
 
     defineTool({
       name: TOOL_NAMES.handoffReply,
-      description: 'Answer the hand-off you were woken for: accept=true only acknowledges it; accept=false sends your reason back to the bot that asked. Answer once; the id is in your turn body — omit it when your turn has exactly one pending hand-off.',
+      description: 'Answer the hand-off you were woken for: accept=true only acknowledges it; accept=false sends your reason back to the bot that asked. Answer once; the id is in your turn body — omit it only when your turn has exactly one pending hand-off (several of your turns may be running at once: then pass the id).',
       parameters: {
         accept: req(bool('true to take the work, false to decline.')),
         reason: str(`Why you decline, ≤ ${String(TOOL_LIMITS.reasonMax)} characters.`),
@@ -397,7 +406,7 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       parameters: {
         // Without this the bot sends the worker to the repository's main checkout (seen in acceptance).
         task: req(str(`The complete task for the worker, ≤ ${String(TOOL_LIMITS.taskMax)} characters. The worker already starts inside its own new worktree of the repository: write paths relative to that working directory, and never send it to the repository's main checkout.`)),
-        repo: str('Repository path; must be the room\'s working directory or inside it, or one of your working directories or inside one. Omit it to use the room default.'),
+        repo: str('Repository path; must be the room\'s working directory or inside it, or one of your working directories or inside one, and never inside a session worktree. Omit it to branch from your session\'s own worktree when you have one (the worker\'s worktree is created beside it, under the repository\'s main root), else the room default.'),
         room_id: roomIdParam,
         item_id: str('A work item you own in that room; the worker is linked to it and blocks its closing while running.'),
       },
@@ -417,6 +426,22 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
           ...(args.item_id === undefined ? {} : { itemId: args.item_id }),
         })
         return { ok: true, dispatch_id: dispatch.id, branch: dispatch.branch, worktree_path: dispatch.worktreePath, item_id: dispatch.itemId ?? null }
+      }),
+    }),
+
+    defineTool({
+      name: TOOL_NAMES.dispatchFollowUp,
+      description: 'Open the next round of one of your workers after it reported (succeeded, failed, unknown or cancelled), in the SAME worktree and branch, so it sees the previous rounds\' commits and uncommitted work. Pass the dispatch id of the latest round. If that worker is still running it is cancelled first (without a receipt to you; its work stays in the worktree). revision is the new round\'s instruction — what to change, add or retry. You choose how the worker continues (mode): resume = the previous round\'s agent session is resumed with the revision as its next message, so it keeps its full context — right when the revision builds on what it just did; fresh = a new session that gets only a pointer and the revision and reads the previous round\'s task, report and commits on demand — right when the previous context would mislead or you want a clean start. The answer\'s mode is the one that ran: a resume whose session could not be restored opens fresh. A task has a bounded number of rounds (you are told when it is reached: then start a new task with bot-rooms_dispatch).',
+      parameters: {
+        dispatch_id: req(str('The dispatch id of the worker to follow up on: the latest round of its task, as returned by bot-rooms_dispatch or a former bot-rooms_dispatch_follow_up.')),
+        revision: req(str(`What the new round must do, ≤ ${String(TOOL_LIMITS.taskMax)} characters. The worker already sits in the task's worktree: write paths relative to its working directory.`)),
+        mode: req(enumeration(FOLLOW_UP_MODES, 'resume: continue the previous round\'s agent session (it keeps its context; the revision is its next message). fresh: a new session briefed with a pointer and the revision, reading the previous round on demand.')),
+      },
+      output: closed({ ok: req(bool()), dispatch_id: req(str()), round: req(int('The round the new worker runs, 1 being the original dispatch.')), branch: req(str()), mode: req(enumeration(FOLLOW_UP_MODES, 'The mode that ran: a resume whose session could not be restored answers fresh.')) }),
+      environment: 'independent',
+      execute: (args, exec) => run(exec.signal, async () => {
+        const opened = await facade.dispatch.followUp(ctx.botId, { dispatchId: args.dispatch_id, revision: text(args.revision, 'revision', TOOL_LIMITS.taskMax), mode: args.mode })
+        return { ok: true, dispatch_id: opened.dispatch.id, round: roundOf((id) => facade.dispatch.get(id), opened.dispatch.id) ?? 1, branch: opened.dispatch.branch, mode: opened.mode }
       }),
     }),
   ]

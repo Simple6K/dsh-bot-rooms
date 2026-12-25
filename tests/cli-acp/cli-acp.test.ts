@@ -7,7 +7,8 @@
  * budget, idle dispose with the pending-turn check, workers and the config switch.
  */
 import assert from 'node:assert/strict'
-import { homedir } from 'node:os'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { BackendOpenError, TurnCancelled, TurnFailed, type ApprovalOutcome, type ApprovalRequest, type BackendSink, type BackendStatus, type ProgressStep, type TurnActivityEvent } from '../../host/ports.ts'
@@ -673,5 +674,117 @@ describe('cli-acp · one session per (bot, room) (design 003 N2)', () => {
     const output = await inB.deliver(turn('op-b', 'hi'), new AbortController().signal)
     assert.equal(output.text, 'turn 1: hi')
     await assert.rejects(inA.deliver(turn('op-a', 'hi'), new AbortController().signal))
+  })
+})
+
+describe('cli-acp · forks (design 011 S3)', () => {
+  const readRecord = (spawn: ReturnType<typeof createNodeSpawn>): Array<Record<string, unknown>> => {
+    const path = spawn.calls[0]?.spec.argv.find((_, i, all) => all[i - 1] === '--record')
+    assert.ok(path !== undefined, 'the fake agent was asked to record its session methods')
+    return readFileSync(path, 'utf8').trim().split('\n').filter((line) => line.length > 0).map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+
+  it('F7 · forkReady is false until the session answered and true once the agent advertised session/fork (canFork stays true meanwhile: unknown is not unsupported); the fork is session/fork with the trunk id on the SAME process, its reply names its own session, and its id is never reported (N4)', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const sessions: string[] = []
+    const logs: string[] = []
+    const backend = createCliAcpBackend({
+      spawn, readSoul: async () => SOUL, readMemory: async () => '', knownSession: () => undefined,
+      onSession: (_botId, _roomId, sessionId) => { sessions.push(sessionId) }, log: (event) => { logs.push(event) }, limits: LIMITS,
+    })
+    t.after(() => backend.dispose())
+    const dir = mkdtempSync(join(tmpdir(), 'br-acp-fork-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const bot = botFor(['--mode', 'echo', '--fork', '--slow-init', '300', '--record', join(dir, 'record.json')])
+    const opening = backend.open({ bot, roomId: 'room-1', cwd: '/tmp' }, makeSink())
+    await sleep(50)
+    assert.equal(backend.forkReady?.('bot-1', 'room-1'), false, 'no session yet: nothing to fork from — not ready (trunk-busy), not "unsupported"')
+    assert.equal(backend.canFork?.('bot-1', 'room-1'), true, 'the agent has not answered initialize: the backend is not known to refuse')
+    const trunk = await opening
+    const trunkId = sessions[0] as string
+    assert.match(trunkId, /^sess-\d+$/u, 'the slow agent answered and the session was created')
+    assert.equal(backend.canFork?.('bot-1', 'room-1'), true, 'the agent advertised session/fork')
+    assert.equal(backend.forkReady?.('bot-1', 'room-1'), true)
+    assert.equal(backend.forkReady?.('bot-1', 'room-other'), false)
+    assert.equal(backend.forkReady?.('bot-2', 'room-1'), false)
+
+    const forkSink = makeSink()
+    const fork = await backend.open({ bot, roomId: 'room-1', cwd: '/tmp', fork: { turnOpId: 'op-fork' } }, forkSink)
+    assert.equal(spawn.calls.length, 1, 'the fork is a second session on the trunk\'s process, not a process')
+    const record = readRecord(spawn)
+    const asked = record.find((entry) => entry.method === 'session/fork')
+    assert.deepEqual({ of: asked?.of, cwd: asked?.cwd }, { of: trunkId, cwd: '/tmp' }, 'session/fork names the trunk session')
+    assert.deepEqual(sessions, [trunkId], 'N4: the fork id is never reported through onSession')
+    assert.ok(logs.includes('backend.fork'))
+    const output = await fork.deliver(turn('op-fork', 'fork me'), new AbortController().signal)
+    assert.equal(output.text, 'turn 1: fork me', 'the fork\'s prompt ran on its own session')
+    const prompt = readRecord(spawn).find((entry) => entry.method === 'session/prompt')
+    assert.match(String(prompt?.sessionId), /^sess-fork-\d+$/u)
+    assert.ok(String(prompt?.promptText).endsWith('fork me'), 'the fork was prompted with the turn body, persona and all')
+    assert.deepEqual(await backend.probeReply(bot, 'op-fork'), { kind: 'text', text: 'turn 1: fork me' })
+    // The trunk still answers on its own session afterwards: the fork did not disturb it.
+    assert.equal((await trunk.deliver(turn('op-trunk', 'still here'), new AbortController().signal)).text, 'turn 2: still here')
+    const prompts = readRecord(spawn).filter((entry) => entry.method === 'session/prompt')
+    assert.equal(prompts[1]?.sessionId, trunkId)
+    await fork.cancel('nothing left')
+  })
+
+  it('an agent that did not advertise fork: canFork is false and a fork open is refused for good (method not found, nothing prompted); an agent that cannot fork right now refuses retryably', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const plain = botFor(['--mode', 'echo'])
+    const trunk = await backend.open({ bot: plain, roomId: 'room-1', cwd: '/tmp' }, makeSink())
+    assert.equal(backend.canFork?.('bot-1', 'room-1'), false, 'known not to support fork: no-fork')
+    assert.equal(backend.forkReady?.('bot-1', 'room-1'), false)
+    await assert.rejects(backend.open({ bot: plain, roomId: 'room-1', cwd: '/tmp', fork: { turnOpId: 'op-fork' } }, makeSink()), (error: unknown) => {
+      assert.ok(error instanceof BackendOpenError && error.retryable === false, 'final: this trunk will never fork')
+      assert.match(error.message, /did not advertise session\/fork/u)
+      return true
+    })
+    await trunk.cancel('unused')
+
+    const refusing = createCliAcpBackend({ spawn, readSoul: async () => SOUL, readMemory: async () => '', limits: LIMITS })
+    t.after(() => refusing.dispose())
+    await refusing.open({ bot: botFor(['--mode', 'fork-refuse', '--fork']), roomId: 'room-1', cwd: '/tmp' }, makeSink())
+    assert.equal(refusing.canFork?.('bot-1', 'room-1'), true, 'the capability is advertised; the refusal is per attempt')
+    await assert.rejects(refusing.open({ bot: botFor(['--mode', 'fork-refuse', '--fork']), roomId: 'room-1', cwd: '/tmp', fork: { turnOpId: 'op-fork' } }, makeSink()), (error: unknown) => {
+      assert.ok(error instanceof BackendOpenError && error.retryable === true, 'retryable: the turn goes back to the FIFO, another fork may take')
+      assert.match(error.message, /cannot fork now/u)
+      return true
+    })
+    assert.equal(spawn.calls.length, 2, 'no process was spawned for a refused fork')
+    await assert.rejects(refusing.open({ bot: botFor(['--mode', 'fork-refuse', '--fork']), roomId: 'room-none', cwd: '/tmp', fork: { turnOpId: 'op-fork' } }, makeSink()), (error: unknown) => {
+      assert.ok(error instanceof BackendOpenError && error.retryable === false)
+      assert.match(error.message, /no live cli-acp session in room room-none/u)
+      return true
+    })
+  })
+
+  it('N6 / L8: a fork\'s permission request is raised on the fork\'s own sink and turn while the trunk\'s waits on its own; disposeRoom aborts both with the process', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const { backend } = makeBackend(spawn)
+    t.after(() => backend.dispose())
+    const bot = botFor(['--mode', 'permission', '--fork'])
+    const trunkSink = makeSink()
+    const trunk = await backend.open({ bot, roomId: 'room-1', cwd: '/tmp' }, trunkSink)
+    const trunkTurn = trunk.deliver(turn('op-trunk', 'hold'), new AbortController().signal)
+    void trunkTurn.catch(() => undefined)
+    const trunkAsk = await trunkSink.asked
+    assert.equal(trunkAsk.turnOpId, 'op-trunk')
+
+    const forkSink = makeSink()
+    const fork = await backend.open({ bot, roomId: 'room-1', cwd: '/tmp', fork: { turnOpId: 'op-fork' } }, forkSink)
+    const forkTurn = fork.deliver(turn('op-fork', 'fork me'), new AbortController().signal)
+    void forkTurn.catch(() => undefined)
+    // Bounded: a request routed to the wrong sink would otherwise leave this wait (and with it the test) hanging.
+    const forkAsk = await Promise.race([forkSink.asked, sleep(5_000).then(() => { throw new Error('the fork\'s sink was never asked — the request went elsewhere') })])
+    assert.equal(forkAsk.turnOpId, 'op-fork', 'the card belongs to the fork\'s turn (routed by sessionId)')
+    assert.equal(trunkSink.approvals.length, 1, 'the trunk saw no second request')
+
+    await backend.disposeRoom!('bot-1', 'room-1')
+    await assert.rejects(trunkTurn, (error: unknown) => error instanceof TurnCancelled && error.cause === 'session closed')
+    await assert.rejects(forkTurn, (error: unknown) => error instanceof TurnCancelled && error.cause === 'session closed')
+    await until(() => spawn.calls[0]?.child.exitCode, (code) => code !== null, 'the process exit')
   })
 })

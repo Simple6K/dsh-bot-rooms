@@ -18,7 +18,6 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import z from '@deepseek-ai/schemastery'
 import { LOG_PREFIX, PACKAGE_NAME } from '../shared/protocol/constants.ts'
 import { CLI_ENV } from '../shared/protocol/cli.ts'
-import type { BackendKind } from '../shared/protocol/enums.ts'
 import { LIMITS } from '../shared/protocol/limits.ts'
 import { createApp, openAppStorage, type BotRoomsApp, type Log } from './app/index.ts'
 import { EventBus } from './api/eventBus.ts'
@@ -27,12 +26,13 @@ import { createApiService } from './api/service.ts'
 import { registerApiRoutes } from './api/sse.ts'
 import { subscribeDomain, subscribeFacade, STORAGE_DOMAIN_NAME } from './api/subscribe.ts'
 import { createBackends, createEffectivePermission } from './backends/index.ts'
-import { withSessionEntry } from './backends/session-key.ts'
 import type { SpawnLike } from './backends/cli-acp/index.ts'
 import { createCliDispatcher, createCliIdentityRegistry, generateToken, registerCliRoutes, removeTokenFile, tokenFilePath, writeTokenFile } from './cli/index.ts'
 import { ToolRegisterError } from './ports.ts'
+import { createSessionRow } from './session-row.ts'
 import { MAX_TIMER_MS } from './turns/index.ts'
 import { storageUnavailableReason, type StorageHost } from './storage/index.ts'
+import { removeWorktree } from './worktree-paths.ts'
 
 export const name = PACKAGE_NAME
 
@@ -52,14 +52,30 @@ export interface Config {
    * switch the ceiling off: the minimum is one minute, the maximum Node's longest timer (2^31 − 1 ms, ~24.8 days —
    * a longer delay would fire at once and turn the deadline timer into a spin).
    */
-  readonly turns: { readonly maxWallMs: number }
+  readonly turns: {
+    readonly maxWallMs: number
+    /**
+     * Design 011 F2: fork lines a busy (bot, room) runs next to its trunk (the trunk itself is always there, so the
+     * user's "3 lines" is 2); the most is `LIMITS.turnForksHardMax`, and `0` = never fork = the queueing of before.
+     */
+    readonly maxForks: number
+  }
+  /**
+   * Design 010 D5: rounds one worker lineage may have (round 1 + revisions); a further follow-up is refused
+   * `FollowUpLimit` and the bot / human starts a new task.
+   */
+  readonly workers: { readonly followUpRoundsMax: number }
 }
 
 /** The ceiling's upper bound is the longest delay Node arms a timer with; `host/turns` clamps its timers to the same number. */
 export const Config: z<Config> = z.object({
   cliAcp: z.object({ enabled: z.boolean().default(true) }).default({ enabled: true }),
   sessions: z.object({ maxOpen: z.number().min(0).default(LIMITS.sessionsOpenMax) }).default({ maxOpen: LIMITS.sessionsOpenMax }),
-  turns: z.object({ maxWallMs: z.number().min(60_000).max(MAX_TIMER_MS).default(LIMITS.turnWallMaxMs) }).default({ maxWallMs: LIMITS.turnWallMaxMs }),
+  turns: z.object({
+    maxWallMs: z.number().min(60_000).max(MAX_TIMER_MS).default(LIMITS.turnWallMaxMs),
+    maxForks: z.number().min(0).max(LIMITS.turnForksHardMax).default(LIMITS.turnForksMax),
+  }).default({ maxWallMs: LIMITS.turnWallMaxMs, maxForks: LIMITS.turnForksMax }),
+  workers: z.object({ followUpRoundsMax: z.number().min(1).default(LIMITS.workerFollowUpRoundsMax) }).default({ followUpRoundsMax: LIMITS.workerFollowUpRoundsMax }),
 })
 
 /** `bin/bot-rooms.mjs` next to `lib/` in a built checkout, next to `host/` when run from source. */
@@ -144,32 +160,22 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
     /** The bot's current binding; a stored session is reused only when its row has this kind (a rebound bot starts over). */
     const storedKind = (botId: string): string | undefined => app?.facade.bots.get(botId)?.agent.kind
     /**
-     * Design 003 N6: the bot's row keeps one session id per room. Two rooms of one bot may open at the same
-     * time, so the writes of one bot run in a chain: each `update` then sees the entry the one before wrote
-     * (the row is weak, a failed write is logged and the session simply opens fresh next time).
+     * Design 003 N6 / 011 F6: the `backends` row's session entries — `record` (the id lands; with a prepared worktree the
+     * id and its path in ONE awaited update, else fire-and-forget), `knownSessionOf`, and the two deletion closures. The
+     * app is late-bound like `storedKind` (the adapters are built before it). A `.failed` event is an error line.
      */
-    const sessionWrites = new Map<string, Promise<void>>()
-    const recordSession = (kind: BackendKind, botId: string, roomId: string | undefined, sessionId: string): void => {
-      // A session opened outside any room (only a bare adapter in a test) has no entry to keep.
-      if (roomId === undefined) return
-      const run = async (): Promise<void> => {
-        const table = app?.storage.backends
-        if (table === undefined) return
-        if (table.get(botId) === undefined) await table.replace(botId, { botId, kind, sessions: [], workers: [] })
-        await table.update(botId, (current) => withSessionEntry(current, kind, roomId, sessionId))
-      }
-      const previous = sessionWrites.get(botId) ?? Promise.resolve()
-      const next = previous.catch(() => undefined).then(run)
-      sessionWrites.set(botId, next)
-      void next
-        .catch((error: unknown) => { logger.error(`${LOG_PREFIX}backend.sessionRecordFailed`, { error: String(error) }) })
-        .finally(() => { if (sessionWrites.get(botId) === next) sessionWrites.delete(botId) })
+    const sessionLog = (event: string, data: Record<string, unknown>): void => {
+      if (event.endsWith('.failed')) logger.error(`${LOG_PREFIX}${event}`, data)
+      else log(event, data)
     }
-    const knownSessionOf = (kind: BackendKind) => (botId: string, roomId: string | undefined): string | undefined => {
-      const record = app?.storage.backends.get(botId)
-      // The row's kind must be this backend's kind AND the bot's current binding.
-      return record !== undefined && record.kind === kind && storedKind(botId) === kind ? record.sessions.find((entry) => entry.roomId === roomId)?.sessionId : undefined
-    }
+    const sessionRow = createSessionRow({
+      storageOf: () => app?.storage.backends,
+      kindOf: storedKind,
+      turnsOf: () => app?.facade.turns,
+      disposeRoomOfKind: (kind, botId, roomId) => backends.disposeRoomOfKind(kind, botId, roomId),
+      removeWorktree: async (path) => { await removeWorktree(backends.worktree, path, sessionLog) },
+      log: sessionLog,
+    })
 
     const backends = createBackends({
       ctx,
@@ -177,18 +183,15 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       readSoul: async (botId) => app?.facade.bots.readSoul(botId) ?? '',
       readMemory: async (botId) => app?.facade.bots.readMemory(botId) ?? '',
       // Same rule as the external kinds: a bot rebound from an external kind must not hand its old CLI session id to the dsh agent loop.
-      knownSession: knownSessionOf('dsh-agent'),
-      onSession: (botId, roomId, sessionId) => recordSession('dsh-agent', botId, roomId, sessionId),
+      knownSession: sessionRow.knownSessionOf('dsh-agent'),
+      onSession: (botId, roomId, sessionId) => sessionRow.record('dsh-agent', botId, roomId, sessionId),
       // Design 002 B4: `backends.forgetBot` ends the bot's runtime, then drops its weak session row here.
-      forgetSession: async (botId) => { await app?.storage.backends.delete(botId) },
+      forgetSession: (botId) => sessionRow.forgetRow(botId),
       // Design 003: a removed room's session id leaves the row; the bot's other rooms keep theirs.
       // Design 004 N3 (#7): the entry must really go — a swallowed failure here would let the next open resume
       // the context the clear was meant to forget. A missing row has nothing to forget; any other failure propagates.
-      forgetRoomSession: async (botId, roomId) => {
-        const table = app?.storage.backends
-        if (table === undefined || table.get(botId) === undefined) return
-        await table.update(botId, (current) => ({ ...current, sessions: current.sessions.filter((entry) => entry.roomId !== roomId) }))
-      },
+      // Design 011 §4.4: the entry's worktree directory goes after the row write (分歧五: the row first).
+      forgetRoomSession: (botId, roomId) => sessionRow.forgetRoom(botId, roomId),
       isAllowed: (botId, toolName) => app?.facade.approval.isAllowed(botId, toolName) ?? false,
       // B: room level → bot level → nothing; read from the records at every spawn (a setting edited between two turns applies to the next one).
       effectivePermission: createEffectivePermission({
@@ -218,8 +221,8 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
         spawn: subprocess === undefined ? undefined : (spec) => subprocess.spawn(spec),
         env: cliEnv,
         cliPath: CLI_SCRIPT_PATH,
-        knownSession: knownSessionOf('cli-acp'),
-        onSession: (botId, roomId, sessionId) => recordSession('cli-acp', botId, roomId, sessionId),
+        knownSession: sessionRow.knownSessionOf('cli-acp'),
+        onSession: (botId, roomId, sessionId) => sessionRow.record('cli-acp', botId, roomId, sessionId),
         issueToken: (identity) => cliIdentities.issue(identity),
         revokeToken: (token) => cliIdentities.revoke(token),
       },
@@ -232,7 +235,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
         // One backend serves two kinds: a stored session is reused only when both the row and the bot are that kind.
         knownSession: (botId, roomId) => {
           const kind = storedKind(botId)
-          return kind === 'claude-code' || kind === 'ccb-dev' ? knownSessionOf(kind)(botId, roomId) : undefined
+          return kind === 'claude-code' || kind === 'ccb-dev' ? sessionRow.knownSessionOf(kind)(botId, roomId) : undefined
         },
         onSession: (botId, roomId, sessionId) => {
           const kind = storedKind(botId)
@@ -240,7 +243,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
             logger.error(`${LOG_PREFIX}backend.sessionKindMismatch`, { botId, kind: String(kind) })
             return
           }
-          recordSession(kind, botId, roomId, sessionId)
+          return sessionRow.record(kind, botId, roomId, sessionId)
         },
         issueToken: (identity) => cliIdentities.issue(identity),
         revokeToken: (token) => cliIdentities.revoke(token),
@@ -252,6 +255,8 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       onBotEvent: (event, botId) => { if (event === 'skills.imported') backends.skills?.invalidate(botId) },
       maxOpenSessions: config.sessions?.maxOpen ?? LIMITS.sessionsOpenMax,
       turnWallMaxMs: config.turns?.maxWallMs ?? LIMITS.turnWallMaxMs,
+      maxForks: config.turns?.maxForks ?? LIMITS.turnForksMax,
+      workerFollowUpRoundsMax: config.workers?.followUpRoundsMax ?? LIMITS.workerFollowUpRoundsMax,
     })
     const service = createApiService({
       app, atSeq: () => bus.latest, epoch: () => bus.epoch, log,

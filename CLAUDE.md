@@ -29,10 +29,10 @@
 
 ## 领域不变量与高风险约束
 
-- 设计不变量以 `docs/arch/001-architecture.md` 的 I 编号为准（I1 帖子序号房间内严格单调；I2 每 (bot, 房间) 至多一个 delivered 回合；I17 全局预约计数只在一个出口归还；I21 房间目录不写进成员目录）；设计 003 的 N1–N7、设计 004 的 N1–N5 见各自文档。
+- 设计不变量以 `docs/arch/001-architecture.md` 的 I 编号为准（I1 帖子序号房间内严格单调；I2 每 (bot, 房间) 至多一个 delivered **主线**回合 + 至多 `turns.maxForks` 个 delivered **分叉**回合（设计 011：主线忙时从主线会话分叉、并行跑、随回合结束；分叉线别与分叉会话 id 只在内存，回合记录与 `backends` 行都不记它）；I17 全局预约计数只在一个出口归还；I21 房间目录不写进成员目录）；设计 003 的 N1–N7、设计 004 的 N1–N5、设计 011 的 N1–N13 见各自文档。
 - `backends`、`turns` 的调度状态在内存里；任何「按 bot 记」的 map 都应按 (bot, 房间) 记（设计 003）。
-- `host/turns` 的 `slots` / `fifo` / `sessions` / `opening` 四张表键一致；释放槽位只经 `freeSlot` / `settle`。
-- 删除（设计 002）与清空（设计 004）都是「提交点在前」：先写行，再收拾运行时；启动清孤儿兜底。
+- `host/turns` 的 `slots` / `fifo` / `sessions` / `opening` 四张表键一致（分叉在同键的 `forks` 表，`host/turns/fork.ts`，不进这四张）；释放槽位只经 `freeSlot` / `settle`，释放分叉线只经 `releaseFork`（随 settle 归还，与主线槽位同形）。
+- 删除（设计 002）与清空（设计 004）都是「提交点在前」：先写行，再收拾运行时；启动清孤儿兜底。会话的工作副本（设计 011：房间目录在 git 仓库里时，新会话生在 `<仓库根>/.agents/worktrees/bot-rooms-<bot>-<hex>`）同理——行条目删掉之后才 `git worktree remove`（目录删、分支留）；绝不留一个会话在行不认识的副本里（L13）。
 - 插件的宿主是 dsh：桌面客户端的后台一半只在应用启动时加载，界面一半随页面刷新——改了 `host/` 必须让用户 ⌘Q 重开再验收。
 
 ## 文档约定

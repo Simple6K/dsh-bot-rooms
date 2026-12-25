@@ -48,6 +48,8 @@ export const ERROR_CODES = [
   'AlreadyReported',
   'InvalidOutcome',
   'TooManyWorkers',
+  /** Design 010 D5: the follow-up lineage already has `workers.followUpRoundsMax` rounds; start a new task. */
+  'FollowUpLimit',
   'NotYourRepo',
   'NoDefaultWorkingDir',
   'WorktreeFailed',
@@ -82,6 +84,7 @@ const STATUS: Partial<Record<ErrorCode, number>> = {
   RoomQueueFull: 429,
   GlobalTurnQueueFull: 429,
   TooManyWorkers: 429,
+  FollowUpLimit: 429,
   NameTaken: 409,
   RoomNameTaken: 409,
   BotInRoom: 409,

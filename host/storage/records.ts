@@ -359,6 +359,8 @@ export const DispatchRecordSchema = z.object({
   startedAt: ms,
   settledAt: ms.optional(),
   reason: z.string().optional(),
+  /** Design 010 D7 (user-approved, the only storage change): the previous round's dispatch id; absent = round 1. A row without it parses unchanged (ADR-3). */
+  followUpOf: id.optional(),
 })
 export type DispatchRecord = z.infer<typeof DispatchRecordSchema>
 
@@ -392,8 +394,11 @@ export const BackendRecordSchema = z.object({
   /**
    * The kind's session id per room (design 003 N2: one session per bot per room). A row written before rooms were
    * bound reads as an empty list; its top-level `sessionId` is that earlier shape and is no longer read or written.
+   * Design 011 F6 / §10-1: an entry carries `worktreePath` only for a session born in its own worktree — written with
+   * the id in one update; absent = a session from before (cwd = the room directory, never migrated). `sessionId` stays
+   * required: there is never a path without a session.
    */
-  sessions: z.array(z.object({ roomId: id, sessionId: id })).default([]),
+  sessions: z.array(z.object({ roomId: id, sessionId: id, worktreePath: z.string().min(1).optional() })).default([]),
   /** Earlier shape (one session per bot); kept so old rows parse, never read by the session code. */
   sessionId: id.optional(),
   /** External CLI subprocess pid (absent for dsh-agent and for kinds that exit per turn). */
@@ -485,5 +490,6 @@ export function toDispatch(record: DispatchRecord): Dispatch {
     progressPostId: record.progressPostId,
     settledAt: record.settledAt,
     reason: record.reason,
+    followUpOf: record.followUpOf,
   }
 }

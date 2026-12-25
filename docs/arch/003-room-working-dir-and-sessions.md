@@ -60,9 +60,9 @@
 
 | # | 不变量 | 守卫 |
 |---|---|---|
-| N1 | 回合 cwd = `room.defaultWorkingDir ?? bot.workingDirs[0] ?? 无` | `host/turns/index.ts:399` 单测 |
-| N2 | 会话缓存、in-flight open、后端 map 都按 `SessionKey`；同一 bot 两个房间的回合不会拿到对方的会话 | turns / backends 单测（两房间两 open） |
-| N3 | 每 (bot, 房间) 同时最多 1 个 delivered 回合（I2 从「每 bot」收窄到「每会话」）；槽位与 FIFO 按 (bot, 房间)；后端的 in-flight 守卫按会话（stream-json 的 `inflight.has(botId)` 改键） | `turns` 调度测试改键：「同一 bot 两房间各自 FIFO、互不阻塞」 |
+| N1 | 回合 cwd = `room.defaultWorkingDir ?? bot.workingDirs[0] ?? 无`（**设计 011 修订**：这是会话的**基准目录** `base`；房间目录在 git 仓库里时，升级后新建的会话跑在它自己的工作副本 `<仓库根>/.agents/worktrees/bot-rooms-<bot>-<hex>` 里——cwd = 副本根，子路径变体 = 副本里的同名子路径；行里无 `worktreePath` 的存量会话仍用 `base`。`011-…md` §4.3 / N7 / N8 / N13） | `host/turns/index.ts:399` 单测（011 后：`host/turns/worktree.ts` `cwdPlanOf`，`tests/turns/session-worktree.test.ts`） |
+| N2 | 会话缓存、in-flight open、后端 map 都按 `SessionKey`；同一 bot 两个房间的回合不会拿到对方的会话（**设计 011 修订**：主线忙时的**分叉**会话不进 `sessions` / `opening`，它在同键的 `forks` 表里、寿命一个回合、id 不写回行；三个适配器各自一张分叉表，sink 按回合归属。`011-…md` N1 / N4 / N6） | turns / backends 单测（两房间两 open；011 后：`tests/turns/fork-lines.test.ts` (e)） |
+| N3 | 每 (bot, 房间) 同时最多 1 个 delivered 回合（I2 从「每 bot」收窄到「每会话」）；槽位与 FIFO 按 (bot, 房间)；后端的 in-flight 守卫按会话（stream-json 的 `inflight.has(botId)` 改键）（**设计 011 修订**：≤ 1 个 delivered **主线**回合 + ≤ `turns.maxForks` 个 delivered **分叉**回合；`slots` 只守主线，FIFO 仍按 (bot, 房间)，队首不可分叉时不越位。`011-…md` N1–N3 / §4.1） | `turns` 调度测试改键：「同一 bot 两房间各自 FIFO、互不阻塞」（011 后：`tests/turns/fork-lines.test.ts` (a)–(d)） |
 | N4 | 派工仓库 = `input.repo ?? room.defaultWorkingDir ?? bot.workingDirs[0]`；显式仓库必须是房间目录**或其子目录**，或 bot 自己的某个目录**或其子目录**（2026-12-18 放宽：原为精确匹配，房间目录就是工作区根，里面的仓库理应可派；`..` 段与仅前缀相同的兄弟目录不算） | dispatch 单测 |
 | N5 | 工具上下文的房间 = 会话键的 roomId（显式 `room_id` 仍须是成员房间）；不再扫 delivered 回合 | tools 单测 |
 | N6 | `backends` 行仍是弱表、主键仍是 botId；行内 `sessions[]` 每项 `{ roomId, sessionId }` | storage 单测 |

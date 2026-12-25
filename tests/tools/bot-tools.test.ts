@@ -25,7 +25,7 @@ const handoffTurn = { ...delivered, operationId: 'turn:mail:turn:p1:bot-2:bot-1'
 const item: BotItem = { id: 'item-1', roomId: 'room-1', ownerId: BOT, title: 'Report', status: 'planned', links: [], ask: undefined, version: 1 }
 const dispatch = (id: string, state: Dispatch['state'] = 'running'): Dispatch => ({
   id, roomId: 'room-1', botId: BOT, itemId: undefined, repo: '/repo', task: 't', branch: `bot-rooms/${id}`, worktreePath: `/repo/wt/${id}`, baseCommit: 'abc',
-  state, worker: { pid: undefined, sessionId: undefined }, progressPostId: 'post-w', startedAt: 0, settledAt: undefined, reason: undefined,
+  state, worker: { pid: undefined, sessionId: undefined }, progressPostId: 'post-w', startedAt: 0, settledAt: undefined, reason: undefined, followUpOf: undefined,
 })
 
 /** A bot with one delivered turn in `room-1`, one planned item it owns and one running dispatch. */
@@ -291,6 +291,17 @@ describe('bot tools · handoff_reply (C13)', () => {
     assert.match(failureText(await r.call(TOOL('handoff_reply'), { accept: true })), /no hand-off to answer; pass handoff_id/u)
   })
 
+  it('design 011 §4.2 ⑦: two delivered hand-off turns (a trunk and a fork) → AmbiguousPendingHandoff names both mails and nothing is answered; an explicit handoff_id goes through', async () => {
+    const forked = { ...handoffTurn, operationId: 'turn:mail:turn:p1:bot-3:bot-1', trigger: { kind: 'handoff' as const, roomId: 'room-1', mailId: 'turn:p1:bot-3:bot-1', fromPostId: 'p1' } }
+    const r = rig((call) => call.module === 'turns' && call.method === 'list' ? [handoffTurn, forked] : base(call))
+    const failure = await r.call(TOOL('handoff_reply'), { accept: true })
+    assert.equal(failure.ok, false)
+    if (!failure.ok) assert.equal((failure.error as ToolFailure).code, 'AmbiguousPendingHandoff')
+    assert.match(failureText(failure), /pass handoff_id: turn:p1:bot-2:bot-1, turn:p1:bot-3:bot-1/u)
+    assert.equal(r.callsTo('handoff', 'reply').length, 0, 'nothing was answered for the model')
+    assert.equal((await r.call(TOOL('handoff_reply'), { accept: true, handoff_id: 'turn:p1:bot-3:bot-1' })).ok, true)
+  })
+
   it('NotAddressee and AlreadyAnswered are model-readable; the same decline twice is idempotent at the Facade', async () => {
     const notAddressee = rig((call) => call.module === 'handoff' ? Promise.reject(new BotRoomsError('NotAddressee', 'bot-1 → mail-9')) : base(call))
     assert.match(failureText(await notAddressee.call(TOOL('handoff_reply'), { accept: true, handoff_id: 'mail-9' })), /addressed to another bot/u)
@@ -329,6 +340,77 @@ describe('bot tools · dispatch', () => {
     assert.match(failureText(await boom.call(TOOL('dispatch'), { task: 't' })), /unexpected failure: boom/u)
     // Not swallowed: the unexpected throw is logged and still reaches the model.
     assert.ok(boom.logs.includes('tools.failed'))
+  })
+})
+
+describe('bot tools · dispatch_follow_up (design 010 S3, R2)', () => {
+  /** Round 2 of `disp-1`: what `facade.dispatch.followUp` answers (the round and the mode that ran); `dispatch.get` walks the chain for the round. */
+  const round2: Dispatch = { ...dispatch('disp-2'), followUpOf: 'disp-1' }
+  const opened = (mode: 'resume' | 'fresh') => ({ dispatch: round2, mode })
+  const lineage: Script = (call) => {
+    switch (`${call.module}.${call.method}`) {
+      case 'dispatch.followUp': return Promise.resolve(opened('fresh'))
+      case 'dispatch.get': return call.args[0] === 'disp-2' ? round2 : base(call)
+      default: return base(call)
+    }
+  }
+
+  it('opens the next round of the bot\'s own lineage through the Facade with the chosen mode and answers dispatch_id / round / branch / mode; a bot_id argument is ignored', async () => {
+    const r = rig(lineage)
+    const outcome = await r.call(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: 'also fix the docs', mode: 'fresh', bot_id: 'bot-2' })
+    assert.equal(outcome.ok, true)
+    if (outcome.ok) assert.deepEqual(outcome.value, { ok: true, dispatch_id: 'disp-2', round: 2, branch: 'bot-rooms/disp-2', mode: 'fresh' })
+    assert.deepEqual(r.callsTo('dispatch', 'followUp')[0]?.args, [BOT, { dispatchId: 'disp-1', revision: 'also fix the docs', mode: 'fresh' }])
+    assert.equal(r.callsTo('dispatch', 'start').length, 0, 'a follow-up is never a new dispatch')
+    // The answer's mode is the one that ran (分歧十三): a resume that could not be restored comes back as fresh, never as resume.
+    const resumed = rig((call) => call.module === 'dispatch' && call.method === 'followUp' ? Promise.resolve(opened('resume')) : lineage(call))
+    const answer = await resumed.call<{ mode: string }>(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: 'go on', mode: 'resume' })
+    assert.equal(answer.ok && answer.value.mode, 'resume')
+    assert.deepEqual(resumed.callsTo('dispatch', 'followUp')[0]?.args, [BOT, { dispatchId: 'disp-1', revision: 'go on', mode: 'resume' }])
+    const fellBack = rig((call) => call.module === 'dispatch' && call.method === 'followUp' ? Promise.resolve(opened('fresh')) : lineage(call))
+    const fallback = await fellBack.call<{ mode: string }>(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: 'go on', mode: 'resume' })
+    assert.equal(fallback.ok && fallback.value.mode, 'fresh', 'the bot learns that no resume happened')
+    // The round is derived from the stored chain: a dispatch without `followUpOf` is round 1.
+    const first = rig((call) => call.module === 'dispatch' && call.method === 'followUp' ? Promise.resolve({ dispatch: dispatch('disp-2'), mode: 'fresh' as const }) : base(call))
+    const roundOne = await first.call<{ round: number }>(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-9', revision: 'r', mode: 'fresh' })
+    assert.equal(roundOne.ok && roundOne.value.round, 1)
+  })
+
+  it('the description tells the bot when to resume and when to open fresh, and that the answer\'s mode reports a fallback', () => {
+    const definition = rig().definitions.get(TOOL('dispatch_follow_up'))
+    assert.ok(definition !== undefined)
+    assert.match(definition.description, /resume = the previous round's agent session is resumed/u)
+    assert.match(definition.description, /fresh = a new session that gets only a pointer/u)
+    assert.match(definition.description, /answer's mode is the one that ran/u)
+    assert.deepEqual(definition.parameters.properties?.mode?.enum, ['resume', 'fresh'], 'the mode is an enum parameter')
+    assert.ok(definition.parameters.required?.includes('mode'), 'and a required one')
+  })
+
+  it('a blank or over-long revision is InvalidArguments before the Facade; dispatch_id, revision and mode are all required, and the mode is enumerated', async () => {
+    const r = rig(lineage)
+    assert.match(failureText(await r.call(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: '   ', mode: 'fresh' })), /revision must be a non-empty string/u)
+    assert.match(failureText(await r.call(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: 'x'.repeat(LIMITS.itemTextMax + 1), mode: 'fresh' })), /revision must be at most 8000/u)
+    assert.equal(r.callsTo('dispatch', 'followUp').length, 0)
+    assert.match(failureText(await r.call(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', mode: 'fresh' })), /invalid arguments.*"revision"/u)
+    assert.match(failureText(await r.call(TOOL('dispatch_follow_up'), { revision: 'r', mode: 'fresh' })), /invalid arguments.*"dispatch_id"/u)
+    assert.match(failureText(await r.call(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: 'r' })), /invalid arguments.*"mode"/u)
+    assert.match(failureText(await r.call(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: 'r', mode: 'new' })), /"mode" must be one of/u)
+    assert.equal(r.callsTo('dispatch', 'followUp').length, 0, 'a missing or unknown mode never reaches the Facade (no running tip is cancelled for it)')
+  })
+
+  it('another bot\'s dispatch, a lineage at its round limit, an unknown or non-tip dispatch are the Facade\'s refusals spelled out', async () => {
+    const refuse = async (code: BotRoomsError['code'], detail: string, pattern: RegExp): Promise<void> => {
+      const r = rig((call) => call.module === 'dispatch' && call.method === 'followUp' ? Promise.reject(new BotRoomsError(code, detail)) : lineage(call))
+      const failure = await r.call(TOOL('dispatch_follow_up'), { dispatch_id: 'disp-1', revision: 'r', mode: 'fresh' })
+      if (!failure.ok) assert.equal((failure.error as ToolFailure).code, code)
+      assert.match(failureText(failure), pattern)
+    }
+    // The sentence names the dispatch too: the code is shared with the item tools, but this refusal is about a dispatch.
+    await refuse('NotOwner', 'disp-9', /Only the owner bot may change that work item or follow up that dispatch/u)
+    await refuse('FollowUpLimit', 'this task already has 5 rounds (limit 5); start a new task', /round limit.*start a new task.*bot-rooms_dispatch/u)
+    await refuse('UnknownDispatch', 'disp-9', /No dispatch of yours/u)
+    await refuse('invalidRequest', 'disp-1 is not the latest round of its task; revise disp-2 instead', /invalidRequest: .*not the latest round.*disp-2/u)
+    await refuse('WorktreeFailed', "round 1's worktree /w is gone; start a new task", /git worktree failed: .*start a new task/u)
   })
 })
 

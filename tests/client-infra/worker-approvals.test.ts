@@ -3,12 +3,15 @@
  * dispatch (`post.dispatchId`, the link the worker card already carries); it renders inside that dispatch's
  * progress card, in `seq` order, and is not a row of its own. A turn's approval card (no `dispatchId`) is
  * never grouped; a worker approval whose progress card is not loaded stays a top-level card. Design 009: the
- * worker-failed receipt line (a system post with a `worker-failed` notice) nests the same way.
+ * worker-failed receipt line (a system post with a `worker-failed` notice) nests the same way. Design 010: the rounds of a
+ * follow-up lineage are never nested into one another — 「嵌套」 is a class on the round's own card — so each round keeps
+ * grouping by its own dispatch id, inside and outside the fold region.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { groupWorkerApprovals } from '../../client/cards/workerApprovals.ts'
+import { foldPosts } from '../../client/stream/fold.ts'
 import type { PostDto, ReceiptDto } from '../../shared/protocol/dto.ts'
 
 const post = (seq: number, extra: Partial<PostDto>): PostDto => ({
@@ -114,5 +117,41 @@ test('the stream groups over `fold.visible` inside one useMemo and hands the rec
   const source = readFileSync(new URL('../../client/stream/Stream.tsx', import.meta.url), 'utf8')
   assert.ok(source.includes('const groups = useMemo(() => groupWorkerApprovals(fold.visible), [fold.visible])'))
   assert.ok(source.includes('const receipt = dispatchId === undefined ? undefined : groups.receiptOf.get(dispatchId)'))
-  assert.ok(source.includes('<WorkerCard post={post} approvals={props.approvals} receipt={props.receipt} t={t} />'))
+  assert.ok(source.includes('<WorkerCard post={post} approvals={props.approvals} receipt={props.receipt} lineage={props.lineage} t={t} />'))
+})
+
+/**
+ * Design 010 (分歧六): 「嵌套」 of follow-up rounds is visual (a class on the round's card), never a DOM move — every round
+ * stays a top-level row with its own approvals and receipt line, grouped by its own dispatch id, and the grouping keeps
+ * handing out the input references.
+ */
+test('two rounds of one lineage are two top-level rows: each keeps its own approvals and receipt by its own dispatch id, as the input references', () => {
+  const round1 = worker(1, 'd1')
+  const round2 = worker(2, 'd2')
+  const ask1 = approval(3, 'd1')
+  const ask2 = approval(4, 'd2')
+  const receipt1 = receiptLine(5, 'd1', 'failed')
+  const groups = groupWorkerApprovals([round1, round2, ask1, ask2, receipt1])
+  assert.ok(!groups.nested.has('p1') && !groups.nested.has('p2'), 'no round is nested into another round')
+  assert.deepEqual(groups.approvalsOf.get('d1'), [ask1])
+  assert.equal(groups.approvalsOf.get('d1')?.[0], ask1, 'the input reference, so memo(Message) holds')
+  assert.deepEqual(groups.approvalsOf.get('d2'), [ask2])
+  assert.equal(groups.receiptOf.get('d1'), receipt1)
+  assert.ok(!groups.receiptOf.has('d2'), 'the D4-cancelled round got no receipt (design 010 N4): nothing to nest')
+  assert.deepEqual([...groups.nested].sort(), ['p3', 'p4', 'p5'])
+})
+
+test('the fold region keeps the rounds apart: a round in the region takes its approvals with it, the round after the clear point keeps its own', () => {
+  const round1 = worker(1, 'd1')
+  const ask1 = approval(2, 'd1')
+  const round2 = worker(3, 'd2')
+  const ask2 = approval(4, 'd2')
+  const result = foldPosts([round1, ask1, round2, ask2], { seq: 2 }, false)
+  assert.deepEqual(result.visible.map((entry) => entry.seq), [3, 4], 'round 1 and its approval fold together; round 2 stays')
+  const folded = groupWorkerApprovals(result.visible)
+  assert.deepEqual([...folded.nested], ['p4'], 'round 1 is not rendered, so nothing of d1 is nested; round 2\'s approval hangs on round 2')
+  assert.equal(folded.approvalsOf.get('d2')?.[0], ask2)
+  assert.ok(!folded.approvalsOf.has('d1'))
+  const expanded = foldPosts([round1, ask1, round2, ask2], { seq: 2 }, true)
+  assert.deepEqual([...groupWorkerApprovals(expanded.visible).nested].sort(), ['p2', 'p4'])
 })

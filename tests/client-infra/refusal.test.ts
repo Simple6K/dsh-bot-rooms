@@ -29,6 +29,10 @@ test('BotInRoom (design 002) names the rooms the host listed, without the bot id
   assert.equal(refusalText(new TransportError(404, 'BotNotFound', 'BotNotFound: b1'), t), 'error.BotNotFound')
 })
 
+test('FollowUpLimit (design 010) is its own sentence — 「开一个新任务」 — not the host\'s round count', () => {
+  assert.equal(refusalText(new TransportError(429, 'FollowUpLimit', 'FollowUpLimit: this task already has 5 rounds (limit 5); start a new task'), t), 'error.FollowUpLimit')
+})
+
 test('a failure without a host code keeps its own message', () => {
   assert.equal(refusalText(new TransportError(0, undefined, 'network error: ECONNREFUSED'), t), 'network error: ECONNREFUSED')
   assert.equal(refusalText(new TransportError(503, undefined), t), 'HTTP 503')

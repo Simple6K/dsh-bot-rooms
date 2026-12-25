@@ -34,3 +34,32 @@ describe('withSessionEntry (design 003 N6)', () => {
     assert.deepEqual(next.sessions, [{ roomId: 'room_a', sessionId: 'ccb-a' }], 'room B\'s ACP id is gone, not handed to the stream-json backend')
   })
 })
+
+describe('withSessionEntry · worktreePath (design 011 F6 / N7)', () => {
+  const row = (kind: BackendRecord['kind'], sessions: BackendRecord['sessions']): BackendRecord => ({ botId: 'bot_1', kind, sessions, workers: [] })
+  const plain = { roomId: 'room_a', sessionId: 'sess-a' }
+  const inWorktree = { roomId: 'room_b', sessionId: 'sess-b', worktreePath: '/repo/.agents/worktrees/bot-rooms-bot_1-abc' }
+
+  it('a path given with the id lands in the same single write: one complete entry, the other rooms untouched', () => {
+    const next = withSessionEntry(row('dsh-agent', [plain]), 'dsh-agent', 'room_b', 'sess-b', inWorktree.worktreePath)
+    assert.deepEqual(next.sessions, [plain, inWorktree])
+    assert.deepEqual(Object.keys(next.sessions[1]!), ['roomId', 'sessionId', 'worktreePath'], 'id and path in one entry')
+    assert.equal(withSessionEntry(row('dsh-agent', [inWorktree]), 'dsh-agent', 'room_b', 'sess-b2', '/repo/.agents/worktrees/bot-rooms-bot_1-def').sessions[0]?.worktreePath, '/repo/.agents/worktrees/bot-rooms-bot_1-def', 'a replacement session\'s new path wins over the old one')
+  })
+
+  it('no path given (a later init frame, a reopen after the cap): the room\'s entry keeps its path, only the id moves; an entry without one stays without', () => {
+    const next = withSessionEntry(row('claude-code', [plain, inWorktree]), 'claude-code', 'room_b', 'sess-b2')
+    assert.deepEqual(next.sessions, [plain, { ...inWorktree, sessionId: 'sess-b2' }])
+    const same = withSessionEntry(row('claude-code', [inWorktree]), 'claude-code', 'room_b', 'sess-b')
+    assert.deepEqual(same, row('claude-code', [inWorktree]), 'the id and the path are written as they were, nothing else on the row moves')
+    const fresh = withSessionEntry(row('claude-code', [plain]), 'claude-code', 'room_a', 'sess-a2')
+    assert.deepEqual(fresh.sessions, [{ roomId: 'room_a', sessionId: 'sess-a2' }])
+    assert.equal('worktreePath' in fresh.sessions[0]!, false, 'no `worktreePath: undefined` key appears')
+  })
+
+  it('a bot rebound to another kind loses the path with the ids: the old kind\'s worktree never becomes the new kind\'s session directory', () => {
+    const next = withSessionEntry(row('dsh-agent', [inWorktree]), 'cli-acp', 'room_b', 'acp-b')
+    assert.deepEqual(next.sessions, [{ roomId: 'room_b', sessionId: 'acp-b' }], 'the new kind starts in the room directory (a legacy session, F5)')
+    assert.equal(withSessionEntry(row('dsh-agent', [inWorktree]), 'cli-acp', 'room_b', 'acp-b', '/repo/.agents/worktrees/bot-rooms-bot_1-new').sessions[0]?.worktreePath, '/repo/.agents/worktrees/bot-rooms-bot_1-new', 'a path of the new kind itself is kept, of course')
+  })
+})

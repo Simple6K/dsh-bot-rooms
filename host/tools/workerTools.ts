@@ -75,6 +75,22 @@ export function createWorkerTools(ctx: WorkerToolContext): ToolDefinition[] {
     }),
 
     defineTool({
+      name: TOOL_NAMES.workerPrevRound,
+      description: 'Read the previous round of your task — you are a follow-up round working in the same worktree and branch: its complete task, how it ended, its report, its last progress steps and the commits of the whole task so far. Call it when the summary in your task is not enough. Takes no arguments: the previous round is the one your own dispatch follows. null when you are the first round.',
+      // Design 010 N6: no parameters — the dispatch is the scope binding, so a worker can never read another lineage's round.
+      parameters: {},
+      output: closed({ previous: req(json('The previous round ({round, task, state, report, lastSteps, commits, branch, baseCommit}; report null when it has none), or null for a first round.')) }),
+      environment: 'independent',
+      execute: (_args, exec) => run(exec.signal, async () => {
+        runningDispatch(ctx)
+        const previous = await ctx.facade.dispatch.previousRound(ctx.dispatchId)
+        ctx.log('worker.prevRound', { botId: ctx.botId, dispatchId: ctx.dispatchId, round: previous?.round ?? null })
+        // `undefined` is not a lossless JSON value: the one optional field becomes null for the model.
+        return { previous: previous === undefined ? null : { ...previous, report: previous.report ?? null, lastSteps: [...previous.lastSteps], commits: [...previous.commits] } }
+      }),
+    }),
+
+    defineTool({
       name: TOOL_NAMES.workerShell,
       description: `Run one shell command inside your worktree (your cwd; you cannot change it). Default timeout ${String(TOOL_LIMITS.shellDefaultTimeoutMs / 1000)} s, at most ${String(TOOL_LIMITS.shellMaxTimeoutMs / 1000)} s. Output beyond ${String(TOOL_LIMITS.shellOutputMax)} characters per stream is cut to its tail.`,
       parameters: {

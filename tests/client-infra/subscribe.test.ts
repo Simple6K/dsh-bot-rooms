@@ -79,6 +79,8 @@ test('subscribeFacade pushes room summaries and turn board entries as kind=room 
       activityOf: () => undefined,
       // The stored record's clock (`Turn` has none): read through the Facade, no cast past it.
       updatedAtOf: (opId: string) => (opId === 'turn:p1:b1' ? 9 : undefined),
+      // Design 011 N3 / F7: the memory-only `fork` / `queuedReason`; a turn with neither sends no key.
+      lineOf: () => undefined,
     },
   } as unknown as Pick<Facade, 'rooms' | 'turns'>
   subscribeFacade(facade, bus, { now: () => 7 })

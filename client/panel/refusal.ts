@@ -31,6 +31,8 @@ const SENTENCE = {
   BotNotFound: 'error.BotNotFound',
   storageUnavailable: 'error.storageUnavailable',
   BackendUnavailable: 'error.BackendUnavailable',
+  // Design 010: the chain reached its round limit — the sentence names the way forward (「开一个新任务」), the detail's numbers do not matter.
+  FollowUpLimit: 'error.FollowUpLimit',
 } as const satisfies Partial<Record<ErrorCode, BotRoomsLocaleKey>>
 
 const SENTENCE_KEYS: Partial<Record<ErrorCode, BotRoomsLocaleKey>> = SENTENCE

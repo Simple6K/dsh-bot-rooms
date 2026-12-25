@@ -10,6 +10,7 @@ import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
 import type { AgentPermissionSettings, AgentRef, Bot, Dispatch, MemberPermission, Room } from '../../shared/domain/types.ts'
 import type { RoomSummary } from '../facade.ts'
 import type { DispatchRecord, ItemRecord, PostRecord, TurnRecord } from '../storage/records.ts'
+import type { TurnLine } from '../turns/lines.ts'
 
 export function botToDto(bot: Bot, extra: { readonly backendUnavailable?: boolean } = {}): BotDto {
   return {
@@ -90,8 +91,11 @@ export function turnToDto(record: TurnRecord): TurnDto {
   }
 }
 
-/** `activity` is the turn's ring as the host holds it (design 008 K6, the `/state` twin of `subscribe.ts`'s entry); absent when the turn has none. */
-export function boardEntryOf(record: TurnRecord, since: number = record.updatedAt, activity: TurnActivityDto | undefined = undefined): TurnBoardEntryDto {
+/**
+ * `activity` is the turn's ring as the host holds it (design 008 K6, the `/state` twin of `subscribe.ts`'s entry); absent when the turn has none.
+ * `line` (design 011 N3 / F7) spreads the memory-only `fork` / `queuedReason` keys, absent when the turn has neither.
+ */
+export function boardEntryOf(record: TurnRecord, since: number = record.updatedAt, activity: TurnActivityDto | undefined = undefined, line: TurnLine | undefined = undefined): TurnBoardEntryDto {
   return {
     operationId: record.operationId, roomId: record.roomId, botId: record.botId, state: record.state,
     ...(record.trigger.kind === 'post' ? { postId: record.trigger.postId } : {}),
@@ -99,6 +103,7 @@ export function boardEntryOf(record: TurnRecord, since: number = record.updatedA
     updatedAt: record.updatedAt,
     ...(record.context ? { catchUpBytes: record.context.length } : {}),
     ...(activity === undefined ? {} : { activity }),
+    ...(line === undefined ? {} : line),
   }
 }
 

@@ -9,10 +9,12 @@ import type { ApprovalDecision, ApprovalOutcome, ReplyMode } from '../shared/pro
 import type { RoomCommand } from '../shared/protocol/commands.ts'
 import type { TurnActivityDto } from '../shared/protocol/dto.ts'
 import type { ProgressStep } from './ports.ts'
+import type { TurnLine } from './turns/lines.ts'
 import type {
-  AgentPermissionSettings, AgentRef, Bot, BotItem, Card, Dispatch, ItemActor, ItemEvent, ItemLink, ItemQuestion, MemberPermission, Post, Room, Turn, TurnState, TurnTrigger,
+  AgentPermissionSettings, AgentRef, Bot, BotItem, Card, Dispatch, FollowUpOpened, ItemActor, ItemEvent, ItemLink, ItemQuestion, MemberPermission, Post, PreviousRound, Room, Turn, TurnState, TurnTrigger,
   WorkerDoneInput,
 } from '../shared/domain/types.ts'
+import type { FollowUpMode } from '../shared/domain/dispatch-lineage.ts'
 
 /* ---------------------------------------------------------------------------------------------
  * bots — table `bots` + home directory files (design 2.2 host/bots; I9, I13)
@@ -243,6 +245,27 @@ export interface TurnsFacade {
    * record is gone; the exit then falls back to its own clock.
    */
   updatedAtOf(operationId: string): number | undefined
+  /**
+   * Design 011 N3 / F7: the line-dependent keys of the turn's board entry — `fork` for a turn on a fork line,
+   * `queuedReason` for a reserved turn waiting behind a busy trunk. Host memory only (`lineOf`), derived at push
+   * time, never on the record; `undefined` when neither applies (and always after a restart).
+   */
+  lineOf(operationId: string): TurnLine | undefined
+  /**
+   * Design 011 N7 / L13 (read by `host/session-row.ts` when a session id lands): the worktree this process prepared
+   * for the (bot, room) whose id has not landed yet — the row write carries it with the id; `undefined` = none.
+   * `worktreeRecorded` ends that window; `worktreeRecordFailed` (L13) gives the directory back, closes the cached
+   * session and keeps the (bot, room) on the room directory until the session is replaced.
+   */
+  preparedWorktreeOf(botId: string, roomId: string): string | undefined
+  worktreeRecorded(botId: string, roomId: string): void
+  worktreeRecordFailed(botId: string, roomId: string): Promise<void>
+  /**
+   * Design 011 L1: the trunk's session id landed in the row (`host/session-row.ts`, after the write, with or without a
+   * worktree) — the trunk became forkable for the adapters whose id arrives late, so the queued reserved turns are
+   * re-pushed and the head is judged again.
+   */
+  sessionIdLanded(botId: string, roomId: string): void
   get(operationId: string): Turn | undefined
   list(roomId?: string | undefined): readonly Turn[]
 }
@@ -351,6 +374,22 @@ export interface DispatchFacade {
   report(dispatchId: string, workerDone: WorkerDoneInput): Promise<void>
   /** Precondition: dispatch `running`. Throws UnknownDispatch / AlreadyReported. Written via `rooms.enqueue(system: card-patch)`, coalesced ≥ 1 s per card; a full system queue blocks the caller. */
   progress(dispatchId: string, step: ProgressStep): Promise<void>
+  /**
+   * Design 010 §4.1 (D1 / D2 / D4, R2): a new round on the named dispatch's lineage — same worktree, branch and `baseCommit`,
+   * `followUpOf` = the tip; the bot's `mode` decides how the worker continues (`resume` the tip's session with the revision as
+   * its next message, or `fresh` with a pointer brief) and the answer's `mode` is the one that ran (a `resume` that could not
+   * be restored opened `fresh`). A `running` tip is cancelled silently first, and every refusing guard runs before that cancel.
+   * Throws UnknownDispatch / NotOwner (another bot's dispatch) / invalidRequest (blank revision, unknown mode, corrupt chain,
+   * not the tip, a follow-up already starting) / FollowUpLimit / TooManyWorkers / WorktreeFailed (round 1's worktree is gone) /
+   * NotYourRepo / ItemNotFound / BackendUnavailable / BotNotFound / RoomNotFound; the open's own failures after the record
+   * exists leave a `failed` round and rethrow.
+   */
+  followUp(botId: string, input: { readonly dispatchId: string; readonly revision: string; readonly mode: FollowUpMode }): Promise<FollowUpOpened>
+  /**
+   * Design 010 §4.2 (D3): the previous round of the dispatch's lineage — its task, state, report body, last card steps and
+   * the `baseCommit..HEAD` commits; undefined for a round 1 or a missing predecessor. A failing git is logged, never thrown.
+   */
+  previousRound(dispatchId: string): Promise<PreviousRound | undefined>
 }
 
 /* ---------------------------------------------------------------------------------------------

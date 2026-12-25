@@ -10,6 +10,12 @@
  *
  * ACP has no system-prompt entry point: the persona (SOUL) is written at the head of every turn
  * (R11) and the memory file when it changed since the last turn.
+ *
+ * Forks (design 011, 分歧八): `open({ fork })` asks `session/fork` for the trunk's session on the trunk's own connection — one process,
+ * a second session with its own sink, output and in-flight prompt (`Live.kind === 'fork'`, the `forks` table by session id); every
+ * `session/update` and `session/request_permission` is routed by the session it names (`route`). `canFork` is the agent's
+ * `sessionCapabilities.fork` advertisement, known once it answered `initialize`; a fork is left in the agent's process after its turn
+ * (ACP has no `session/close`) and is aborted with its trunk by the dispose paths (`abortForksOf`).
  */
 import { mkdir } from 'node:fs/promises'
 import type { ApprovalOutcome } from '../../../shared/protocol/enums.ts'
@@ -18,7 +24,7 @@ import { LIMITS } from '../../../shared/protocol/limits.ts'
 import type { Bot } from '../../../shared/domain/types.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerSession,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type SessionRecorder, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerSession,
 } from '../../ports.ts'
 import { cliSection } from '../cli-prompt.ts'
 import { causeOf, isRecord, redactor, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike } from '../process.ts'
@@ -39,6 +45,8 @@ export const ACP_METHODS = {
   sessionNew: 'session/new',
   sessionLoad: 'session/load',
   sessionResume: 'session/resume',
+  /** Design 011 F7 / 分歧八: a second session on the same connection, inheriting the named one — advertised as `sessionCapabilities.fork`. */
+  sessionFork: 'session/fork',
   sessionPrompt: 'session/prompt',
   sessionCancel: 'session/cancel',
   sessionUpdate: 'session/update',
@@ -87,7 +95,7 @@ export interface CliAcpBackendOptions {
   readonly readMemory: (botId: string) => Promise<string>
   /** Last session id of the bot (`backends` table, weak): `session/load` / `session/resume` before `session/new`. */
   readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
+  readonly onSession?: SessionRecorder | undefined
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
   /** Whether the bot has queued or running turns; an idle dispose is postponed while true. */
   readonly hasPending?: ((botId: string, roomId: string | undefined) => boolean) | undefined
@@ -131,7 +139,8 @@ export type PermissionVerdict =
   | { readonly outcome: { readonly outcome: 'cancelled' } }
   | { readonly outcome: { readonly outcome: 'selected'; readonly optionId: string } }
 
-type LiveKind = 'turn' | 'worker'
+/** `fork` (design 011): a second session on a turn session's own connection — it owns no process, so `teardown` only forgets it. */
+type LiveKind = 'turn' | 'worker' | 'fork'
 
 interface Live {
   readonly kind: LiveKind
@@ -141,6 +150,8 @@ interface Live {
   readonly child: SubprocessHandleLike
   readonly conn: JsonRpcConnection
   sessionId: string
+  /** Design 011 F7: the agent advertised `sessionCapabilities.fork` on `initialize` — only then is `session/fork` ever asked. */
+  forkCapable: boolean
   readonly cwd: string
   sink: BackendSink
   /** operationId of the in-flight turn ('' for workers). */
@@ -310,6 +321,8 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
   const log = options.log ?? (() => undefined)
   const bots = new Map<string, Live>()
   const workers = new Set<Live>()
+  /** Design 011 分歧八: the forks by their session id — the key the connection's notifications and permission requests name. */
+  const forks = new Map<string, Live>()
   const outputs = new Map<string, string>()
   const cliSections = new Map<string, string>()
   const spawnEnv = (identity: SpawnIdentity): { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined } =>
@@ -332,6 +345,13 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
 
   async function teardown(target: Live): Promise<Error[]> {
     if (target.disposed) return []
+    // Design 011: a fork owns no process, connection or token — ending it is forgetting it; the trunk's teardown closes what it shares.
+    if (target.kind === 'fork') {
+      forks.delete(target.sessionId)
+      target.disposed = true
+      if (target.inflight !== undefined) target.inflight.abort('session closed')
+      return []
+    }
     target.disposed = true
     if (target.idleTimer !== undefined) clearTimeout(target.idleTimer)
     target.idleTimer = undefined
@@ -440,22 +460,33 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     }
   }
 
+  /**
+   * Design 011 分歧八: one process, several sessions — a message belongs to the session it names: the Live the connection was opened for
+   * (trunk or worker), or one of that Live's forks. Anything else (a session this host never opened) is ignored / fails closed.
+   */
+  const route = (target: Live, sessionId: unknown): Live | undefined => {
+    if (sessionId === undefined || sessionId === target.sessionId) return target
+    const fork = typeof sessionId === 'string' ? forks.get(sessionId) : undefined
+    return fork !== undefined && fork.conn === target.conn ? fork : undefined
+  }
+
   async function onNotification(target: Live, method: string, params: unknown): Promise<void> {
     if (method !== ACP_METHODS.sessionUpdate) return
     if (!isRecord(params) || !isRecord(params.update)) throw new Error('malformed session/update: params.update missing')
-    if (params.sessionId !== target.sessionId) return
+    const owner = route(target, params.sessionId)
+    if (owner === undefined) return
     const update = params.update
-    // Turn sessions only: a worker sink has no activity channel (design 008 F13), and the update path is shared.
-    if (target.kind === 'turn') {
-      for (const event of activityEventsOf(update, redactor(target.token))) reportActivity(target, event)
+    // Turn sessions (and their forks) only: a worker sink has no activity channel (design 008 F13), and the update path is shared.
+    if (owner.kind === 'turn' || owner.kind === 'fork') {
+      for (const event of activityEventsOf(update, redactor(owner.token))) reportActivity(owner, event)
     }
     if (update.sessionUpdate === 'agent_message_chunk') {
-      target.output += contentText(update.content)
+      owner.output += contentText(update.content)
       return
     }
     const text = progressOf(update)
     if (text === undefined) return
-    await target.sink.onProgress({ at: now(), text })
+    await owner.sink.onProgress({ at: now(), text })
   }
 
   async function onRequest(target: Live, method: string, params: unknown): Promise<PermissionVerdict> {
@@ -463,10 +494,12 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     if (method !== ACP_METHODS.requestPermission) throw new JsonRpcError(-32601, `unsupported client request ${method}`, undefined)
     const request = parsePermission(params)
     if (request === null) throw new JsonRpcError(-32602, 'malformed session/request_permission', undefined)
-    const controller = target.inflight
+    // Design 011 N6: a fork's permission request is raised on the fork's own sink and in-flight turn.
+    const owner = route(target, isRecord(params) ? params.sessionId : undefined) ?? target
+    const controller = owner.inflight
     // F8: no live turn / worker owns the request → fail closed, never a default allow.
-    if (target.disposed || controller === undefined) return CANCELLED
-    if (options.isAllowed?.(target.botId, request.toolName) === true) return permissionVerdict('allowed-once', request.options)
+    if (owner.disposed || controller === undefined) return CANCELLED
+    if (options.isAllowed?.(owner.botId, request.toolName) === true) return permissionVerdict('allowed-once', request.options)
     const cancelled = new Promise<ApprovalOutcome>((resolve) => {
       controller.signal.addEventListener('abort', () => { resolve('cancelled') }, { once: true })
     })
@@ -474,14 +507,14 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     try {
       // I19: the Promise turns holds — the human decides through `approval.decide` → `turns.resolveApproval`.
       outcome = await Promise.race([
-        target.sink.onApproval({
-          callId: request.toolCallId, toolName: request.toolName, turnOpId: target.turnOpId,
+        owner.sink.onApproval({
+          callId: request.toolCallId, toolName: request.toolName, turnOpId: owner.turnOpId,
           ...(request.title === undefined ? {} : { reason: request.title }),
         }),
         cancelled,
       ])
     } catch (error) {
-      countStatusError(target, error)
+      countStatusError(owner, error)
       outcome = 'unavailable'
     }
     // ACP: a pending permission request is answered `cancelled` once the prompt turn was cancelled.
@@ -491,7 +524,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
 
   /* ------------------------------------------------------------------ start (spawn + handshake) */
 
-  function openError(error: unknown, stage: 'spawn' | 'initialize' | 'authenticate' | 'session'): BackendOpenError {
+  function openError(error: unknown, stage: 'spawn' | 'initialize' | 'authenticate' | 'session' | 'session/fork'): BackendOpenError {
     if (error instanceof BackendOpenError) return error
     if (error instanceof ConnectionClosed) return new BackendOpenError('protocol', false, `${stage}: ${error.message}`)
     if (error instanceof JsonRpcError) {
@@ -522,7 +555,11 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     return id
   }
 
-  async function start(input: BotBackendInput, kind: LiveKind, cwd: string, spawned: { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined }): Promise<Live> {
+  /**
+   * `resumeSessionId` (design 010 R2): a worker's previous round's session — the load → resume → new chain below answers it, and the
+   * id the chain ends on (`target.sessionId`) tells the caller whether the resume took. A turn reads its own through `knownSession`.
+   */
+  async function start(input: BotBackendInput, kind: LiveKind, cwd: string, spawned: { readonly env: Readonly<Record<string, string>>; readonly token: string | undefined }, resumeSessionId?: string | undefined): Promise<Live> {
     const bot = input.bot
     if (bot.agent.kind !== 'cli-acp') throw new BackendOpenError('config', false, `bot ${bot.id} is not a cli-acp bot`)
     if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
@@ -558,7 +595,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       },
     })
     target = {
-      kind, botId: bot.id, roomId: kind === 'turn' ? input.roomId : undefined, child, conn, sessionId: '', cwd,
+      kind, botId: bot.id, roomId: kind === 'turn' ? input.roomId : undefined, child, conn, sessionId: '', forkCapable: false, cwd,
       sink: { onStatus: () => undefined, onApproval: () => Promise.resolve('unavailable' as const), onProgress: () => Promise.resolve() },
       turnOpId: '', output: '', lastMemory: '', inflight: undefined, promptSettled: undefined, crash: undefined, idleTimer: undefined, statusErrors: [], token: spawned.token, disposed: false,
     }
@@ -588,14 +625,21 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       }
       const caps = initialized.agentCapabilities ?? {}
       const sessionCaps = isRecord(caps.sessionCapabilities) ? caps.sessionCapabilities : {}
-      const known = kind === 'turn' ? options.knownSession?.(bot.id, input.roomId) : undefined
+      // Design 011 F7: the fork capability is only known once the agent answered `initialize` (a session on a process whose answer said
+      // nothing about it never forks — `canFork` stays false and the trigger queues as before the design).
+      target.forkCapable = sessionCaps.fork === true || isRecord(sessionCaps.fork)
+      const known = kind === 'turn' ? options.knownSession?.(bot.id, input.roomId) : resumeSessionId
       const sessionParams = { cwd, mcpServers: [] }
       let sessionId: string | undefined
+      // A retryable open error here is a timeout. On the turn path it is what the retries re-open on; on the worker path it is
+      // one unanswered request on a live process (the connection keeps draining), so the chain goes on to the next step and the
+      // round falls back to `session/new` with the pointer brief (design 010 L29 / L34) instead of failing open.
+      const rethrow = (error: unknown): boolean => error instanceof BackendOpenError && error.retryable && kind === 'turn'
       if (known !== undefined && caps.loadSession === true) {
         try {
           sessionId = extractSessionId(await withTimeout(conn.request(ACP_METHODS.sessionLoad, { ...sessionParams, sessionId: known }), 'session/load'))
         } catch (error) {
-          if (error instanceof BackendOpenError && error.retryable) throw error
+          if (rethrow(error)) throw error
           log('backend.sessionReloadFailed', { botId: bot.id, reason: causeOf(error) })
         }
       }
@@ -603,7 +647,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
         try {
           sessionId = extractSessionId(await withTimeout(conn.request(ACP_METHODS.sessionResume, { ...sessionParams, sessionId: known }), 'session/resume'))
         } catch (error) {
-          if (error instanceof BackendOpenError && error.retryable) throw error
+          if (rethrow(error)) throw error
           log('backend.sessionResumeFailed', { botId: bot.id, reason: causeOf(error) })
         }
       }
@@ -711,6 +755,52 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     }
   }
 
+  /**
+   * Design 011 §4.2 ③ / 分歧八: `session/fork` on the trunk's own connection — one process, a second session inheriting the trunk's. The
+   * agent advertised it at `initialize` (`forkCapable`); a refusal here is the open's rejection (L2): method-not-found means the agent has
+   * no `session/fork` at all (final for this trunk's lifetime), anything else marks the turn only. The fork Live shares the trunk's child,
+   * connection and token and has its own session id, sink, output and in-flight prompt; it serves one turn and is left in the agent's
+   * process afterwards (ACP has no `session/close`, design 011 §8) — forgotten here when its turn ends, aborted with its trunk by the
+   * dispose paths (`abortForksOf`, L8). Its id is never reported (N4).
+   */
+  async function forkSession(trunk: Live, sink: BackendSink, turnOpId: string): Promise<BackendSession> {
+    if (!trunk.forkCapable) throw new BackendOpenError('config', false, 'the ACP agent did not advertise session/fork')
+    let sessionId: string
+    try {
+      sessionId = extractSessionId(await withTimeout(trunk.conn.request(ACP_METHODS.sessionFork, { cwd: trunk.cwd, mcpServers: [], sessionId: trunk.sessionId }), 'session/fork'))
+    } catch (error) {
+      const refused = openError(error, 'session/fork')
+      throw new BackendOpenError(refused.kind, !(error instanceof JsonRpcError && error.code === -32601), refused.message)
+    }
+    const fork: Live = {
+      ...trunk, kind: 'fork', sink, sessionId, turnOpId, output: '', lastMemory: trunk.lastMemory,
+      inflight: undefined, promptSettled: undefined, crash: undefined, idleTimer: undefined, statusErrors: [], disposed: false,
+    }
+    forks.set(sessionId, fork)
+    log('backend.fork', { botId: fork.botId, roomId: fork.roomId, turnOpId, parent: trunk.sessionId })
+    const session = sessionOf(fork)
+    return {
+      async deliver(turn, signal) {
+        try {
+          return await session.deliver(turn, signal)
+        } finally {
+          // The session stays in the agent's process (no `session/close`); nothing here refers to it any more.
+          forks.delete(sessionId)
+        }
+      },
+      async cancel(cause) {
+        if (forks.has(sessionId)) await session.cancel(cause)
+      },
+    }
+  }
+
+  /** Design 011 L8: a Live's forks end with it — their in-flight prompts are aborted like its own; the connection's close ends the rest. */
+  const abortForksOf = (target: Live, cause: string): void => {
+    for (const fork of forks.values()) {
+      if (fork.conn === target.conn) fork.inflight?.abort(cause)
+    }
+  }
+
   /* ------------------------------------------------------------------ Facade */
 
   return {
@@ -718,6 +808,14 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       const botId = input.bot.id
       // Design 003 N2: the bot's session of this room; another room has its own process.
       const key = sessionKey(botId, input.roomId)
+      // Design 011 §4.2 ③: a fork is a second session on the trunk's connection (`forkSession`), never the trunk itself.
+      if (input.fork !== undefined) {
+        const trunk = bots.get(key)
+        if (trunk === undefined) throw new BackendOpenError('config', false, `bot ${botId} has no live cli-acp session in room ${input.roomId ?? '(none)'} to fork`)
+        // L20: the fork shares the trunk's process and so its cwd (N5).
+        if (input.cwd !== undefined && input.cwd !== trunk.cwd) throw new BackendOpenError('config', false, `a fork of bot ${botId} must run on the trunk session's cwd ${trunk.cwd}, not ${input.cwd}`)
+        return await forkSession(trunk, sink, input.fork.turnOpId)
+      }
       const cwd = input.cwd ?? options.fallbackCwd?.(input.bot)
       if (cwd === undefined) throw new BackendOpenError('config', false, `bot ${botId} has no working directory and no fallback cwd is configured`)
       const existing = bots.get(key)
@@ -734,22 +832,38 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       bots.set(key, target)
       target.sink = sink
       scheduleIdle(target)
-      options.onSession?.(botId, input.roomId, target.sessionId)
+      try {
+        await options.onSession?.(botId, input.roomId, target.sessionId)
+      } catch (error) {
+        // Design 011 L13: with a worktree prepared, the host writes id + path in one update and this open waits for it — a session
+        // must never run on in a worktree the row does not know, so a failed write tears the process just started down and fails the
+        // open (turns then reopens once on the room directory). Without a worktree the report is fire-and-forget, as before.
+        await teardownLogging(target)
+        throw new BackendOpenError('config', false, `the session could not be recorded: ${error instanceof Error ? error.message : String(error)}`)
+      }
       return sessionOf(target)
     },
 
     async openWorker(input, worker): Promise<WorkerSession> {
-      const target = await start({ bot: input.bot, cwd: worker.worktreePath }, 'worker', worker.worktreePath, spawnEnv({ botId: input.bot.id, dispatchId: worker.dispatchId }))
+      const resumeSessionId = worker.resumeSessionId
+      const target = await start({ bot: input.bot, cwd: worker.worktreePath }, 'worker', worker.worktreePath, spawnEnv({ botId: input.bot.id, dispatchId: worker.dispatchId }), resumeSessionId)
+      // Design 010 R2: `start`'s chain ended on the requested id → the session was resumed; on any other id it fell back to
+      // `session/new`, and the round is `fresh` on the pointer brief. R3: both and the id reach host/dispatch before the prompt, so
+      // the round records the session the worker really runs on.
+      const resumed = resumeSessionId !== undefined && target.sessionId === resumeSessionId
+      try { worker.onSession?.({ mode: resumed ? 'resume' : 'fresh', sessionId: target.sessionId }) } catch (error) { log('worker.sessionReportFailed', { botId: input.bot.id, dispatchId: worker.dispatchId, reason: causeOf(error) }) }
+      const brief = resumeSessionId === undefined || resumed ? worker.task : worker.freshBrief ?? worker.task
       target.sink = worker.sink
       workers.add(target)
       const controller = new AbortController()
       const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)
       timer.unref?.()
-      const text = workerPrompt({ botName: input.bot.name, task: worker.task, cliPath: options.cliPath, dispatchId: worker.dispatchId })
+      const text = workerPrompt({ botName: input.bot.name, task: brief, cliPath: options.cliPath, dispatchId: worker.dispatchId })
       const report = (status: BackendStatus): void => {
         try { worker.sink.onStatus(status) } catch { /* reported above when it came from the sink itself */ }
       }
-      void prompt(target, text, controller.signal)
+      // The prompt chain: every rejection is caught above and `teardownLogging` logs its own, so `run` never rejects.
+      const run = prompt(target, text, controller.signal)
         // The run ended without a report (F14 for host/dispatch); a cancel reports nothing.
         .then(() => { if (!controller.signal.aborted) report({ kind: 'idle' }) })
         .catch((error: unknown) => {
@@ -764,7 +878,10 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
           clearTimeout(timer)
           controller.abort(cause)
           await cancelPrompt(target, cause)
+          // Design 010 L13 (b): the cancel prompt only waits for the agent's acknowledgement; the teardown is the chain's last step, so a follow-up round's wait on `ended` is the process's real end.
+          await run
         },
+        ended: run,
       }
     },
 
@@ -774,9 +891,19 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       return text === undefined ? { kind: 'unreadable' } : { kind: 'text', text }
     },
 
+    // Design 011 F7: the agent's word on `session/fork` comes with `initialize`, inside the open — until then the trunk is
+    // not ready (`forkReady`), not unsupported (分歧三). `false` only for an agent known not to advertise it; never throws.
+    canFork: (botId, roomId) => {
+      const target = bots.get(sessionKey(botId, roomId))
+      return target === undefined || target.forkCapable
+    },
+    // Design 011 L1: the agent advertised `session/fork` for this trunk — known once it answered `initialize`; never throws.
+    forkReady: (botId, roomId) => bots.get(sessionKey(botId, roomId))?.forkCapable === true,
+
     async dispose(): Promise<void> {
       const failures: Error[] = []
       for (const target of [...bots.values(), ...workers]) {
+        abortForksOf(target, 'plugin disposed')
         target.inflight?.abort('plugin disposed')
         failures.push(...await teardown(target))
       }
@@ -791,6 +918,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
         // the ladder is idempotent, so the prompt's own way out and this one share it. The idle timer goes with the ladder.
         const own = [...[...bots.values()].filter((target) => target.botId === botId), ...[...workers].filter((worker) => worker.botId === botId)]
         for (const target of own) {
+          abortForksOf(target, 'bot removed')
           target.inflight?.abort('bot removed')
           await teardownLogging(target)
         }
@@ -805,6 +933,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       try {
         const target = bots.get(sessionKey(botId, roomId))
         if (target === undefined) return
+        abortForksOf(target, 'session closed')
         target.inflight?.abort('session closed')
         await teardownLogging(target)
       } catch (error) {

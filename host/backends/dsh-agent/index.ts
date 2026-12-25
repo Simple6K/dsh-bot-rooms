@@ -11,12 +11,17 @@
  * session id and, for a worker session, its dispatch id over as the binding (`host/tools`, T1-4).
  * The home `skills/` reach the same scope through the `SkillMount` port (`backends/skills-home`).
  *
- * Workers (S6): `openWorker` starts one independent agent per dispatch on the worktree cwd with the
+ * Workers (S6, `./worker.ts`): `openWorker` starts one independent agent per dispatch on the worktree cwd with the
  * worker preamble as its persona section and the worker tools registered under
  * `workerDispatchId` (ADR-13 dsh-agent column); the task is the first `followup`. The worker reports
  * through `bot-rooms_worker_done`; when its run ends — idle without a report, a crash, or the
  * `LIMITS.workerRunMaxMs` budget — the sink's `onStatus` tells `host/dispatch` (F14 / F12) and the
- * agent is disposed (a worker session is never resumed).
+ * agent is disposed. Design 010 R2: a follow-up round may resume the previous round's worker session by id
+ * (`registry.resume`, as the turn path does) and falls back to a fresh agent when it cannot.
+ *
+ * Forks (design 011, `./fork.ts`): `open({ fork })` creates a seeded child agent of the trunk's session — the trunk's event prefix up
+ * to its latest completed turn as `seed`, no `parentSource` — that serves one turn under `${sessionKey}\u0000<turnOpId>` in the same
+ * `live` table and is disposed when the turn ends; `canFork` is the trunk's `turnBoundaryOf` verdict (L21).
  *
  * Design 002 S4: `disposeBot` is the one place a bot's own agent scope ends — a deleted bot's workers
  * are cancelled and its agent handle disposed (`AgentHandle.dispose`, `lib/types/index.d.ts:166-176`).
@@ -33,11 +38,19 @@ import type { AgentCancelCause, SessionEvent, SessionId } from '@deepseek-ai/dsh
 import type { ApprovalOutcome } from '../../../shared/protocol/enums.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type SkillMount,
-  type ToolRegistrar, type TurnInput, type TurnOutput, type WorkerSession,
+  type BackendSession, type BackendSink, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type SessionRecorder, type SkillMount,
+  type ToolRegistrar, type TurnInput, type TurnOutput,
 } from '../../ports.ts'
 import { sessionKey } from '../session-key.ts'
 import { activityEventsOf, reportActivity } from './activity.ts'
+import type { AgentFailure, AgentRegistryLike, EventSource } from './shared.ts'
+import { hasCompletedTurn, needsRoutePick } from './shared.ts'
+import { openForkAgent } from './fork.ts'
+import { openWorkerAgent, type WorkerEntry } from './worker.ts'
+
+// Re-exported for the tests that read them here: the route-failure classification and the worker preamble.
+export { isMissingCredential, isNoModelSelection, needsRoutePick } from './shared.ts'
+export { workerPreamble } from './worker.ts'
 
 export interface DshAgentBackendOptions {
   readonly ctx: Context
@@ -47,13 +60,15 @@ export interface DshAgentBackendOptions {
   readonly readMemory: (botId: string) => Promise<string>
   /** Session ids of earlier runs per (bot, room) (`backends` table, weak); resume is attempted before create. */
   readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
+  readonly onSession?: SessionRecorder | undefined
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
   readonly registrar?: ToolRegistrar | undefined
   /** Mounts the bot home `skills/` provider into the agent scope (`backends/skills-home`). */
   readonly skills?: SkillMount | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
   readonly workerRunMaxMs?: number | undefined
+  /** How long a worker's cancel waits for the agent's dispose (default `LIMITS.workerRetireWaitMs`); past it the caller goes on and the log says so. */
+  readonly workerCancelWaitMs?: number | undefined
   /**
    * When the bot's default model route has no credential (the host is signed in but stores no API
    * key), the turn is retried once on this signed-in route's first model. `false` disables it.
@@ -77,13 +92,8 @@ interface PresetRegistryLike {
 /** The signed-in route `llm-deepseek-account` registers (`packages/llm/llm-deepseek-account/src/index.ts:18`). */
 export const DEFAULT_ACCOUNT_ROUTE = 'deepseek-account'
 
-/** One failed step or turn as `agent/error` reported it (`runtime-types.ts:430`). */
-interface AgentFailure {
-  readonly message: string
-  readonly code: string
-}
-
-interface Live {
+/** Exported for `./fork.ts` (design 011): a fork is a Live of the same shape under its own key, `${sessionKey}\u0000${turnOpId}`. */
+export interface Live {
   readonly botId: string
   readonly handle: AgentHandle
   /** The directory the agent was created on (design 003 F3): a session cannot change it in place. */
@@ -94,47 +104,18 @@ interface Live {
   output: string
   lastMemory: string
   lastError?: AgentFailure | undefined
+  /** Design 011: a fork's own end with a cancel reason (it disposes its agent when its turn ends); `disposeSession` defers to it so the agent goes exactly once. */
+  close?: ((reason: string) => Promise<void>) | undefined
 }
 
-/**
- * Whether a failure means "this route has no credential" (the API-key route's `MISSING_CREDENTIAL`,
- * `packages/llm/llm-deepseek-api-key/src/index.ts:64-66`): retrying the same route cannot help, but
- * the signed-in route may.
- */
-export function isMissingCredential(failure: AgentFailure): boolean {
-  return failure.code === 'MISSING_CREDENTIAL' || /no API key for provider route/iu.test(failure.message)
-}
-
-/** The host recorded no default model, so the agent has none to run on (ADR-7: the bot presets none). */
-export function isNoModelSelection(failure: AgentFailure): boolean {
-  return /has no provider\/model|no model selection/iu.test(failure.message)
-}
-
-/** Failures a route pick can cure: no credential on the default route, or no selection at all. */
-export function needsRoutePick(failure: AgentFailure): boolean {
-  return isMissingCredential(failure) || isNoModelSelection(failure)
-}
-
-/** `ctx.agents` as used here (`packages/core/agent/src/index.ts:455,474`). */
-interface AgentRegistryLike {
-  create(options: Parameters<Context['agents']['create']>[0]): Promise<AgentHandle>
-  resume(options: Parameters<Context['agents']['resume']>[0]): Promise<AgentHandle>
-}
+/** `AgentSetup`(agentCtx, agent) — packages/core/agent/src/index.ts:55-58 — as the structural shape the scope composer takes; exported for `./fork.ts`. */
+export type AgentSetupLike = (agentCtx: Context, agent: { readonly session: { readonly id: string } }) => Promise<void>
 
 /** `assistant/message` text blocks joined (`loader-smoke/src/agent-turn.ts:31-34`). */
 function assistantText(event: SessionEvent): string | undefined {
   if (event.type !== 'assistant/message') return undefined
   const blocks = event.data.message.content.filter((block) => block.type === 'text')
   return blocks.length === 0 ? undefined : blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
-}
-
-/**
- * The `Events` augmentations of `@deepseek-ai/dsh-session` / `@deepseek-ai/dsh-user-approval` do not
- * reach our program through the `link:` checkout under `preserveSymlinks` (recorded in DECISIONS),
- * so both event subscriptions are typed structurally against the signatures read from source.
- */
-interface EventSource {
-  on(name: string, listener: (...args: any[]) => unknown): () => void
 }
 
 interface SessionLike {
@@ -145,17 +126,6 @@ interface ApprovalRequestLike {
   readonly toolName: string
   readonly callId?: string | undefined
   readonly reason?: string | undefined
-}
-
-/** Exported for the worker preamble test; the same text shape as the cli-acp `workerPrompt`. */
-export function workerPreamble(parts: { readonly botName: string; readonly task: string; readonly worktreePath: string; readonly dispatchId: string }): string {
-  return [
-    `You are a dispatched worker of bot "${parts.botName}". Work only inside the current working directory (a git worktree prepared for this task: ${parts.worktreePath}).`,
-    'Report meaningful steps with the bot-rooms_progress_update tool.',
-    'When finished (or failed) report exactly once with the bot-rooms_worker_done tool, as the last thing you do: outcome succeeded if the task was completed, otherwise failed; body in three sentences — what you did, what you found, what remains.',
-    'You cannot ask the human anything: a permission request is refused. Do not dispatch other workers.',
-    `## Task\n${parts.task}`,
-  ].join('\n\n')
 }
 
 /** The adapter: the port, the unload disposer and the per-bot disposer of design 002 S4 (`bot.remove`). */
@@ -175,8 +145,9 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
   const live = new Map<string, Live>()
   const outputs = new Map<string, string>()
   /** Live workers by dispatch id; `botId` is what `disposeBot` finds a bot's workers by. */
-  const workers = new Map<string, { readonly botId: string; readonly handle: AgentHandle; readonly cancel: (cause: string) => Promise<void> }>()
+  const workers = new Map<string, WorkerEntry>()
   const workerRunMaxMs = options.workerRunMaxMs ?? LIMITS.workerRunMaxMs
+  const workerCancelWaitMs = options.workerCancelWaitMs ?? LIMITS.workerRetireWaitMs
 
   // `session/event`(session, event) — packages/core/session/src/index.ts:75
   ;(ctx as unknown as EventSource).on('session/event', (session: SessionLike, event: SessionEvent) => {
@@ -201,26 +172,11 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
   }
 
   /**
-   * Design 003 N2: one agent per bot per room. The room comes from the input; a worker's input (no room)
-   * never reaches here.
+   * The composition of one agent scope — the trunk's and a fork's (design 011: the same `setup` closure, so the fork gets the preset,
+   * the persona, the approval waterfall and the tools exactly as the trunk did). The listeners run inside the agent scope, which exists
+   * before the state does: they read it through the slot `setState` fills once the handle exists.
    */
-  async function openSession(botId: string, input: BotBackendInput, sink: BackendSink): Promise<Live> {
-    const key = sessionKey(botId, input.roomId)
-    const existing = live.get(key)
-    // Design 003 F3: `registry.resume` takes no cwd (the stored session keeps its own), so a session whose
-    // directory changed restarts as a fresh agent — its context is lost once, its directory is right.
-    let restarted = false
-    if (existing !== undefined) {
-      if (existing.cwd === input.cwd) return existing
-      log('backend.reopenCwd', { botId, roomId: input.roomId })
-      restarted = true
-      await disposeSession(key, botId, 'working directory changed')
-    }
-    const roomId = input.roomId
-    const registry = agentRegistry()
-    const soul = await options.readSoul(botId)
-    const memory = await options.readMemory(botId)
-    // The listeners below run inside the agent scope, which exists before the state does: they read it through this slot.
+  const scopeOf = (botId: string, roomId: string | undefined, soul: string): { readonly setup: AgentSetupLike; setState(state: Live): void } => {
     let stateRef: Live | undefined
     const setup = async (agentCtx: Context, agent: { readonly session: { readonly id: string } }): Promise<void> => {
       // The composition a host chat session gets: the preset's plugin tree (shell, file, …) joins the
@@ -244,7 +200,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       try {
         // `AgentSetup`(agentCtx, agent) — packages/core/agent/src/index.ts:55-58. The session id comes
         // from the backend's own binding, so a tool never trusts an argument for identity.
-        options.registrar?.register(agentCtx as unknown as object, botId, { sessionId: agent.session.id, workerDispatchId: undefined, roomId: input.roomId })
+        options.registrar?.register(agentCtx as unknown as object, botId, { sessionId: agent.session.id, workerDispatchId: undefined, roomId })
       } catch (error) {
         // R4 / 3.4 ToolRegistrar: a failing registration is a warning; the turn still runs (F1 shows the gap).
         log('tools.registerFailed', { botId, reason: String(error) })
@@ -261,23 +217,106 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
         state.lastError = { message: error instanceof Error ? error.message : String(error ?? 'the agent reported an error'), code }
       })
     }
+    return { setup, setState: (state) => { stateRef = state } }
+  }
+
+  /**
+   * One turn of a turn session (the trunk's and a fork's): the memory update, the prompt, the idle wait, the signed-in route
+   * fallback and the reply — the fork's `deliver` (design 011, `./fork.ts`) runs the same code and only adds its own disposal.
+   */
+  async function runTurn(state: Live, sink: BackendSink, botId: string, turn: TurnInput, signal: AbortSignal): Promise<TurnOutput> {
+    const memory = await options.readMemory(botId)
+    if (memory.length > 0 && memory !== state.lastMemory) {
+      state.handle.agent.inject(createUserMessage({ content: [{ type: 'text', text: `Memory update since your last turn:\n${memory}` }], source: { kind: 'user' } }))
+      state.lastMemory = memory
+    }
+    state.sink = sink
+    state.turnOpId = turn.operationId
+    state.output = ''
+    state.lastError = undefined
+    const cancel = (): void => { state.handle.agent.cancel({ kind: 'user' } as AgentCancelCause) }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const prompt = (): void => {
+        state.handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: turn.body }], source: { kind: 'user' } }))
+      }
+      prompt()
+      await state.handle.agent.whenIdle()
+      if (signal.aborted) throw new TurnCancelled(String(signal.reason))
+      if (state.output.length === 0 && state.lastError !== undefined && needsRoutePick(state.lastError)) {
+        // The default route has no API key, or the host recorded no default: one retry on the
+        // signed-in route. The plugin never
+        // reads the credential; it only picks a route that lists models (`agent.model.select`,
+        // `runtime-types.ts:71`). A route with none leaves the failure as it is.
+        const picked = await accountModel()
+        if (picked !== undefined) {
+          state.lastError = undefined
+          state.handle.agent.model.select(picked)
+          log('backend.accountRouteFallback', { botId, provider: picked.provider, model: picked.model })
+          prompt()
+          await state.handle.agent.whenIdle()
+          if (signal.aborted) throw new TurnCancelled(String(signal.reason))
+        }
+      }
+      if (state.output.length === 0) {
+        // Assigned from the agent scope's listener, which control flow cannot see.
+        const failure = state.lastError as AgentFailure | undefined
+        if (failure === undefined) throw new BackendOpenError('protocol', false, 'the agent finished its turn without a text reply')
+        if (needsRoutePick(failure)) throw new BackendOpenError('config', false, failure.message)
+        throw new TurnFailed(failure.message)
+      }
+      return { text: state.output }
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  /**
+   * Design 003 N2: one agent per bot per room. The room comes from the input; a worker's input (no room)
+   * never reaches here.
+   */
+  async function openSession(botId: string, input: BotBackendInput, sink: BackendSink): Promise<Live> {
+    const key = sessionKey(botId, input.roomId)
+    const existing = live.get(key)
+    // Design 003 F3: `registry.resume` takes no cwd (the stored session keeps its own), so a session whose
+    // directory changed restarts as a fresh agent — its context is lost once, its directory is right.
+    let restarted = false
+    if (existing !== undefined) {
+      if (existing.cwd === input.cwd) return existing
+      log('backend.reopenCwd', { botId, roomId: input.roomId })
+      restarted = true
+      await disposeSession(key, botId, 'working directory changed')
+    }
+    const roomId = input.roomId
+    const registry = agentRegistry()
+    const soul = await options.readSoul(botId)
+    const memory = await options.readMemory(botId)
+    const scope = scopeOf(botId, roomId, soul)
 
     const meta = input.cwd === undefined ? {} : { cwd: input.cwd }
     const known = restarted ? undefined : options.knownSession?.(botId, roomId)
     let handle: AgentHandle
     try {
       handle = known === undefined
-        ? await registry.create({ sessionId: brandString<SessionId>(`bot-rooms-${botId}-${roomId ?? 'noroom'}-${randomUUID()}`), meta, setup })
-        : await registry.resume({ resumeSessionId: brandString<SessionId>(known), setup })
-      if (known === undefined || handle.agent.session.id !== known) {
-        options.onSession?.(botId, roomId, handle.agent.session.id)
-      }
+        ? await registry.create({ sessionId: brandString<SessionId>(`bot-rooms-${botId}-${roomId ?? 'noroom'}-${randomUUID()}`), meta, setup: scope.setup })
+        : await registry.resume({ resumeSessionId: brandString<SessionId>(known), setup: scope.setup })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       throw new BackendOpenError(/factory/iu.test(message) ? 'no-factory' : 'config', false, message)
     }
+    if (known === undefined || handle.agent.session.id !== known) {
+      // Design 011 L13: with a worktree prepared, the host writes id + path in one update and this open waits for it — a session
+      // must never run on in a worktree the row does not know, so a failed write disposes the agent just created and fails the open
+      // (turns then reopens once on the room directory). Without a worktree the report is fire-and-forget, as before.
+      try {
+        await options.onSession?.(botId, roomId, handle.agent.session.id)
+      } catch (error) {
+        await handle.dispose().catch((disposeError: unknown) => { log('backend.agentDisposeFailed', { botId, reason: String(disposeError) }) })
+        throw new BackendOpenError('config', false, `the session could not be recorded: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     const state: Live = { botId, handle, cwd: input.cwd, sink, turnOpId: '', output: '', lastMemory: memory }
-    stateRef = state
+    scope.setState(state)
     live.set(key, state)
     return state
   }
@@ -289,6 +328,11 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       if (state === undefined) return
       // Off the table first: a late event or approval of that session then finds no sink and falls through.
       live.delete(key)
+      // Design 011: a fork ends its own agent (its turn's exit or this call, whichever comes first — exactly once either way).
+      if (state.close !== undefined) {
+        await state.close(reason)
+        return
+      }
       try {
         // Aborted first, so a deliver awaiting `whenIdle` converges (it reports its own cancelled signal).
         state.handle.agent.cancel({ kind: 'user', reason } as unknown as AgentCancelCause)
@@ -324,146 +368,55 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
 
   return {
     async open(input, sink) {
-      const state = await openSession(input.bot.id, input, sink)
+      const botId = input.bot.id
+      // Design 011 §4.2 ③ / F7: a fork is a seeded child agent of the trunk's session, built and refused here (`./fork.ts`) — never a
+      // second trunk, so the 003 N2 table is not consulted for it beyond finding the trunk.
+      if (input.fork !== undefined) {
+        const trunk = live.get(sessionKey(botId, input.roomId))
+        if (trunk === undefined) throw new BackendOpenError('config', false, `bot ${botId} has no live agent session in room ${input.roomId ?? '(none)'} to fork`)
+        // L20: a fork runs on the trunk's cwd (N5) — the seed is the trunk's transcript, the directory belongs to it.
+        if (input.cwd !== undefined && input.cwd !== trunk.cwd) throw new BackendOpenError('config', false, `a fork of bot ${botId} must run on the trunk session's cwd ${String(trunk.cwd)}, not ${input.cwd}`)
+        return await openForkAgent({ registry: agentRegistry, live, scopeOf, runTurn, log, readSoul: (id) => options.readSoul(id) }, trunk, input, sink, input.fork.turnOpId)
+      }
+      const state = await openSession(botId, input, sink)
       return {
         async deliver(turn: TurnInput, signal: AbortSignal): Promise<TurnOutput> {
-          const memory = await options.readMemory(input.bot.id)
-          if (memory.length > 0 && memory !== state.lastMemory) {
-            state.handle.agent.inject(createUserMessage({ content: [{ type: 'text', text: `Memory update since your last turn:\n${memory}` }], source: { kind: 'user' } }))
-            state.lastMemory = memory
-          }
-          state.sink = sink
-          state.turnOpId = turn.operationId
-          state.output = ''
-          state.lastError = undefined
-          const cancel = (): void => { state.handle.agent.cancel({ kind: 'user' } as AgentCancelCause) }
-          signal.addEventListener('abort', cancel, { once: true })
-          try {
-            const prompt = (): void => {
-              state.handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: turn.body }], source: { kind: 'user' } }))
-            }
-            prompt()
-            await state.handle.agent.whenIdle()
-            if (signal.aborted) throw new TurnCancelled(String(signal.reason))
-            if (state.output.length === 0 && state.lastError !== undefined && needsRoutePick(state.lastError)) {
-              // The default route has no API key, or the host recorded no default: one retry on the
-              // signed-in route. The plugin never
-              // reads the credential; it only picks a route that lists models (`agent.model.select`,
-              // `runtime-types.ts:71`). A route with none leaves the failure as it is.
-              const picked = await accountModel()
-              if (picked !== undefined) {
-                state.lastError = undefined
-                state.handle.agent.model.select(picked)
-                log('backend.accountRouteFallback', { botId: input.bot.id, provider: picked.provider, model: picked.model })
-                prompt()
-                await state.handle.agent.whenIdle()
-                if (signal.aborted) throw new TurnCancelled(String(signal.reason))
-              }
-            }
-            if (state.output.length === 0) {
-              // Assigned from the agent scope's listener, which control flow cannot see.
-              const failure = state.lastError as AgentFailure | undefined
-              if (failure === undefined) throw new BackendOpenError('protocol', false, 'the agent finished its turn without a text reply')
-              if (needsRoutePick(failure)) throw new BackendOpenError('config', false, failure.message)
-              throw new TurnFailed(failure.message)
-            }
-            return { text: state.output }
-          } finally {
-            signal.removeEventListener('abort', cancel)
-          }
+          return await runTurn(state, sink, input.bot.id, turn, signal)
         },
         async cancel(cause) {
           state.handle.agent.cancel({ kind: 'user', reason: cause } as unknown as AgentCancelCause)
         },
       } satisfies BackendSession
     },
-    async openWorker(input, worker): Promise<WorkerSession> {
-      const dispatchId = worker.dispatchId
-      // The dispatch id is the worker's identity for `host/tools` (worker scope) and for the preamble.
-      if (dispatchId === undefined) throw new BackendOpenError('config', false, 'a dsh-agent worker needs its dispatch id')
-      const registry = agentRegistry()
-      const sessionId = brandString<SessionId>(`bot-rooms-worker-${dispatchId}-${randomUUID()}`)
-      let lastError: AgentFailure | undefined
-      const setup = async (agentCtx: Context, agent: { readonly session: { readonly id: string } }): Promise<void> => {
-        // The composition a host chat session gets: the preset's plugin tree (shell, file, …) joins
-        // the agent scope first, so the worker has the host's shell and file tools.
-        await mountPreset(agentCtx)
-        agentCtx.on('agent/error', (payload: { error?: unknown } | undefined) => {
-          const error = payload?.error
-          const code = typeof (error as { code?: unknown } | undefined)?.code === 'string' ? (error as { code: string }).code : ''
-          lastError = { message: error instanceof Error ? error.message : String(error ?? 'the agent reported an error'), code }
-        })
-        agentCtx.systemPrompt.section({
-          name: `bot-rooms:worker:${String(dispatchId)}`,
-          order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
-          text: workerPreamble({ botName: input.bot.name, task: worker.task, worktreePath: worker.worktreePath, dispatchId }),
-        })
-        // Workers never ask a human in v1: the approval bridge fails closed (design 3.5 worker sink).
-        ;(agentCtx as unknown as EventSource).on('approval/request', async () => 'unavailable' as ApprovalOutcome)
-        try {
-          options.registrar?.register(agentCtx as unknown as object, input.bot.id, { sessionId: agent.session.id, workerDispatchId: dispatchId })
-        } catch (error) {
-          // Without the worker tools the worker cannot report at all: the dispatch would run to its budget.
-          log('tools.registerFailed', { botId: input.bot.id, dispatchId, reason: String(error) })
-        }
-      }
-      let handle: AgentHandle
+    // Design 011 F7: the trunk agent exists and the registry can report turn boundaries — the permanent half (a registry
+    // without them never forks, L2's final refusal); whether a turn has COMPLETED yet is `forkReady` (L21), so a trunk
+    // on its first turn reads 「尚未就绪」, not 「不支持」. Both synchronous, never throwing.
+    canFork(botId, roomId) {
       try {
-        handle = await registry.create({ sessionId, meta: { cwd: worker.worktreePath }, setup })
+        return agentRegistry().turnBoundaryOf !== undefined
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        throw new BackendOpenError(/factory/iu.test(message) ? 'no-factory' : 'config', false, message)
+        log('backend.canForkFailed', { botId, roomId, reason: String(error) })
+        return false
       }
-      const controller = new AbortController()
-      let settled = false
-      const finish = async (status: Parameters<BackendSink['onStatus']>[0] | undefined): Promise<void> => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        if (status !== undefined && !controller.signal.aborted) {
-          try { worker.sink.onStatus(status) } catch (error) { log('worker.statusFailed', { dispatchId, reason: String(error) }) }
-        }
-        workers.delete(dispatchId)
-        await handle.dispose().catch((error: unknown) => { log('worker.disposeFailed', { dispatchId, reason: String(error) }) })
-      }
-      const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(workerRunMaxMs)} ms`)) }, workerRunMaxMs)
-      timer.unref?.()
-      const cancel = async (cause: string): Promise<void> => {
-        controller.abort(new TurnCancelled(cause))
-        handle.agent.cancel({ kind: 'user', reason: cause } as unknown as AgentCancelCause)
-        await finish(undefined)
-      }
-      workers.set(dispatchId, { botId: input.bot.id, handle, cancel })
-      log('worker.open', { botId: input.bot.id, dispatchId })
-      void (async () => {
-        try {
-          const prompt = (): void => {
-            handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: worker.task }], source: { kind: 'user' } }))
-          }
-          prompt()
-          await handle.agent.whenIdle()
-          if (!controller.signal.aborted && lastError !== undefined && needsRoutePick(lastError)) {
-            // Same route pick as a bot turn: a worker on a host without a default model gets the
-            // signed-in route's first model, once.
-            const picked = await accountModel()
-            if (picked !== undefined) {
-              lastError = undefined
-              handle.agent.model.select(picked)
-              log('backend.accountRouteFallback', { dispatchId, provider: picked.provider, model: picked.model })
-              prompt()
-              await handle.agent.whenIdle()
-            }
-          }
-          if (lastError !== undefined && !controller.signal.aborted) {
-            log('worker.agentError', { dispatchId, code: lastError.code, reason: lastError.message })
-          }
-          await finish(controller.signal.aborted ? undefined : { kind: 'idle' })
-        } catch (error) {
-          await finish(controller.signal.aborted ? undefined : { kind: 'error', reason: error instanceof Error ? error.message : String(error) })
-        }
-      })()
-      return { cancel }
     },
+    // Design 011 L21: the trunk's log has a completed turn to fork from (the host's own `latestCompletedPrefixBoundary` rule).
+    forkReady(botId, roomId) {
+      const state = live.get(sessionKey(botId, roomId))
+      if (state === undefined) return false
+      try {
+        const boundaryOf = agentRegistry().turnBoundaryOf
+        return boundaryOf !== undefined && hasCompletedTurn(boundaryOf(state.handle.agent.session))
+      } catch (error) {
+        log('backend.forkReadyFailed', { botId, roomId, reason: String(error) })
+        return false
+      }
+    },
+    // The worker session lives in `./worker.ts`; this half hands it the closures of this one (registry, preset mount, route pick, the live table).
+    openWorker: (input, worker) => openWorkerAgent({
+      registry: agentRegistry, mountPreset, accountModel, needsRoutePick, workers,
+      registrar: options.registrar, log, workerRunMaxMs, workerCancelWaitMs,
+    }, input, worker),
+
     async probeReply(_bot, operationId): Promise<ProbeReply> {
       // In-process outputs only: after a restart nothing can be read back → `unreadable` (F18 asks the human).
       const text = outputs.get(operationId)
@@ -492,7 +445,12 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
     },
 
     async disposeRoom(botId, roomId) {
-      await disposeSession(sessionKey(botId, roomId), botId, 'room removed')
+      const key = sessionKey(botId, roomId)
+      // Design 011 (L8): the room's forks — keyed `${key}\u0000<turnOpId>` by `./fork.ts` — end with their trunk, each aborted then disposed.
+      for (const forkKey of [...live.keys()]) {
+        if (forkKey.startsWith(`${key}\u0000`)) await disposeSession(forkKey, botId, 'room removed')
+      }
+      await disposeSession(key, botId, 'room removed')
     },
   }
 }

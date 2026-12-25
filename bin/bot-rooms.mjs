@@ -14,6 +14,8 @@
  *   memory-write   --bot-id <id> --text "<note>" [--op-key <key>]
  *   handoff-reply  --bot-id <id> --handoff-id <id> --accept <true|false> [--reason "<text>"]
  *   dispatch       --bot-id <id> --room-id <roomId | exact room name> --task "<complete task>" [--repo <path>] [--item-id <id>]
+ *   dispatch-follow-up --bot-id <id> --dispatch-id <id> --revision "<what to change, add or retry>" --mode resume|fresh [--timeout-ms 120000]
+ *   prev-round     --dispatch-id <id>
  *
  *   options: --url <origin>  --token-file <path>  --timeout-ms <n>  --help
  *   env:     DSH_BOT_ROOMS_CLI_URL  DSH_BOT_ROOMS_TOKEN  DSH_BOT_ROOMS_CLI_CONFIG
@@ -26,18 +28,20 @@ import { fileURLToPath } from 'node:url'
 export const CLI_PREFIX = '/dsh-bot-rooms/cli'
 export const TOKEN_HEADER = 'x-bot-rooms-token'
 
-const VERBS = ['progress', 'worker-done', 'item-update', 'item-ask', 'memory-write', 'handoff-reply', 'dispatch']
+const VERBS = ['progress', 'worker-done', 'item-update', 'item-ask', 'memory-write', 'handoff-reply', 'dispatch', 'dispatch-follow-up', 'prev-round']
 
 const HELP = `bot-rooms <verb> [options]
 
 verbs:
   progress       --dispatch-id <id> --text "<step>" [--state running|done|failed]
   worker-done    --dispatch-id <id> --subject "<summary>" --body "<details>" [--outcome failed]
+  prev-round     --dispatch-id <id>        (the previous round of a follow-up worker's task; null for a first round)
   item-update    --bot-id <id> --item-id <id> [--to <status>] [--note "<text>"] [--comment "<text>"] [--title "<t>"] [--description "<d>"]
   item-ask       --bot-id <id> --item-id <id> --questions '<json array of {prompt, options}>'
   memory-write   --bot-id <id> --text "<note>" [--op-key <key>]
   handoff-reply  --bot-id <id> --handoff-id <id> --accept <true|false> [--reason "<text>"]
   dispatch       --bot-id <id> --room-id <roomId | exact room name> --task "<complete task>" [--repo <path>] [--item-id <id>]
+  dispatch-follow-up --bot-id <id> --dispatch-id <id> --revision "<what to change, add or retry>" --mode <resume|fresh> [--timeout-ms 120000]   (next round of a worker's task, same worktree; resume continues the previous round's agent session, fresh starts a new one with a pointer; the running round is cancelled first, so allow 120 s)
 
 options:
   --url <origin>      dsh webserver origin (env DSH_BOT_ROOMS_CLI_URL, else the config file)
@@ -129,6 +133,16 @@ export function bodyFor(verb, raw) {
     case 'dispatch': {
       required(options, ['botId', 'roomId', 'task'])
       return { botId: options.botId, roomId: options.roomId, task: options.task, ...(options.repo === undefined ? {} : { repo: options.repo }), ...(options.itemId === undefined ? {} : { itemId: options.itemId }) }
+    }
+    case 'dispatch-follow-up': {
+      required(options, ['botId', 'dispatchId', 'revision', 'mode'])
+      // Checked here too (like --accept): a typo must not cost the round trip and the cancel it could have started.
+      if (options.mode !== 'resume' && options.mode !== 'fresh') throw new Error('--mode must be resume or fresh')
+      return { botId: options.botId, dispatchId: options.dispatchId, revision: options.revision, mode: options.mode }
+    }
+    case 'prev-round': {
+      required(options, ['dispatchId'])
+      return { dispatchId: options.dispatchId }
     }
     default:
       throw new Error(`unknown verb ${verb}; verbs: ${VERBS.join(', ')}`)

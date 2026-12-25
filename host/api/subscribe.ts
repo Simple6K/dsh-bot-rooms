@@ -11,6 +11,7 @@ import type { ResourceKind } from '../../shared/protocol/enums.ts'
 import type { RoomSummaryDto, TurnActivityDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import { STORAGE_DOMAIN } from '../../shared/protocol/constants.ts'
 import type { EventBus, RingInput } from './eventBus.ts'
+import type { TurnLine } from '../turns/lines.ts'
 
 /** Tables with a client-visible resource (design 4.2 `kind=`); `mails`, `commands`, `allowlist`, `backends` have none. */
 const TABLE_KIND: Readonly<Record<string, ResourceKind>> = {
@@ -79,8 +80,11 @@ function roomSummaryDto(summary: {
   }
 }
 
-/** `since` is the wall clock when the board heard this state; `updatedAt` comes from the stored record; `activity` is the turn's ring (design 008 K6). */
-function turnBoardEntry(turn: Turn, state: TurnBoardEntryDto['state'], since: number, updatedAt: number | undefined, activity: TurnActivityDto | undefined): TurnBoardEntryDto {
+/**
+ * `since` is the wall clock when the board heard this state; `updatedAt` comes from the stored record; `activity` is the turn's ring (design 008 K6);
+ * `line` spreads the memory-only `fork` / `queuedReason` keys (design 011 N3 / F7), absent when the turn has neither.
+ */
+function turnBoardEntry(turn: Turn, state: TurnBoardEntryDto['state'], since: number, updatedAt: number | undefined, activity: TurnActivityDto | undefined, line: TurnLine | undefined): TurnBoardEntryDto {
   return {
     operationId: turn.operationId, roomId: turn.roomId, botId: turn.botId, state,
     ...(turn.trigger.kind === 'post' ? { postId: turn.trigger.postId } : {}),
@@ -89,6 +93,7 @@ function turnBoardEntry(turn: Turn, state: TurnBoardEntryDto['state'], since: nu
     updatedAt: updatedAt ?? since,
     // Design 008 K6: the ring as the Facade holds it now — live or frozen; no key at all when the turn has none.
     ...(activity === undefined ? {} : { activity }),
+    ...(line === undefined ? {} : line),
   }
 }
 
@@ -113,7 +118,7 @@ export function subscribeFacade(facade: Pick<Facade, 'rooms' | 'turns'>, bus: Ev
   const unsubscribeTurns = facade.turns.subscribe((turnOpId, state) => {
     const turn = facade.turns.get(turnOpId)
     // Without the record (already removed) the client refetches `kind=turn` and gets nothing; still a valid invalidation.
-    const entry = turn === undefined ? undefined : turnBoardEntry(turn, state, now(), facade.turns.updatedAtOf(turn.operationId), facade.turns.activityOf(turnOpId))
+    const entry = turn === undefined ? undefined : turnBoardEntry(turn, state, now(), facade.turns.updatedAtOf(turn.operationId), facade.turns.activityOf(turnOpId), facade.turns.lineOf(turnOpId))
     push({ type: 'change', kind: 'turn', id: turnOpId, ...(entry === undefined ? {} : { turn: entry }) }, `turn ${turnOpId}`)
   })
   return () => {

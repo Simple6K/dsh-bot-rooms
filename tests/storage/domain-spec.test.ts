@@ -8,7 +8,7 @@ import { STORAGE_DOMAIN, STORAGE_DOMAIN_VERSION } from '../../shared/protocol/co
 import { UNIT_NAME_RE, defineStorageDomain, storageTable } from '../../host/storage/kv-adapter.ts'
 import {
   AllowlistRecordSchema, BackendRecordSchema, BotRecordSchema, CommandRecordSchema, DispatchRecordSchema, ItemRecordSchema,
-  MailRecordSchema, PostChunkRecordSchema, RoomRecordSchema, TurnRecordSchema, assertSafeKey, chunkKey, parseChunkKey, toBot, toPost,
+  MailRecordSchema, PostChunkRecordSchema, RoomRecordSchema, TurnRecordSchema, assertSafeKey, chunkKey, parseChunkKey, toBot, toDispatch, toPost,
   toRoom, toTurn, turnKey,
 } from '../../host/storage/records.ts'
 import { STORAGE_DOMAIN_NAME, STORAGE_TABLES, botRoomsSpec } from '../../host/storage/spec.ts'
@@ -119,6 +119,10 @@ test('turn, mail, item, dispatch, allowlist, command and backend records validat
     worker: { pid: 42 }, startedAt: 1,
   })
   assert.equal(dispatch.worker.sessionId, undefined)
+  // Design 010 R3: the worker path now writes the field; a row with it round-trips and maps to the domain as written.
+  const resumed = DispatchRecordSchema.parse({ ...{ id: 'd2', roomId: 'r1', botId: 'b1', repo: '/repo', task: 'do', branch: 'w', worktreePath: '/w', baseCommit: 'abc', state: 'running' }, worker: { pid: undefined, sessionId: 'bot-rooms-worker-d1-x' }, startedAt: 1 })
+  assert.equal(resumed.worker.sessionId, 'bot-rooms-worker-d1-x')
+  assert.equal(toDispatch(resumed).worker.sessionId, 'bot-rooms-worker-d1-x')
   assert.equal(AllowlistRecordSchema.safeParse({ botId: 'b1', tools: ['Bash'] }).success, true)
   const command = CommandRecordSchema.parse({ id: 'cmd-12345678', at: 1, result: { type: 'void' } })
   assert.deepEqual(command.result, { type: 'void' })
@@ -166,6 +170,26 @@ test('design 009 · receipt triggers and notices: a turn / post row written befo
   assert.equal(PostChunkRecordSchema.shape.posts.element.safeParse({ ...post, notice: { kind: 'worker-failed', dispatchId: 'disp_1' } }).success, false)
   assert.equal(PostChunkRecordSchema.shape.posts.element.safeParse({ ...post, notice: { kind: 'turn-cancelled', turnOpId: 't', receipt: { botName: 'A', state: 'existing' } } }).success, false)
 })
+
+test('design 010 · followUpOf: a dispatch row written before it parses without the key (no default, ADR-3); a follow-up round round-trips and maps to the domain; the rest of the record is unchanged', () => {
+  const row = { id: 'd1', roomId: 'r1', botId: 'b1', repo: '/repo', task: 'do', branch: 'w', worktreePath: '/w', baseCommit: 'abc', state: 'running', worker: { pid: 42 }, startedAt: 1 }
+  const first = DispatchRecordSchema.parse(row)
+  assert.deepEqual(first, row, 'round 1 gets no invented key')
+  assert.equal('followUpOf' in first, false)
+  const mapped = toDispatch(first)
+  assert.ok('followUpOf' in mapped, 'the domain carries the required-undefined key')
+  assert.equal(mapped.followUpOf, undefined)
+
+  const round2 = { ...row, id: 'd2', state: 'failed', settledAt: 2, reason: 'tests red', followUpOf: 'd1' }
+  assert.deepEqual(DispatchRecordSchema.parse(round2), round2)
+  assert.equal(toDispatch(DispatchRecordSchema.parse(round2)).followUpOf, 'd1')
+  // The chain is the only thing the field says: repo / branch / worktreePath / baseCommit stay this round's own record fields.
+  assert.deepEqual(DispatchRecordSchema.parse({ ...round2, extra: 'dropped' }), round2, 'unknown keys are still stripped (a rolled-back host reads the row and ignores the chain)')
+  assert.equal(DispatchRecordSchema.safeParse({ ...round2, followUpOf: '' }).success, false, 'absent, never empty')
+  assert.equal(DispatchRecordSchema.safeParse({ ...round2, followUpOf: 7 }).success, false)
+  // `followUpOf` is the key the design added; the table list above (ten tables) is unchanged by it.
+  assert.equal(Object.keys(DispatchRecordSchema.shape).at(-1), 'followUpOf')
+})
 test('I1 · agent bindings: a record written before claude-code / ccb-dev existed reads back byte for byte, the new kinds parse without any default, and nothing else does', () => {
   // Backward compatible (ADR-3, no version bump): the two old shapes get no default and no new key.
   const oldBuiltIn = { id: 'b0', name: 'Ada', avatarColor: '#123456', homeDir: '/tmp/home/b0', workingDirs: [], agent: { kind: 'dsh-agent' }, paused: false }
@@ -201,6 +225,30 @@ test('I1 · agent bindings: a record written before claude-code / ccb-dev existe
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'ccb-dev', sessions: [{ roomId: '', sessionId: 's' }], workers: [] }).success, false)
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'ccb-dev', sessions: [{ roomId: 'room-1' }], workers: [] }).success, false)
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'codex', workers: [] }).success, false)
+})
+
+test('design 011 · sessions[].worktreePath is the only storage addition (§10-1): old entries parse without the key, an entry with a path round-trips, a path without an id is refused, and a turn record never carries a line', () => {
+  const legacy = [{ roomId: 'room-1', sessionId: 'sess-1' }, { roomId: 'room-2', sessionId: 'sess-2' }]
+  const parsedLegacy = BackendRecordSchema.parse({ botId: 'b1', kind: 'ccb-dev', sessions: legacy, workers: [] }).sessions
+  assert.deepEqual(parsedLegacy, legacy, 'a row written before worktrees reads byte for byte')
+  assert.equal(parsedLegacy.every((entry) => !('worktreePath' in entry)), true, 'no default is invented')
+  // The id and the path are written in one update; the entry is only ever complete.
+  const withPath = { roomId: 'room-1', sessionId: 'sess-1', worktreePath: '/repo/.agents/worktrees/bot-rooms-b1-0123456789ab' }
+  assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'dsh-agent', sessions: [withPath, legacy[1]!], workers: [] }).sessions, [withPath, legacy[1]])
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'dsh-agent', sessions: [{ roomId: 'room-1', worktreePath: '/w' }], workers: [] }).success, false, 'a path without a session id is not an entry (never a worktree the row knows but no session)')
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'dsh-agent', sessions: [{ ...withPath, worktreePath: '' }], workers: [] }).success, false, 'absent, never empty')
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'dsh-agent', sessions: [{ ...withPath, worktreePath: 7 }], workers: [] }).success, false)
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'dsh-agent', sessions: [{ ...withPath, sessionId: '' }], workers: [] }).success, false, 'the id stays required')
+  assert.deepEqual(Object.keys(BackendRecordSchema.shape.sessions.removeDefault().element.shape), ['roomId', 'sessionId', 'worktreePath'], 'no other key was added to the entry')
+  // The turn record is unchanged (F6): a `fork` key that reaches it is stripped — the line a turn ran on is host memory only.
+  const turnRow = {
+    operationId: 'turn:p1:b1', roomId: 'r1', botId: 'b1', trigger: { kind: 'post', roomId: 'r1', postId: 'p1' }, state: 'delivered', attempts: 1,
+    contextVersion: 0, runningMs: 0, handoffEvaluated: false, handedTo: [], depth: 0, createdAt: 1, updatedAt: 1,
+  }
+  const parsedTurn = TurnRecordSchema.parse({ ...turnRow, fork: 2, queuedReason: 'lines-full' })
+  assert.deepEqual(parsedTurn, turnRow, 'a line on the record is dropped on read, never persisted back')
+  assert.equal('fork' in parsedTurn, false)
+  assert.equal('fork' in TurnRecordSchema.shape, false, 'the schema has no such key')
 })
 
 test('record keys are path segments: chunk keys round-trip, operation ids lose their colons', () => {

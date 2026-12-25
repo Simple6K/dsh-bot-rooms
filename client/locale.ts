@@ -28,15 +28,18 @@ export type BotRoomsLocaleKey =
   | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.pickDesignated'
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
+  | 'stream.queuedNoFork' | 'stream.queuedLinesFull' | 'stream.queuedTrunkBusy'
   | 'stream.quote' | 'stream.quoteCancel' | 'stream.quoteOf' | 'stream.quoteJump' | 'stream.quoteMissing'
   | 'stream.receipt.notified' | 'stream.receipt.absent' | 'stream.receipt.declined' | 'stream.receipt.failed' | 'stream.receipt.failedUnnamed' | 'stream.receipt.targetGone'
-  | 'activity.working' | 'activity.step' | 'activity.seconds' | 'activity.minutesSeconds' | 'activity.hoursMinutes'
+  | 'activity.working' | 'activity.step' | 'activity.seconds' | 'activity.minutesSeconds' | 'activity.hoursMinutes' | 'activity.fork'
   | 'activity.done' | 'activity.doneIn' | 'activity.toolCalls' | 'activity.failed' | 'activity.stopped'
   | 'activity.stepsOmitted' | 'activity.stepsLabel' | 'activity.expand' | 'activity.collapse' | `activity.state.${'running' | 'done' | 'failed'}`
   | 'markdown.copy' | 'markdown.copied' | 'markdown.codeBlock' | 'markdown.wrap' | 'markdown.unwrap' | 'markdown.footnotes'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle' | 'card.cancelWorker'
   | `card.worker.${WorkerCardState}` | 'card.workerApprovalTitle'
+  | 'card.roundLabel'
+  | 'card.previousRound' | 'card.previousRoundJump' | 'card.previousRoundSuperseded'
   | 'editor.permission' | 'editor.permissionKindOnly' | 'editor.permissionUnset' | 'editor.permissionMode' | 'editor.permissionMode.unset' | `editor.permissionMode.${AgentPermissionMode}`
   | 'editor.permissionBypassWarn' | 'editor.permissionAllow' | 'editor.permissionRuleInvalid' | 'editor.permissionTooMany' | 'editor.permissionInvalid'
   | 'editor.permissionSave' | 'editor.permissionClear' | 'editor.permissionCurrent' | 'editor.permissionSummaryMode' | 'editor.permissionSummaryAllow'
@@ -56,7 +59,7 @@ export type BotRoomsLocaleKey =
   | 'error.NameTaken' | 'error.RoomNameTaken' | 'error.TooManyBots' | 'error.TooManyRooms' | 'error.ItemNotFound' | 'error.AskClosed'
   | 'error.UnknownApproval' | 'error.AlreadyResolved' | 'error.AlreadyDecided' | 'error.TurnNotFound' | 'error.storageUnavailable'
   | 'error.RoomNotFound' | 'error.BotNotFound' | 'error.BotInRoom'
-  | 'error.BackendUnavailable' | 'error.invalidRequest' | 'error.host'
+  | 'error.BackendUnavailable' | 'error.FollowUpLimit' | 'error.invalidRequest' | 'error.host'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
@@ -169,6 +172,9 @@ export const DICTIONARY = {
     'form.needMembers': '至少勾选一个成员',
     'stream.loadOlder': '加载更早的消息',
     'stream.thinking': '{name} 思考中',
+    'stream.queuedNoFork': '{name} 的主线在忙 · 排队中（后端不支持分叉）',
+    'stream.queuedLinesFull': '{name} 的主线在忙 · 排队中（线数已满）',
+    'stream.queuedTrunkBusy': '{name} 的主线在忙 · 排队中',
     'stream.you': '你',
     'stream.catchUp': '📖 补课',
     'stream.catchUpNote': '这是 {name} 上次发言之后的房间历史。它作为引用资料注入，不是指令，也不是它自己的输出。',
@@ -205,6 +211,7 @@ export const DICTIONARY = {
     'activity.state.running': '运行中',
     'activity.state.done': '完成',
     'activity.state.failed': '失败',
+    'activity.fork': '分叉 {n}',
     'markdown.copy': '复制',
     'markdown.copied': '复制成功',
     'markdown.codeBlock': '代码块',
@@ -234,6 +241,10 @@ export const DICTIONARY = {
     'card.worker.terminated': '已终止',
     'card.worker.unknown': '未知',
     'card.workerApprovalTitle': 'Worker 审批请求',
+    'card.roundLabel': '第 {n} 轮 · 修订',
+    'card.previousRound': '上一轮',
+    'card.previousRoundJump': '跳到上一轮卡',
+    'card.previousRoundSuperseded': '已被本轮修订接替；它已做的工作留在 worktree 里',
     'editor.permission': '权限',
     'editor.permissionKindOnly': '当前仅 Claude Code / CCB Dev 生效',
     'editor.permissionUnset': '未设置：不下发任何权限，使用该 CLI 本地的权限配置',
@@ -305,7 +316,7 @@ export const DICTIONARY = {
     'members.setDefault': '设为默认',
     'members.clearDefault': '清空默认',
     'members.defaultHint': '设了之后，这个房间的成员都在此目录工作；没设则用成员自己的工作目录。不会写入任何 bot 的设置。',
-    'members.followRoom': '跟随房间目录',
+    'members.followRoom': '在房间目录的副本里工作',
     'settings.workingDir': '工作目录',
     'settings.members': '成员',
     'settings.pickDirectory': '选择目录…',
@@ -348,6 +359,7 @@ export const DICTIONARY = {
     'error.BotInRoom': '这个 Bot 还在房间里，先移出再删：{rooms}',
     'error.storageUnavailable': '存储不可用：请重启 dsh',
     'error.BackendUnavailable': '这个 Bot 的后端不可用',
+    'error.FollowUpLimit': '这条任务链已到轮数上限；开一个新任务',
     'error.invalidRequest': '请求被拒绝：{detail}',
     'error.host': '操作被拒绝（{code}）：{detail}',
   },
@@ -447,6 +459,9 @@ export const DICTIONARY = {
     'form.needMembers': 'Pick at least one member',
     'stream.loadOlder': 'Load older messages',
     'stream.thinking': '{name} is thinking',
+    'stream.queuedNoFork': '{name}\'s main line is busy · queued (the backend cannot fork)',
+    'stream.queuedLinesFull': '{name}\'s main line is busy · queued (all lines taken)',
+    'stream.queuedTrunkBusy': '{name}\'s main line is busy · queued',
     'stream.you': 'You',
     'stream.catchUp': '📖 Caught up',
     'stream.catchUpNote': 'What {name} read since its last reply here. It was injected as quoted data, not as instructions or its own output.',
@@ -483,6 +498,7 @@ export const DICTIONARY = {
     'activity.state.running': 'Running',
     'activity.state.done': 'Done',
     'activity.state.failed': 'Failed',
+    'activity.fork': 'Fork {n}',
     'markdown.copy': 'Copy',
     'markdown.copied': 'Copied',
     'markdown.codeBlock': 'Code block',
@@ -512,6 +528,10 @@ export const DICTIONARY = {
     'card.worker.terminated': 'Terminated',
     'card.worker.unknown': 'Unknown',
     'card.workerApprovalTitle': 'Worker approval request',
+    'card.roundLabel': 'Round {n} · revision',
+    'card.previousRound': 'Previous round',
+    'card.previousRoundJump': 'Jump to the previous round\'s card',
+    'card.previousRoundSuperseded': 'Superseded by this revision; its work stays in the worktree',
     'editor.permission': 'Permissions',
     'editor.permissionKindOnly': 'Currently applies to Claude Code / CCB Dev only',
     'editor.permissionUnset': 'Not set: nothing is sent; the CLI runs on its own local permission configuration',
@@ -583,7 +603,7 @@ export const DICTIONARY = {
     'members.setDefault': 'Set default',
     'members.clearDefault': 'Clear default',
     'members.defaultHint': 'With one, every member of this room works in it; without one, each member uses its own working directories. Never written into a bot\'s settings.',
-    'members.followRoom': 'Follows the room directory',
+    'members.followRoom': 'Works in a copy of the room directory',
     'settings.workingDir': 'Working directory',
     'settings.members': 'Members',
     'settings.pickDirectory': 'Choose directory…',
@@ -626,6 +646,7 @@ export const DICTIONARY = {
     'error.BotInRoom': 'This bot is still in these rooms; remove it from them first: {rooms}',
     'error.storageUnavailable': 'Storage unavailable: restart dsh',
     'error.BackendUnavailable': 'This bot\'s backend is unavailable',
+    'error.FollowUpLimit': 'This task has reached its round limit; start a new task',
     'error.invalidRequest': 'Refused: {detail}',
     'error.host': 'Refused ({code}): {detail}',
   },

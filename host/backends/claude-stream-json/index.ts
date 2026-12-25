@@ -29,7 +29,10 @@
  * Workers (I · workers): one worker = one such print-mode child that runs a single long turn in the worktree —
  * `openWorker` starts `<command> [user args] <transport flags> <prompt channel> <permission flags>
  * --append-system-prompt <worker prompt>`, the task is the one stdin message, `tool_use` / sub-agent frames become
- * progress, the `result` frame ends the run and the process is never resumed. The child's CLI token is minted for
+ * progress and the `result` frame ends the run. Design 010 R2 / R3: the init frame's session id is reported through
+ * `WorkerInput.onSession`, and a follow-up round may spawn its child with `--resume <previous round's id>` — the open waits
+ * for the first verdict (init / "No conversation found", bounded) and re-spawns fresh on `freshBrief` when the resume did
+ * not take. The child's CLI token is minted for
  * `{botId, dispatchId}`, so `bot-rooms worker-done` accepts only this worker — and a prompt request arriving with that
  * token is a worker's (B): a question is denied outright (a worker cannot ask), any other tool is an approval card on
  * the dispatch (`sink.onApproval` with `dispatchId`, `host/dispatch` resolves it) unless the allowlist already allows
@@ -52,19 +55,20 @@ import type { Bot, ExternalAgentRef, Question } from '../../../shared/domain/typ
 import { newId } from '../../ids.ts'
 import {
   BackendOpenError, TurnCancelled, TurnFailed,
-  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type ProgressStep, type QuestionOutcome, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerInput, type WorkerSession,
+  type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type ProgressStep, type QuestionOutcome, type SessionRecorder, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerInput, type WorkerSession,
 } from '../../ports.ts'
 import { cliSection, workerCliSection } from '../cli-prompt.ts'
 import { readNdjson } from '../ndjson.ts'
-import { causeOf, isRecord, redactor, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
+import { causeOf, isPromiseLike, isRecord, redactor, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
 import { sessionKey } from '../session-key.ts'
 import { progressLine, toolDetailOf } from '../tool-detail.ts'
+import { createForkSessions } from './fork.ts'
 
 /** Transport-owned flags in the order they are appended after the user's args (print.ts:800-802: stream-json output needs --verbose). */
 export const STREAM_JSON_TRANSPORT_FLAGS = ['--print', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json'] as const
 
-/** Boolean user flags the transport owns; a user arg repeating one is dropped. */
-const OWNED_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['--print', '-p', '--verbose'])
+/** Boolean user flags the transport owns; a user arg repeating one is dropped. `--fork-session` is here (design 011): only a fork's child gets it, from `buildStreamJsonArgs`, never a person's args. */
+const OWNED_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['--print', '-p', '--verbose', '--fork-session'])
 /** Value-taking user flags the transport owns (the value that follows is dropped with them). */
 const OWNED_VALUE_FLAGS: ReadonlySet<string> = new Set(['--output-format', '--input-format', '--resume', '-r', '--session-id', '--append-system-prompt'])
 /** S2: the two flags the prompt channel owns while it is on (a user-supplied `--mcp-config` would be replaced, so it is dropped and logged). */
@@ -170,6 +174,18 @@ export interface ClaudeStreamJsonLimits {
   readonly maxProgressBytesPerWorker: number
   /** Bytes `progressByteBudget` keeps free for the card's own fields and the post's metadata. */
   readonly progressCardReserveBytes: number
+  /**
+   * Design 010 R2 (L34): how long a resumed worker's first verdict (`system/init` or the CLI's "no conversation found" result)
+   * may take before the resume counts as failed and the worker is re-spawned fresh — the same bound the host waits for the
+   * previous round's exit, so the follow-up's own `--timeout-ms` hint covers both.
+   */
+  readonly workerRetireWaitMs: number
+  /**
+   * Design 011: how long a fork's `open` stays quiet before accepting a child that has not exited (a real ccb-dev 2.7.1 fork child
+   * prints no `system/init` until the first stdin message; a refused one exits 1 within ~2 s). Must exceed the refusal exit; the
+   * turn's 008 timers only start at `markDelivered`, so a stuck child needs this bound.
+   */
+  readonly forkHandshakeMs: number
 }
 
 export const CLAUDE_STREAM_JSON_LIMITS: ClaudeStreamJsonLimits = {
@@ -192,6 +208,9 @@ export const CLAUDE_STREAM_JSON_LIMITS: ClaudeStreamJsonLimits = {
   maxProgressPerWorker: 200,
   maxProgressBytesPerWorker: 40 * 1024,
   progressCardReserveBytes: 8 * 1024,
+  workerRetireWaitMs: LIMITS.workerRetireWaitMs,
+  /** Design 011: how long a fork's `open` stays quiet before accepting a live child (the refusal exit is ~2 s). */
+  forkHandshakeMs: 5_000,
 }
 
 export interface ClaudeStreamJsonBackendOptions {
@@ -207,7 +226,7 @@ export interface ClaudeStreamJsonBackendOptions {
   readonly readMemory?: ((botId: string) => Promise<string>) | undefined
   /** Last session id of the bot (`backends` table row of the bot's own kind, weak): resumed before a fresh session. */
   readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
-  readonly onSession?: ((botId: string, roomId: string | undefined, sessionId: string) => void) | undefined
+  readonly onSession?: SessionRecorder | undefined
   /** Whether the bot has queued or running turns; an idle dispose is postponed while true. */
   readonly hasPending?: ((botId: string, roomId: string | undefined) => boolean) | undefined
   /** cwd for a bot without working dirs (never the home directory, R6); absent and no cwd → `BackendOpenError('config')`. */
@@ -257,6 +276,8 @@ export interface PromptRequestInfo {
   readonly dispatchId?: string | undefined
   /** The room the asking child is a turn session of (design 003 N2; from the token). Absent for a worker's child or a token minted before rooms were bound. */
   readonly roomId?: string | undefined
+  /** Design 011 N6: the fork turn the asking child was opened for (from the token) — the request is raised on that fork's sink and queue, never the trunk's. */
+  readonly turnOpId?: string | undefined
 }
 
 export interface ClaudeStreamJsonBackend extends BotBackend, DisposableBackend {
@@ -281,7 +302,8 @@ export type TurnVerdict =
   | { readonly kind: 'failure'; readonly reason: string }
   | { readonly kind: 'cancelled'; readonly cause: string }
 
-interface Binding {
+/** Exported for `./fork.ts` (design 011): a fork is a second binding of the trunk's identity with its own sink, child and prompts. */
+export interface Binding {
   readonly botId: string
   /** The room this session is the bot's session of (design 003 N2). */
   readonly roomId: string | undefined
@@ -307,6 +329,23 @@ interface Binding {
   operationId: string | undefined
   /** S2: the in-flight turn's prompt requests: one reply Promise per tool call, settled no later than the turn. */
   prompts: PromptQueue | undefined
+}
+
+/**
+ * One print-mode child from its spawn to its exit (`startChild`). The trunk writes its message at once (`runTurn`); a fork (design 011,
+ * `./fork.ts`) keeps the child waiting until `deliver`, its `open` having run the fork handshake — an init frame, the child's exit, or
+ * the quiet window `forkHandshakeMs` (a real ccb-dev fork child prints no init until the message) — which is why the fork action lives
+ * in `open` and not in `deliver`.
+ */
+export interface ChildRun {
+  /** The session id of the first root `system/init` frame; undefined once the child ended (or was aborted) without one. */
+  readonly init: Promise<string | undefined>
+  /** The turn's redacted reply; rejects with TurnFailed / TurnCancelled, and settles only after the child is gone and its channel removed. */
+  readonly done: Promise<string>
+  /** The one stdin message, then EOF. */
+  send(prompt: string, sessionId: string | undefined): void
+  /** The child's stderr so far (redacted) — the reason of a refusal before any message was sent. */
+  stderrTail(): string
 }
 
 /** S2: the per-turn prompt queue (bounded by `maxPromptsPerTurn`); `end()` settles every pending request with a deny. */
@@ -376,6 +415,11 @@ export function buildStreamJsonArgs(parts: {
   readonly worker?: boolean | undefined
   /** B: the effective permission setting of this child (turn: the turn's room; worker: the dispatch's room); absent / `none` → no flag. */
   readonly permission?: EffectivePermission | undefined
+  /**
+   * Design 011 F7: a fork's child — `--resume <trunk id> --fork-session`, the CLI copies the transcript so far into a new session
+   * (verified on ccb-dev 2.7.1) instead of resuming the trunk's. Needs `sessionId`.
+   */
+  readonly fork?: boolean | undefined
   readonly onDrop?: ((flag: string) => void) | undefined
   readonly onKeep?: ((flag: string, of: string) => void) | undefined
 }): string[] {
@@ -388,6 +432,7 @@ export function buildStreamJsonArgs(parts: {
     ...permissionFlagsOf(parts.permission),
     '--append-system-prompt', parts.persona,
     ...(parts.sessionId === undefined ? [] : ['--resume', parts.sessionId]),
+    ...(parts.fork === true ? ['--fork-session'] : []),
   ]
 }
 
@@ -1091,11 +1136,19 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
 
   /** Spawns the child, writes the turn, reads stdout to its end and settles on the `result` frame (or the exit). */
   async function runTurn(target: Binding, operationId: string, roomId: string | undefined, prompt: string, resumeId: string | undefined, controller: AbortController): Promise<string> {
+    const run = await startChild(target, operationId, roomId, resumeId, controller, false)
+    run.send(prompt, resumeId)
+    return await run.done
+  }
+
+  /** Spawns one child (`--resume <id> --fork-session` when `fork`), reads its stdout to the end and settles on the `result` frame or the exit; see `ChildRun`. */
+  async function startChild(target: Binding, operationId: string, roomId: string | undefined, resumeId: string | undefined, controller: AbortController, fork: boolean): Promise<ChildRun> {
     const botId = target.botId
     const kind = target.kind
     if (options.spawn === undefined) throw new BackendOpenError('no-factory', false, 'ctx.subprocess is not available (load a subprocess plugin)')
     // The token names the room too (design 003 N2): a bot may run a turn in several rooms at once, and a prompt raised by this child must reach this room's session.
-    const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId: undefined, ...(target.roomId === undefined ? {} : { roomId: target.roomId }) }, options.issueToken)
+    // A fork's names its turn as well (design 011 N6): the room's session would be the trunk's.
+    const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId: undefined, ...(target.roomId === undefined ? {} : { roomId: target.roomId }), ...(fork ? { turnOpId: operationId } : {}) }, options.issueToken)
     const redact = redactor(spawned.token)
     const revokeToken = (): void => { revoke(spawned.token) }
     const channel = await preparePromptChannel(target, spawned)
@@ -1103,6 +1156,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       command: target.agent.command, userArgs: target.agent.args, persona: target.persona, sessionId: resumeId, promptConfig: channel?.configPath,
       // B: read per turn — one session serves every room the bot is in, and the room level is the room of this turn's trigger.
       permission: permissionFor(botId, kind, roomId),
+      fork,
       onDrop: (flag) => { log('backend.ownedFlagDropped', { botId, kind, flag }) },
       onKeep: (flag, of) => { log('backend.ownedFlagKeptAsValue', { botId, kind, flag, of }) },
     })
@@ -1132,125 +1186,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     }
     controller.signal.addEventListener('abort', onAbort, { once: true })
     if (controller.signal.aborted) onAbort()
-    try {
-      if (child.stdin === undefined || child.stdout === undefined) throw new TurnFailed('subprocess implementation dropped a piped protocol stream')
-      child.stdin.on('error', (error: Error) => { log('backend.stdinFailed', { botId, reason: redact(causeOf(error)) }) })
-      log('backend.spawn', { botId, kind, resumed: resumeId !== undefined })
-
-      const textBlocks: string[] = []
-      const state = { result: undefined as Record<string, unknown> | undefined, badConsecutive: 0, badTotal: 0, failure: undefined as Error | undefined }
-      const countBad = (message: string): boolean => {
-        state.badTotal += 1
-        state.badConsecutive += 1
-        log('backend.badFrame', { botId, kind, message: redact(message), consecutive: state.badConsecutive })
-        if (state.badConsecutive < limits.maxConsecutiveBadFrames) return true
-        state.failure = new TurnFailed(`${String(state.badConsecutive)} consecutive bad stream-json frames: ${redact(message)}`)
-        return false
-      }
-      const reading = readNdjson(child.stdout, {
-        maxLineBytes: limits.maxLineBytes,
-        maxLines: limits.maxFramesPerTurn,
-        onLine: (line) => {
-          if (state.result !== undefined) return true
-          if (line.oversize) return countBad(`a frame exceeds ${String(limits.maxLineBytes)} bytes`)
-          let frame: unknown
-          try {
-            frame = JSON.parse(line.text)
-          } catch (error) {
-            return countBad(`unparseable JSON: ${causeOf(error)}`)
-          }
-          if (!isRecord(frame)) return countBad('a frame is not a JSON object')
-          // Only a frame we could read clears the streak (same rule as cli-acp's F6a).
-          state.badConsecutive = 0
-          // Design 008 §4.1 ①: every readable frame is output, a sub-agent's included (it is real work on stdout); a turn sink without `onActivity` sees nothing.
-          reportActivity(target, { type: 'heartbeat' })
-          // Design 004 §4.2 (K4): an init frame that lands after the abort belongs to a child the host is tearing down
-          // (a CLI that handles SIGTERM flushes on its way out) — its id must not become the stored one the next turn resumes.
-          if (frame.type === 'system' && frame.subtype === 'init' && isRootFrame(frame) && !controller.signal.aborted) {
-            const sessionId = frame.session_id
-            if (typeof sessionId === 'string' && sessionId.length > 0) {
-              target.lastSawInit = true
-              if (target.sessionId !== sessionId) {
-                target.sessionId = sessionId
-                options.onSession?.(botId, target.roomId, sessionId)
-              }
-            }
-          } else if (frame.type === 'assistant' && isRootFrame(frame)) {
-            const content = isRecord(frame.message) && Array.isArray(frame.message.content) ? frame.message.content : []
-            for (const block of content) {
-              if (!isRecord(block)) continue
-              if (block.type === 'text' && typeof block.text === 'string') textBlocks.push(block.text)
-              else if (block.type === 'tool_use') {
-                // Design 008 K9: the detail is redacted here, with this child's token, before any cut (F5); the ring assembles and cuts the line.
-                const detail = toolDetailOf(block.input, LIMITS.turnActivityTextMax, redact)
-                reportActivity(target, {
-                  type: 'tool-start', callId: typeof block.id === 'string' ? block.id : '', name: typeof block.name === 'string' && block.name.length > 0 ? block.name : 'other',
-                  ...(detail.length === 0 ? {} : { detail }),
-                })
-              }
-            }
-          } else if (frame.type === 'user' && isRootFrame(frame)) {
-            // Design 008 K9: the `tool_result` block is the only end signal the stream-json transport has; its id pairs the line.
-            const content = isRecord(frame.message) && Array.isArray(frame.message.content) ? frame.message.content : []
-            for (const block of content) {
-              if (!isRecord(block) || block.type !== 'tool_result') continue
-              reportActivity(target, { type: 'tool-end', callId: typeof block.tool_use_id === 'string' ? block.tool_use_id : '', outcome: block.is_error === true ? 'failed' : 'done' })
-            }
-          } else if (frame.type === 'result' && isRootFrame(frame)) {
-            state.result = frame
-            log('backend.result', { botId, kind, subtype: typeof frame.subtype === 'string' ? frame.subtype : 'unknown', isError: frame.is_error === true, ...(typeof frame.num_turns === 'number' ? { numTurns: frame.num_turns } : {}) })
-          } else if (frame.type === 'control_request') {
-            // Only `--permission-prompt-tool stdio` produces these (S2 uses the MCP channel instead); stdin is at EOF, so the CLI treats the request as closed.
-            log('backend.controlRequest', { botId, kind, subtype: isRecord(frame.request) && typeof frame.request.subtype === 'string' ? frame.request.subtype : 'unknown' })
-            reportProgress(target, 'permission request received (not answered by the room)')
-          }
-          return true
-        },
-      }).then((read) => {
-        if (read.truncated && state.failure === undefined) state.failure = new TurnFailed(`stream-json frame budget exceeded (${String(limits.maxFramesPerTurn)} frames)`)
-      }).catch((error: unknown) => {
-        // A stdout destroyed by a cancel is expected; anything else is the turn's failure.
-        if (!controller.signal.aborted && state.failure === undefined) state.failure = toError(error)
-      })
-      // The one message of this child, then EOF: the agent runs the turn and exits (print.ts:4346-4362).
-      child.stdin.write(`${JSON.stringify(userMessage(prompt, resumeId))}\n`)
-      child.stdin.end()
-
-      const end = await Promise.race([
-        reading.then(async (): Promise<{ readonly kind: 'read'; readonly exit: SubprocessOutcomeLike | undefined }> => {
-          if (state.failure !== undefined) {
-            reportTeardownFailures(botId, redact, await (terminating ?? terminateChild(child)))
-            return { kind: 'read', exit: undefined }
-          }
-          return { kind: 'read', exit: await Promise.race([child.done, sleep(limits.exitGraceMs).then(() => undefined)]) }
-        }),
-        aborted.promise.then(() => ({ kind: 'aborted' as const, exit: undefined })),
-      ]).catch((error: unknown) => {
-        throw new TurnFailed(`spawning ${target.agent.command} failed: ${redact(causeOf(error))}`)
-      })
-      if (end.kind === 'aborted' || controller.signal.aborted) {
-        reportTeardownFailures(botId, redact, await (terminating ?? []))
-        throw new TurnCancelled(causeOf(controller.signal.reason))
-      }
-      if (state.failure !== undefined) throw state.failure
-      let exit = end.exit
-      if (exit === undefined) {
-        // The frames are in but the child lingers on: the result stands, the child does not.
-        log('backend.exitForced', { botId, kind })
-        reportTeardownFailures(botId, redact, await terminateChild(child))
-      } else if (state.result === undefined || exit.exitCode !== 0) {
-        log(state.result === undefined ? 'backend.exitWithoutResult' : 'backend.exitNonZero', { botId, kind, exitCode: exit.exitCode, signal: exit.signal })
-      }
-      if (state.result !== undefined) {
-        const verdict = resultVerdict(state.result, textBlocks)
-        if (verdict.kind === 'failure') throw new TurnFailed(redact(verdict.reason))
-        if (verdict.kind === 'cancelled') throw new TurnCancelled(redact(verdict.cause))
-        // The reply becomes a room post: the token is replaced even here (it would otherwise sit in a persisted post).
-        return redact(verdict.text)
-      }
-      const tail = redact(stderrTap.tail()).trim()
-      throw new TurnFailed(`claude stream-json exited ${exitStatus(exit)} without a result frame${tail.length > 0 ? `: ${tail}` : ''}`)
-    } finally {
+    /** After the child is gone, however it went: the rest of its last stderr line to the console, the abort link off, the prompts denied, the channel file (with the token) removed. */
+    const release = async (): Promise<void> => {
       // A child torn down mid-line leaves the rest of its last stderr line here; it is still the console's to see (redacted).
       stderrTap.flush()
       controller.signal.removeEventListener('abort', onAbort)
@@ -1260,9 +1197,179 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       if (target.prompts === queue) target.prompts = undefined
       await removePromptChannel(botId, channel)
     }
+    if (child.stdin === undefined || child.stdout === undefined) {
+      await release()
+      throw new TurnFailed('subprocess implementation dropped a piped protocol stream')
+    }
+    child.stdin.on('error', (error: Error) => { log('backend.stdinFailed', { botId, reason: redact(causeOf(error)) }) })
+    log('backend.spawn', { botId, kind, resumed: resumeId !== undefined, ...(fork ? { fork: true } : {}) })
+
+    const textBlocks: string[] = []
+    const state = { result: undefined as Record<string, unknown> | undefined, badConsecutive: 0, badTotal: 0, failure: undefined as Error | undefined }
+    const countBad = (message: string): boolean => {
+      state.badTotal += 1
+      state.badConsecutive += 1
+      log('backend.badFrame', { botId, kind, message: redact(message), consecutive: state.badConsecutive })
+      if (state.badConsecutive < limits.maxConsecutiveBadFrames) return true
+      state.failure = new TurnFailed(`${String(state.badConsecutive)} consecutive bad stream-json frames: ${redact(message)}`)
+      return false
+    }
+    const initFrame = Promise.withResolvers<string | undefined>()
+    const reading = readNdjson(child.stdout, {
+      maxLineBytes: limits.maxLineBytes,
+      maxLines: limits.maxFramesPerTurn,
+      onLine: (line) => {
+        if (state.result !== undefined) return true
+        if (line.oversize) return countBad(`a frame exceeds ${String(limits.maxLineBytes)} bytes`)
+        let frame: unknown
+        try {
+          frame = JSON.parse(line.text)
+        } catch (error) {
+          return countBad(`unparseable JSON: ${causeOf(error)}`)
+        }
+        if (!isRecord(frame)) return countBad('a frame is not a JSON object')
+        // Only a frame we could read clears the streak (same rule as cli-acp's F6a).
+        state.badConsecutive = 0
+        // Design 008 §4.1 ①: every readable frame is output, a sub-agent's included (it is real work on stdout); a turn sink without `onActivity` sees nothing.
+        reportActivity(target, { type: 'heartbeat' })
+        // Design 004 §4.2 (K4): an init frame that lands after the abort belongs to a child the host is tearing down
+        // (a CLI that handles SIGTERM flushes on its way out) — its id must not become the stored one the next turn resumes.
+        if (frame.type === 'system' && frame.subtype === 'init' && isRootFrame(frame) && !controller.signal.aborted) {
+          const sessionId = frame.session_id
+          if (typeof sessionId === 'string' && sessionId.length > 0) {
+            target.lastSawInit = true
+            if (fork) {
+              // Design 011 N4: a fork's id lives on its own binding only — `onSession` would put it in the row and displace the trunk's resume id.
+              target.sessionId = sessionId
+              initFrame.resolve(sessionId)
+            } else if (target.sessionId !== sessionId) {
+              target.sessionId = sessionId
+              const recorded = options.onSession?.(botId, target.roomId, sessionId)
+              if (isPromiseLike(recorded)) {
+                // Design 011 L13 (stream-json shape): the id lands only now, after `markDelivered`, so a failed id + path write
+                // ends this delivery — the host gave the worktree back and closed the binding, the child must not run on in it; the
+                // turn fails retryably and the retry opens in the room directory (that attempt is the one that counts).
+                void recorded.catch((error: unknown) => {
+                  if (state.failure === undefined) state.failure = new TurnFailed(`the session could not be recorded: ${causeOf(error)}`)
+                  terminating ??= terminateChild(child)
+                  void terminating.then((failures) => { reportTeardownFailures(botId, redact, failures) })
+                })
+              }
+            }
+          }
+        } else if (frame.type === 'assistant' && isRootFrame(frame)) {
+          const content = isRecord(frame.message) && Array.isArray(frame.message.content) ? frame.message.content : []
+          for (const block of content) {
+            if (!isRecord(block)) continue
+            if (block.type === 'text' && typeof block.text === 'string') textBlocks.push(block.text)
+            else if (block.type === 'tool_use') {
+              // Design 008 K9: the detail is redacted here, with this child's token, before any cut (F5); the ring assembles and cuts the line.
+              const detail = toolDetailOf(block.input, LIMITS.turnActivityTextMax, redact)
+              reportActivity(target, {
+                type: 'tool-start', callId: typeof block.id === 'string' ? block.id : '', name: typeof block.name === 'string' && block.name.length > 0 ? block.name : 'other',
+                ...(detail.length === 0 ? {} : { detail }),
+              })
+            }
+          }
+        } else if (frame.type === 'user' && isRootFrame(frame)) {
+          // Design 008 K9: the `tool_result` block is the only end signal the stream-json transport has; its id pairs the line.
+          const content = isRecord(frame.message) && Array.isArray(frame.message.content) ? frame.message.content : []
+          for (const block of content) {
+            if (!isRecord(block) || block.type !== 'tool_result') continue
+            reportActivity(target, { type: 'tool-end', callId: typeof block.tool_use_id === 'string' ? block.tool_use_id : '', outcome: block.is_error === true ? 'failed' : 'done' })
+          }
+        } else if (frame.type === 'result' && isRootFrame(frame)) {
+          state.result = frame
+          log('backend.result', { botId, kind, subtype: typeof frame.subtype === 'string' ? frame.subtype : 'unknown', isError: frame.is_error === true, ...(typeof frame.num_turns === 'number' ? { numTurns: frame.num_turns } : {}) })
+        } else if (frame.type === 'control_request') {
+          // Only `--permission-prompt-tool stdio` produces these (S2 uses the MCP channel instead); stdin is at EOF, so the CLI treats the request as closed.
+          log('backend.controlRequest', { botId, kind, subtype: isRecord(frame.request) && typeof frame.request.subtype === 'string' ? frame.request.subtype : 'unknown' })
+          reportProgress(target, 'permission request received (not answered by the room)')
+        }
+        return true
+      },
+    }).then((read) => {
+      if (read.truncated && state.failure === undefined) state.failure = new TurnFailed(`stream-json frame budget exceeded (${String(limits.maxFramesPerTurn)} frames)`)
+    }).catch((error: unknown) => {
+      // A stdout destroyed by a cancel is expected; anything else is the turn's failure.
+      if (!controller.signal.aborted && state.failure === undefined) state.failure = toError(error)
+    })
+    // The turn's end: the frames read to the child's exit (or the abort), the verdict, and — whichever way — the release after it.
+    const done = (async (): Promise<string> => {
+      try {
+        const end = await Promise.race([
+          reading.then(async (): Promise<{ readonly kind: 'read'; readonly exit: SubprocessOutcomeLike | undefined }> => {
+            if (state.failure !== undefined) {
+              reportTeardownFailures(botId, redact, await (terminating ?? terminateChild(child)))
+              return { kind: 'read', exit: undefined }
+            }
+            return { kind: 'read', exit: await Promise.race([child.done, sleep(limits.exitGraceMs).then(() => undefined)]) }
+          }),
+          aborted.promise.then(() => ({ kind: 'aborted' as const, exit: undefined })),
+        ]).catch((error: unknown) => {
+          throw new TurnFailed(`spawning ${target.agent.command} failed: ${redact(causeOf(error))}`)
+        })
+        if (end.kind === 'aborted' || controller.signal.aborted) {
+          reportTeardownFailures(botId, redact, await (terminating ?? []))
+          throw new TurnCancelled(causeOf(controller.signal.reason))
+        }
+        if (state.failure !== undefined) throw state.failure
+        let exit = end.exit
+        if (exit === undefined) {
+          // The frames are in but the child lingers on: the result stands, the child does not.
+          log('backend.exitForced', { botId, kind })
+          reportTeardownFailures(botId, redact, await terminateChild(child))
+        } else if (state.result === undefined || exit.exitCode !== 0) {
+          log(state.result === undefined ? 'backend.exitWithoutResult' : 'backend.exitNonZero', { botId, kind, exitCode: exit.exitCode, signal: exit.signal })
+        }
+        if (state.result !== undefined) {
+          const verdict = resultVerdict(state.result, textBlocks)
+          if (verdict.kind === 'failure') throw new TurnFailed(redact(verdict.reason))
+          if (verdict.kind === 'cancelled') throw new TurnCancelled(redact(verdict.cause))
+          // The reply becomes a room post: the token is replaced even here (it would otherwise sit in a persisted post).
+          return redact(verdict.text)
+        }
+        const tail = redact(stderrTap.tail()).trim()
+        throw new TurnFailed(`claude stream-json exited ${exitStatus(exit)} without a result frame${tail.length > 0 ? `: ${tail}` : ''}`)
+      } finally {
+        await release()
+      }
+    })()
+    return {
+      // The init verdict: the frame, or the child's end without one (a `--fork-session` the CLI refused exits before printing it).
+      init: Promise.race([initFrame.promise, done.then(() => undefined, () => undefined)]),
+      done,
+      send: (prompt, sessionId) => {
+        // The one message of this child, then EOF: the agent runs the turn and exits (print.ts:4346-4362). A child already gone (a
+        // fork cancelled before its deliver) reads nothing; its end is what `done` reports.
+        const stdin = child.stdin
+        if (stdin === undefined || stdin.destroyed || stdin.writableEnded) return
+        stdin.write(`${JSON.stringify(userMessage(prompt, sessionId))}\n`)
+        stdin.end()
+      },
+      stderrTail: () => redact(stderrTap.tail()).trim(),
+    }
   }
 
   let unloaded = false
+
+  /* ------------------------------------------------------------------ forks (design 011) */
+
+  // Design 011 §4.2 ③ / F7: a fork of the trunk session is a second child (`--resume <trunk id> --fork-session`) whose handshake (init
+  // frame, exit, or quiet window) is the open's verdict; the table, the fork's `BackendSession` and its teardown live in `./fork.ts` over
+  // this module's `startChild`.
+  const forks = createForkSessions({
+    log, bindings, knownSession: options.knownSession, startChild, remember: (operationId, text) => {
+      if (outputs.size >= LIMITS.globalPendingTurnsMax) outputs.delete(outputs.keys().next().value as string)
+      outputs.set(operationId, text)
+    },
+    personaOf: async (target) => {
+      const soul = await options.readSoul(target.botId)
+      const memory = options.readMemory === undefined ? '' : await options.readMemory(target.botId)
+      return personaPrompt({ soul, memory, botName: target.botName, botId: target.botId, cli: cliFor(target.botId) })
+    },
+    sleep, teardownWaitMs, forkHandshakeMs: limits.forkHandshakeMs, isUnloaded: () => unloaded,
+  })
 
   /* ------------------------------------------------------------------ worker = one long turn */
 
@@ -1310,6 +1417,15 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     readonly task: string
     readonly coalescer: ProgressCoalescer
     readonly redact: (text: string) => string
+    /** Design 010 R2: the session the child was spawned with `--resume` for (its stdin message names it); undefined = a fresh child. */
+    readonly sessionId: string | undefined
+    /**
+     * Design 010 R3: the root `system/init` frame's session id (the same K4 guard as the turn path: an init after the abort belongs
+     * to a child being torn down and is not reported). `onResumeMissed`: the CLI's own "No conversation found" result before any
+     * init (R2) — the resume verdict `openWorker` waits for.
+     */
+    readonly onInit?: ((sessionId: string) => void) | undefined
+    readonly onResumeMissed?: (() => void) | undefined
   }): Promise<BackendStatus | undefined> {
     const { botId, child, kind } = context
     let terminating: Promise<Error[]> | undefined
@@ -1325,7 +1441,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     try {
       if (child.stdin === undefined || child.stdout === undefined) throw new TurnFailed('subprocess implementation dropped a piped protocol stream')
       child.stdin.on('error', (error: Error) => { log('backend.stdinFailed', { botId, reason: context.redact(causeOf(error)) }) })
-      const state = { result: undefined as Record<string, unknown> | undefined, badConsecutive: 0, failure: undefined as Error | undefined }
+      const state = { result: undefined as Record<string, unknown> | undefined, badConsecutive: 0, failure: undefined as Error | undefined, sawInit: false }
       const countBad = (message: string): boolean => {
         state.badConsecutive += 1
         log('backend.badFrame', { botId, kind, message: context.redact(message), consecutive: state.badConsecutive })
@@ -1347,6 +1463,15 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           }
           if (!isRecord(frame)) return countBad('a frame is not a JSON object')
           state.badConsecutive = 0
+          // Design 010 R3: the worker path keeps the init frame's session id the way the turn path does (K4 guard), so a later round can resume this worker.
+          if (frame.type === 'system' && frame.subtype === 'init' && isRootFrame(frame) && !live.controller.signal.aborted) {
+            if (typeof frame.session_id === 'string' && frame.session_id.length > 0) {
+              state.sawInit = true
+              context.onInit?.(frame.session_id)
+            }
+          }
+          // Design 010 R2 (L29): a `--resume` whose transcript is gone ends the way the turn path's does (no init, `RESUME_NOT_FOUND`) — the resume verdict.
+          if (frame.type === 'result' && isRootFrame(frame) && !state.sawInit && JSON.stringify(frame.errors ?? '').includes(RESUME_NOT_FOUND)) context.onResumeMissed?.()
           // Every text that reaches the room as a card goes through the redactor first: the worker may echo its token into its narration or a failed command.
           for (const text of workerProgressLines(frame, limits.workerProgressMaxChars)) context.coalescer.push(context.redact(text))
           if (frame.type === 'result' && isRootFrame(frame)) {
@@ -1361,8 +1486,9 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         // A stdout destroyed by a cancel is expected; anything else is the run's failure.
         if (!live.controller.signal.aborted && state.failure === undefined) state.failure = toError(error)
       })
-      // The task is the one message of this child, then EOF: the worker runs its turn and exits (print.ts:4346-4362).
-      child.stdin.write(`${JSON.stringify(userMessage(context.task, undefined))}\n`)
+      // The task is the one message of this child, then EOF: the worker runs its turn and exits (print.ts:4346-4362). A resumed
+      // child's message names its session, as the turn path's does (R2).
+      child.stdin.write(`${JSON.stringify(userMessage(context.task, context.sessionId))}\n`)
       child.stdin.end()
       const end = await Promise.race([
         reading.then(async (): Promise<{ readonly kind: 'read'; readonly exit: SubprocessOutcomeLike | undefined }> => {
@@ -1488,6 +1614,14 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       if (agent.command.trim().length === 0) throw new BackendOpenError('config', false, `bot ${botId} has an empty ${agent.kind} command`)
       // Design 003 N2: the bot's session of this room; another room has its own process.
       const key = sessionKey(botId, input.roomId)
+      // Design 011 §4.2 ③: a fork is opened off the trunk binding — never the trunk itself (its in-flight guard is not consulted), and
+      // L20: a cwd other than the trunk's is refused for good (a fork across cwds exits 1 in the CLI, F7).
+      if (input.fork !== undefined) {
+        const trunk = bindings.get(key)
+        if (trunk === undefined) throw new BackendOpenError('config', false, `bot ${botId} has no live ${kinds.join(' / ')} session in room ${input.roomId ?? '(none)'} to fork`)
+        if (input.cwd !== undefined && input.cwd !== trunk.cwd) throw new BackendOpenError('config', false, `a fork of bot ${botId} must run on the trunk session's cwd ${trunk.cwd}, not ${input.cwd}`)
+        return await forks.open(trunk, sink, input.fork.turnOpId)
+      }
       const existing = bindings.get(key)
       if (existing !== undefined) {
         // The bot's command / args / cwd may have been edited since the first open.
@@ -1537,91 +1671,162 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       // dispose() only ends the workers already in the map; an open that crossed the mkdir await while the plugin was
       // unloading must not spawn now (nothing would ever end that child). From here to `workers.set` there is no await.
       if (unloaded) throw new BackendOpenError('config', false, `the ${agent.kind} backend is disposed`)
-      // One token for this child only: bound to the bot and the dispatch, revoked when the child exits.
-      const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId }, options.issueToken)
-      const redact = redactor(spawned.token)
-      // B: the worker gets the prompt channel too (its token names the dispatch, so a request is known to be a worker's).
-      const channel = await preparePromptChannel({ botId, kind: agent.kind as ClaudeStreamJsonKind, dispatchId }, spawned)
-      // The channel's awaits are the window an unload can cross: nothing may spawn after it (nothing would end that child).
-      if (unloaded) {
-        revoke(spawned.token)
-        await removePromptChannel(botId, channel)
-        throw new BackendOpenError('config', false, `the ${agent.kind} backend is disposed`)
+      // Checked above; bound here because the spawn happens inside a nested closure, which the narrowing does not reach.
+      const spawn = options.spawn
+      /** R2 / R3: the report to `host/dispatch` — the mode that ran and the session id when there is one; a throwing sink-side callback is the log's, never the open's. */
+      const report = (session: { readonly mode: 'resume' | 'fresh'; readonly sessionId: string | undefined }): void => {
+        try { worker.onSession?.(session) } catch (error) { log('worker.sessionReportFailed', { botId, dispatchId, reason: causeOf(error) }) }
       }
-      const argv = buildStreamJsonArgs({
-        command: agent.command, userArgs: agent.args, sessionId: undefined, worker: true, promptConfig: channel?.configPath,
-        persona: workerPrompt({ botName: bot.name, worktreePath: worker.worktreePath, cliPath: options.cliPath, dispatchId }),
-        // B: the room level is the room the dispatch was started in (`WorkerInput.roomId`).
-        permission: permissionFor(botId, agent.kind, worker.roomId),
-        onDrop: (flag) => { log('backend.ownedFlagDropped', { botId, kind: agent.kind, flag }) },
-        onKeep: (flag, of) => { log('backend.ownedFlagKeptAsValue', { botId, kind: agent.kind, flag, of }) },
-      })
-      let child: SubprocessHandleLike
-      try {
-        child = options.spawn({ argv, cwd: worker.worktreePath, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }, graceMs: limits.terminateGraceMs, env: spawned.env })
-      } catch (error) {
-        revoke(spawned.token)
-        await removePromptChannel(botId, channel)
-        throw new BackendOpenError('spawn', true, redact(causeOf(error)))
-      }
-      void child.done.then(() => revoke(spawned.token), () => revoke(spawned.token))
-      const controller = new AbortController()
-      const settled = Promise.withResolvers<void>()
-      const endedQueue = Promise.withResolvers<void>()
-      const prompts: PromptQueue = { pending: new Map(), ended: endedQueue.promise, redact, end: () => { endedQueue.resolve() } }
-      const coalescer = createProgressCoalescer({
-        emit: (step) => worker.sink.onProgress(step),
-        minIntervalMs: limits.workerProgressMinIntervalMs,
-        maxChars: limits.workerProgressMaxChars,
-        maxSteps: limits.maxProgressPerWorker,
-        maxBytes: progressByteBudget(worker.task, limits),
-        now,
-        onDropped: (reason) => { log('worker.progressDropped', { botId, dispatchId, reason: redact(reason) }) },
-      })
-      const live: WorkerLive = { botId, controller, settled: settled.promise, prompts, kind: agent.kind as ClaudeStreamJsonKind, sink: worker.sink }
-      let ended = false
-      const finish = async (status: BackendStatus | undefined): Promise<void> => {
-        if (ended) return
-        ended = true
-        clearTimeout(timer)
-        // B: the run is over — every pending permission request settles with a deny, and the config file (with the token) goes.
-        prompts.end()
-        await removePromptChannel(botId, channel)
-        // The last lines reach the card before the status settles it (host/dispatch flushes its own buffer the same way).
-        await coalescer.flush()
-        workers.delete(dispatchId)
-        if (status !== undefined) {
-          try { worker.sink.onStatus(status) } catch (error) { log('worker.statusFailed', { botId, dispatchId, reason: redact(causeOf(error)) }) }
+      /** What the open learns about a `--resume` child: its init (resumed, with the id), or anything else (missed, with why when the child said). */
+      type ResumeVerdict = { readonly kind: 'resumed'; readonly sessionId: string } | { readonly kind: 'missed'; readonly reason: string | undefined }
+      /**
+       * One child of the round: its own token, prompt channel, run and teardown (design 010 R2). `attempt` marks a resume
+       * attempt whose resume has not taken yet: a missed or verdict-less attempt is cancelled by the open and its end is the
+       * open's verdict, not the dispatch's (its "No conversation found" error status must not settle the round). The attempt
+       * whose resume took is the child that runs the round, and from then on its end reaches host/dispatch like any child's (F14).
+       */
+      const spawnWorkerChild = async (parts: { readonly sessionId: string | undefined; readonly task: string; readonly attempt: boolean }): Promise<{
+        readonly session: WorkerSession
+        readonly verdict: Promise<ResumeVerdict>
+      }> => {
+        // One token for this child only: bound to the bot and the dispatch, revoked when the child exits.
+        const spawned = spawnEnvOf(options.env, CLI_ENV, { botId, dispatchId }, options.issueToken)
+        const redact = redactor(spawned.token)
+        // B: the worker gets the prompt channel too (its token names the dispatch, so a request is known to be a worker's).
+        const channel = await preparePromptChannel({ botId, kind: agent.kind as ClaudeStreamJsonKind, dispatchId }, spawned)
+        // The channel's awaits are the window an unload can cross: nothing may spawn after it (nothing would end that child).
+        if (unloaded) {
+          revoke(spawned.token)
+          await removePromptChannel(botId, channel)
+          throw new BackendOpenError('config', false, `the ${agent.kind} backend is disposed`)
         }
-        settled.resolve()
-      }
-      // F12 in the adapter too, like cli-acp and dsh-agent: host/dispatch owns the budget and the settlement, this only ends the
-      // child at the same point — the abort is never reported (the run then returns undefined).
-      const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)
-      timer.unref?.()
-      workers.set(dispatchId, live)
-      log('worker.open', { botId, kind: agent.kind, dispatchId })
-      void (async () => {
-        let status: BackendStatus | undefined
+        const argv = buildStreamJsonArgs({
+          command: agent.command, userArgs: agent.args, sessionId: parts.sessionId, worker: true, promptConfig: channel?.configPath,
+          persona: workerPrompt({ botName: bot.name, worktreePath: worker.worktreePath, cliPath: options.cliPath, dispatchId }),
+          // B: the room level is the room the dispatch was started in (`WorkerInput.roomId`).
+          permission: permissionFor(botId, agent.kind, worker.roomId),
+          onDrop: (flag) => { log('backend.ownedFlagDropped', { botId, kind: agent.kind, flag }) },
+          onKeep: (flag, of) => { log('backend.ownedFlagKeptAsValue', { botId, kind: agent.kind, flag, of }) },
+        })
+        let child: SubprocessHandleLike
         try {
-          status = await runWorkerChild(live, { botId, kind: agent.kind as ClaudeStreamJsonKind, command: agent.command, child, task: worker.task, coalescer, redact })
+          child = spawn({ argv, cwd: worker.worktreePath, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }, graceMs: limits.terminateGraceMs, env: spawned.env })
         } catch (error) {
-          // A `TurnFailed` carries its own text (`TurnFailed: …` is only the Error wrapper's prefix).
-          const reason = error instanceof TurnFailed ? error.reason : causeOf(error)
-          log('worker.failed', { botId, dispatchId, reason: redact(reason) })
-          status = controller.signal.aborted ? undefined : { kind: 'error', reason: redact(reason) }
-        } finally {
-          await finish(status)
+          revoke(spawned.token)
+          await removePromptChannel(botId, channel)
+          throw new BackendOpenError('spawn', true, redact(causeOf(error)))
         }
-      })()
-      return {
-        async cancel(cause) {
+        void child.done.then(() => revoke(spawned.token), () => revoke(spawned.token))
+        const controller = new AbortController()
+        const settled = Promise.withResolvers<void>()
+        const endedQueue = Promise.withResolvers<void>()
+        const prompts: PromptQueue = { pending: new Map(), ended: endedQueue.promise, redact, end: () => { endedQueue.resolve() } }
+        const coalescer = createProgressCoalescer({
+          emit: (step) => worker.sink.onProgress(step),
+          minIntervalMs: limits.workerProgressMinIntervalMs,
+          maxChars: limits.workerProgressMaxChars,
+          maxSteps: limits.maxProgressPerWorker,
+          maxBytes: progressByteBudget(parts.task, limits),
+          now,
+          onDropped: (reason) => { log('worker.progressDropped', { botId, dispatchId, reason: redact(reason) }) },
+        })
+        const live: WorkerLive = { botId, controller, settled: settled.promise, prompts, kind: agent.kind as ClaudeStreamJsonKind, sink: worker.sink }
+        let ended = false
+        // Set with the resumed verdict: the attempt is the round's child from then on, so its end is reported (F14).
+        let resumed = false
+        const finish = async (status: BackendStatus | undefined): Promise<void> => {
+          if (ended) return
+          ended = true
           clearTimeout(timer)
-          controller.abort(new TurnCancelled(cause))
-          // The run resolves after the child's teardown (bounded by the SIGKILL escalation), so a cancel outlives the child.
-          await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
-        },
+          // B: the run is over — every pending permission request settles with a deny, and the config file (with the token) goes.
+          prompts.end()
+          await removePromptChannel(botId, channel)
+          // The last lines reach the card before the status settles it (host/dispatch flushes its own buffer the same way).
+          await coalescer.flush()
+          // By identity: a cancelled attempt whose finish outlived the open's bounded wait must not remove the fresh child that took its place.
+          if (workers.get(dispatchId) === live) workers.delete(dispatchId)
+          if (parts.attempt && !resumed) {
+            // An attempt that ended without a verdict (a bad flag, an auth error, a crash before its init) is a missed resume now —
+            // the open's bound stays for a CLI that hangs (L34).
+            give({ kind: 'missed', reason: status === undefined ? undefined : status.kind === 'error' ? status.reason : 'the CLI ended its turn without an init frame' })
+          } else if (status !== undefined) {
+            try { worker.sink.onStatus(status) } catch (error) { log('worker.statusFailed', { botId, dispatchId, reason: redact(causeOf(error)) }) }
+          }
+          settled.resolve()
+        }
+        // F12 in the adapter too, like cli-acp and dsh-agent: host/dispatch owns the budget and the settlement, this only ends the
+        // child at the same point — the abort is never reported (the run then returns undefined).
+        const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)
+        timer.unref?.()
+        workers.set(dispatchId, live)
+        log('worker.open', { botId, kind: agent.kind, dispatchId, ...(parts.sessionId === undefined ? {} : { resumeAttempt: true }) })
+        // R2: a resume attempt resolves its verdict on the first init (resumed) or the CLI's own "no conversation found" result; a
+        // fresh child reports its id as it lands (R3) — possibly after the open returned.
+        const verdict = Promise.withResolvers<ResumeVerdict>()
+        let verdictGiven = false
+        const give = (value: ResumeVerdict): void => {
+          if (verdictGiven) return
+          verdictGiven = true
+          verdict.resolve(value)
+        }
+        void (async () => {
+          let status: BackendStatus | undefined
+          try {
+            status = await runWorkerChild(live, {
+              botId, kind: agent.kind as ClaudeStreamJsonKind, command: agent.command, child, task: parts.task, coalescer, redact, sessionId: parts.sessionId,
+              onInit: (sessionId) => {
+                if (!parts.attempt) { report({ mode: 'fresh', sessionId }); return }
+                resumed = true
+                give({ kind: 'resumed', sessionId })
+              },
+              onResumeMissed: () => { if (parts.attempt) give({ kind: 'missed', reason: undefined }) },
+            })
+          } catch (error) {
+            // A `TurnFailed` carries its own text (`TurnFailed: …` is only the Error wrapper's prefix).
+            const reason = error instanceof TurnFailed ? error.reason : causeOf(error)
+            log('worker.failed', { botId, dispatchId, reason: redact(reason) })
+            status = controller.signal.aborted ? undefined : { kind: 'error', reason: redact(reason) }
+          } finally {
+            await finish(status)
+          }
+        })()
+        return {
+          session: {
+            async cancel(cause) {
+              clearTimeout(timer)
+              controller.abort(new TurnCancelled(cause))
+              // The run resolves after the child's teardown (bounded by the SIGKILL escalation), so a cancel outlives the child.
+              await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
+            },
+            // Design 010 L13: `finish` resolves it after the child's teardown, so a follow-up round waits for the real end.
+            ended: live.settled,
+          },
+          verdict: verdict.promise,
+        }
       }
+      const resumeSessionId = worker.resumeSessionId
+      if (resumeSessionId !== undefined) {
+        const attempt = await spawnWorkerChild({ sessionId: resumeSessionId, task: worker.task, attempt: true })
+        // L34: a CLI that boots slowly (or never) gives no verdict — bounded like the host's retire wait, and none counts as a failed resume.
+        const verdict = await Promise.race([attempt.verdict, sleep(limits.workerRetireWaitMs).then(() => undefined)])
+        if (verdict?.kind === 'resumed') {
+          report({ mode: 'resume', sessionId: verdict.sessionId })
+          // The attempt is the round's child: its end (idle without a report, a crash) is host/dispatch's to settle (F14).
+          return attempt.session
+        }
+        log('backend.resumeFallback', {
+          botId, kind: agent.kind, dispatchId,
+          reason: verdict === undefined ? `no verdict within ${String(limits.workerRetireWaitMs)} ms` : verdict.reason ?? 'No conversation found with session ID',
+        })
+        // The attempt's child is ended before the fresh one spawns; the wait is bounded (an unkillable child is the OS's), and
+        // `finish` removes its map entry by identity, so a late finish never removes the fresh child's.
+        await attempt.session.cancel('resume fallback')
+        if (unloaded) throw new BackendOpenError('config', false, `the ${agent.kind} backend is disposed`)
+      }
+      // R3: a fresh child's id arrives with its init frame and is reported then; the mode is the host's before the open returns.
+      report({ mode: 'fresh', sessionId: undefined })
+      const fresh = await spawnWorkerChild({ sessionId: undefined, task: resumeSessionId === undefined ? worker.task : worker.freshBrief ?? worker.task, attempt: false })
+      return fresh.session
     },
 
     async probeReply(_bot, operationId): Promise<ProbeReply> {
@@ -1630,7 +1835,19 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       return text === undefined ? { kind: 'unreadable' } : { kind: 'text', text }
     },
 
+    canFork: (botId, roomId) => forks.canFork(botId, roomId),
+    forkReady: (botId, roomId) => forks.forkReady(botId, roomId),
+
     async prompt(botId, request) {
+      // Design 011 N6: the token names a fork turn → that fork's child is asking; the room's trunk queue would attach the card to the trunk's turn.
+      if (request.dispatchId === undefined && request.turnOpId !== undefined) {
+        const fork = forks.bindingOf(request.turnOpId)
+        // No live fork (not yet spawned, ended, cancelled): nothing can show a card for it — denied, never a default allow.
+        if (fork === undefined) return denyReply('no fork turn of this bot is running')
+        const queue = fork.prompts
+        if (queue === undefined) return denyReply(`no ${fork.kind} fork turn of this bot is running`)
+        return raiseOnce({ botId, kind: fork.kind, sink: fork.sink, redact: queue.redact, operationId: fork.operationId, dispatchId: undefined }, queue, request)
+      }
       // B: the token names a dispatch → the worker's child is asking; the turn's tables are never consulted for it.
       if (request.dispatchId !== undefined) {
         const live = workers.get(request.dispatchId)
@@ -1658,6 +1875,9 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
         await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
         if (workers.has(dispatchId)) log('worker.disposeIncomplete', { dispatchId })
       }))
+      // Design 011: a fork's child is neither the trunk's nor in the bindings table — ended like the workers, before the trunks. Its
+      // teardown failures are reported where they happen (`backend.teardownFailed`), not aggregated here.
+      await forks.abortAll('plugin disposed')
       for (const target of [...bindings.values()]) {
         target.inflight?.abort('plugin disposed')
         if (target.settled !== undefined) await Promise.race([target.settled, sleep(teardownWaitMs + 50)])
@@ -1677,6 +1897,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           await Promise.race([live.settled, sleep(teardownWaitMs + 50)])
           if (workers.has(dispatchId)) log('worker.disposeIncomplete', { dispatchId })
         }))
+        // Design 011: the bot's forks go the same way before its bindings (their children are their own).
+        await forks.abortBot(botId, 'bot removed')
         // The bot's bindings — one per room (design 003 N2): each in-flight turn ends as cancelled and its child
         // goes through the ladder (the token goes with the child's exit). An idle binding only leaves the table and drops its timer.
         for (const target of [...bindings.values()].filter((binding) => binding.botId === botId)) {
@@ -1693,6 +1915,8 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
 
     async disposeRoom(botId, roomId) {
       try {
+        // Design 011 (design 004 C3 / 002): the room's forks end with its trunk — a fork outliving its room would deliver into it.
+        await forks.abortRoom(botId, roomId, 'session closed')
         const target = bindings.get(sessionKey(botId, roomId))
         if (target === undefined) return
         target.inflight?.abort('session closed')

@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,9 +41,9 @@ function git(cwd: string, args: readonly string[]): Promise<string> {
   })
 }
 
-/** A real repository with one commit, isolated git identity and no global hooks. */
+/** A real repository with one commit, isolated git identity and no global hooks; a realpath (macOS's tmp is a symlink — `prepare` places worktrees under the realpath'ed main root, design 011 N12). */
 async function makeRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-bot-rooms-repo-'))
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-bot-rooms-repo-')))
   await git(dir, ['init', '-q'])
   await git(dir, ['-c', 'user.email=bot-rooms@test', '-c', 'user.name=bot-rooms', 'commit', '-q', '--allow-empty', '-m', 'init'])
   return dir
@@ -64,7 +64,7 @@ describe('S6 worker flow: dispatch → git worktree → cli-acp worker → CLI p
     }
     await app?.dispose()
     await storage?.close()
-    if (repo !== undefined) await rm(repo, { recursive: true, force: true })
+    if (repo !== undefined) await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   it('runs the whole chain', async () => {

@@ -8,19 +8,20 @@ import { describe, it } from 'node:test'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { createToolRegistrar, TOOL_LIMITS, type ShellRunner } from '../../host/tools/index.ts'
 import { createFakeFacade, captureScope, invoke, type Outcome } from './helpers.ts'
-import type { Dispatch } from '../../shared/domain/types.ts'
+import type { Dispatch, PreviousRound } from '../../shared/domain/types.ts'
 
 const running: Dispatch = {
   id: 'disp-1', roomId: 'room-1', botId: 'bot-1', itemId: 'item-1', repo: '/repo', task: 't', branch: 'bot-rooms/disp-1',
   worktreePath: '/repo/.agents/worktrees/disp-1', baseCommit: 'abc', state: 'running', worker: { pid: undefined, sessionId: 'sess-w' },
-  progressPostId: 'post-w', startedAt: 0, settledAt: undefined, reason: undefined,
+  progressPostId: 'post-w', startedAt: 0, settledAt: undefined, reason: undefined, followUpOf: undefined,
 }
 
-function rig(options: { readonly dispatch?: Dispatch; readonly report?: (args: readonly unknown[]) => Promise<void>; readonly shell?: ShellRunner } = {}) {
+function rig(options: { readonly dispatch?: Dispatch; readonly report?: (args: readonly unknown[]) => Promise<void>; readonly shell?: ShellRunner; readonly previousRound?: PreviousRound } = {}) {
   const fake = createFakeFacade((call) => {
     if (call.module === 'dispatch' && call.method === 'get') return options.dispatch ?? running
     if (call.module === 'dispatch' && call.method === 'report') return options.report === undefined ? Promise.resolve() : options.report(call.args)
     if (call.module === 'dispatch' && call.method === 'progress') return Promise.resolve()
+    if (call.module === 'dispatch' && call.method === 'previousRound') return Promise.resolve(options.previousRound)
     return Promise.resolve()
   })
   const shellCalls: Parameters<ShellRunner>[0][] = []
@@ -29,7 +30,7 @@ function rig(options: { readonly dispatch?: Dispatch; readonly report?: (args: r
   const scope = captureScope()
   registrar.register(scope.scope, 'bot-1', { sessionId: 'sess-w', workerDispatchId: 'disp-1' })
   const call = <T = unknown>(name: string, args: unknown): Promise<Outcome<T>> => invoke<T>(scope.definitions, name, args)
-  return { call, calls: fake.calls, shellCalls, registrar }
+  return { call, calls: fake.calls, shellCalls, registrar, definitions: scope.definitions }
 }
 
 const text = (outcome: Outcome<unknown>): string => {
@@ -110,6 +111,44 @@ describe('worker tools', () => {
     const r = rig()
     assert.equal((await r.call('bot-rooms_progress_update', { step: 'step 1', dispatch_id: 'other' })).ok, true)
     assert.deepEqual(r.calls.find((call) => call.method === 'progress')?.args, ['disp-1', { at: 5, text: 'step 1' }])
+  })
+})
+
+describe('worker tools · worker_prev_round (design 010 S3)', () => {
+  const previous: PreviousRound = {
+    round: 1, task: 'fix the flaky test', state: 'failed', report: 'tests still red', lastSteps: ['step 1', 'step 2'],
+    commits: ['abc123 fix the footer', 'def456 add a test'], branch: 'bot-rooms/disp-0', baseCommit: 'abc',
+  }
+
+  it('reads the previous round of the bound dispatch: no arguments, and any dispatch_id argument decides nothing', async () => {
+    const r = rig({ previousRound: previous })
+    const outcome = await r.call('bot-rooms_worker_prev_round', { dispatch_id: 'other', prev_dispatch_id: 'disp-9', bot_id: 'bot-2' })
+    assert.equal(outcome.ok, true)
+    if (outcome.ok) assert.deepEqual(outcome.value, { previous })
+    assert.deepEqual(r.calls.filter((call) => call.method === 'previousRound').map((call) => call.args), [['disp-1']])
+    // The host leaves a D4 cancel's reason out of the report; `undefined` is not a lossless JSON value, so the model reads null.
+    const d4 = rig({ previousRound: { ...previous, report: undefined } })
+    const cancelled = await d4.call<{ previous: { readonly report: string | null } }>('bot-rooms_worker_prev_round', {})
+    assert.equal(cancelled.ok && cancelled.value.previous.report, null)
+  })
+
+  it('the tool declares no parameter at all: the previous round is the scope binding\'s, so another lineage is unreachable', () => {
+    const tool = rig().definitions.get('bot-rooms_worker_prev_round')
+    assert.ok(tool !== undefined)
+    assert.deepEqual(Object.keys(tool.parameters.properties ?? {}), [])
+    assert.match(tool.description, /null when you are the first round/u)
+    assert.match(tool.description, /commits of the whole task/u)
+  })
+
+  it('a first round answers previous: null; a settled dispatch is refused (AlreadyReported) before the Facade is asked for a round', async () => {
+    const r = rig()
+    const outcome = await r.call('bot-rooms_worker_prev_round', {})
+    assert.equal(outcome.ok, true)
+    if (outcome.ok) assert.deepEqual(outcome.value, { previous: null })
+    assert.deepEqual(r.calls.filter((call) => call.method === 'previousRound').map((call) => call.args), [['disp-1']])
+    const done = rig({ dispatch: { ...running, state: 'succeeded' } })
+    assert.match(text(await done.call('bot-rooms_worker_prev_round', {})), /already reported/u)
+    assert.equal(done.calls.filter((call) => call.method === 'previousRound').length, 0)
   })
 })
 

@@ -11,7 +11,8 @@
  * composer); a post that quotes one shows the quote block. Design 004: the posts at or below the room's
  * clear point fold into one row above a divider (`./fold.ts`); a jump to a folded post unfolds it first.
  * Design 008: a running turn with an activity ring shows `TurnActivityRunning` instead of the placeholder,
- * and a reply / turn notice carries the turn's summary line (`./TurnActivity.tsx`).
+ * and a reply / turn notice carries the turn's summary line (`./TurnActivity.tsx`). Design 011 §4.5: a reserved turn
+ * waiting behind a busy trunk says why (`queuedReason`, `./activityModel.ts` `placeholderKeyOf`); the 「分叉 n」 badge is the activity head's.
  */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HoverCard, TextShimmer, Tooltip, UserMessageBubble, UserTextRun, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -22,10 +23,11 @@ import { NO_POSTS } from '../store/state.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
 import { groupWorkerApprovals } from '../cards/workerApprovals.ts'
+import { lineageIndexOf, type LineageIndex } from '../cards/workerLineage.ts'
 import { agentNameOf } from '../panel/agentDraft.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import { useToast } from '../panel/toast.tsx'
-import { createFailedTurnsIndex, NO_TURNS } from './activityModel.ts'
+import { createFailedTurnsIndex, NO_TURNS, placeholderKeyOf } from './activityModel.ts'
 import { foldPosts } from './fold.ts'
 import { quoteTargetOf, type QuoteTarget } from './quoteTarget.ts'
 import { noticeActionOf } from './noticeAction.ts'
@@ -57,6 +59,10 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
   // A worker's approval cards render inside that dispatch's progress card; the groups only change with what is rendered
   // (design 004 §4.5: a progress card in the fold takes its approvals with it instead of leaving them as rows).
   const groups = useMemo(() => groupWorkerApprovals(fold.visible), [fold.visible])
+  // Design 010: round / previous round of every worker card come from the room's dispatch records; the index is
+  // recomputed only when a dispatch write replaces the array, so `memo(Message)` keeps holding across activity pushes.
+  const dispatches = useClientState((state) => state.dispatches)
+  const lineage = useMemo(() => lineageIndexOf(dispatches), [dispatches])
   const markdownLabels = useMemo(() => roomMarkdownLabels(props.t), [props.t])
   useEffect(() => {
     // Only follow the stream when something new landed, not on every re-render.
@@ -104,7 +110,7 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
     const dispatchId = post.card?.type === 'worker' ? post.dispatchId : undefined
     const approvals = dispatchId === undefined ? undefined : groups.approvalsOf.get(dispatchId)
     const receipt = dispatchId === undefined ? undefined : groups.receiptOf.get(dispatchId)
-    return <Message key={post.id} post={post} approvals={approvals} receipt={receipt} failedTurns={failedByPost.get(post.id) ?? NO_TURNS} clearSeq={clearSeq} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
+    return <Message key={post.id} post={post} approvals={approvals} receipt={receipt} lineage={lineage} failedTurns={failedByPost.get(post.id) ?? NO_TURNS} clearSeq={clearSeq} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
   })
 
   return (
@@ -131,13 +137,13 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
         )}
       </ol>
       </RoomMarkdownProvider>
-      {/* Design 008 §4.3: a delivered turn with a ring shows the activity block; a reserved turn (a retry still carrying the previous attempt's frozen ring) and a turn whose backend sends no signal (F1) keep the placeholder. */}
+      {/* Design 008 §4.3: a delivered turn with a ring shows the activity block; a reserved turn (a retry still carrying the previous attempt's frozen ring) and a turn whose backend sends no signal (F1) keep the placeholder — which a reserved turn behind a busy trunk gets with its `queuedReason` (design 011 §4.5). */}
       {running.map((entry) => (entry.state === 'delivered' && entry.activity !== undefined
         ? <TurnActivityRunning key={entry.operationId} operationId={entry.operationId} name={nameOf(entry.botId)} t={props.t} />
         : (
           <div key={entry.operationId} className="br-thinking" data-bot-rooms-thinking={entry.botId}>
             <span className="br-ava br-ava--sm" style={{ background: bots.find((bot) => bot.id === entry.botId)?.avatarColor }}>{nameOf(entry.botId).slice(0, 1)}</span>
-            <TextShimmer active className="br-dim">{props.t('stream.thinking', { name: nameOf(entry.botId) })}</TextShimmer>
+            <TextShimmer active className="br-dim" data-bot-rooms-queued-reason={entry.queuedReason}>{props.t(placeholderKeyOf(entry), { name: nameOf(entry.botId) })}</TextShimmer>
           </div>
         )))}
       <div ref={bottom} />
@@ -147,7 +153,8 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
 
 /**
  * `memo` (design 008 §4.3): every prop is reference-stable across an activity push — `post` and `approvals`
- * come from the memoized fold, `failedTurns` from the stable index, `nameOf` / `labels` from `useMemo`, and
+ * come from the memoized fold, `failedTurns` from the stable index, `lineage` from the memoized dispatch index (design 010),
+ * `nameOf` / `labels` from `useMemo`, and
  * `retryable` is derived here from `clearSeq` — so a bot post's Markdown (itself unmemoized) does not re-render
  * once per second per running turn.
  */
@@ -157,6 +164,8 @@ const Message = memo(function Message(props: {
   readonly approvals: readonly PostDto[] | undefined
   /** For a worker card: the worker-failed system post nested into it (design 009 DW5); `undefined` otherwise. */
   readonly receipt: PostDto | undefined
+  /** For a worker card: the room's follow-up lineage index (design 010), the same reference for every card until a dispatch write. */
+  readonly lineage: LineageIndex
   /** Turns this post caused that ended `failed` / `unknown` (one retry each). */
   readonly failedTurns: readonly TurnBoardEntryDto[]
   /** The room's clear point seq (design 004 F13: a post at or below it gets no retry / retry-hand-off button — the host refuses those). */
@@ -182,7 +191,7 @@ const Message = memo(function Message(props: {
       <li className="br-msg br-msg--card" data-bot-rooms-post={post.id}>
         {post.card.type === 'approval' ? <ApprovalCard post={post} t={t} /> : null}
         {post.card.type === 'question' ? <QuestionCard post={post} t={t} /> : null}
-        {post.card.type === 'worker' ? <WorkerCard post={post} approvals={props.approvals} receipt={props.receipt} t={t} /> : null}
+        {post.card.type === 'worker' ? <WorkerCard post={post} approvals={props.approvals} receipt={props.receipt} lineage={props.lineage} t={t} /> : null}
         {/* A card is the bot's speech too (2026-12-18): a terminated worker card can be quoted like a reply. */}
         <QuoteRow target={target} roomId={post.roomId} store={props.store} t={t} />
       </li>

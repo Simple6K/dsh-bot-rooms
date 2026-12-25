@@ -23,7 +23,8 @@ const MESSAGES: Partial<Record<ErrorCode, (detail: string) => string>> = {
   BotNotFound: () => 'That bot does not exist.',
   ItemNotFound: () => 'No work item with that id exists.',
   ItemClosed: () => 'The work item is closed. A bot may reopen its own item only to planned or working, and never one a human canceled.',
-  NotOwner: () => 'Only the owner bot may change that work item.',
+  // One sentence for both sources: the item tools / `dispatch` (an item of another bot) and `dispatch_follow_up` (another bot's dispatch).
+  NotOwner: () => 'Only the owner bot may change that work item or follow up that dispatch.',
   ItemHasOpenWork: (detail) => `The work item still has open work (${detail}). Wait for the workers to finish, or ask the human to close it.`,
   AskClosed: () => 'The question is no longer open.',
   NotAddressee: () => 'That hand-off is addressed to another bot; only the addressee can answer it.',
@@ -32,6 +33,7 @@ const MESSAGES: Partial<Record<ErrorCode, (detail: string) => string>> = {
   AlreadyReported: () => 'This worker already reported; worker_done takes effect once per dispatch.',
   InvalidOutcome: () => 'outcome must be succeeded or failed.',
   TooManyWorkers: (detail) => `Too many workers are running (${detail}); wait for one to finish.`,
+  FollowUpLimit: (detail) => `This task has reached its round limit (${detail}); start a new task with bot-rooms_dispatch.`,
   NotYourRepo: (detail) => `repo must be the room's working directory or inside it, or one of your working directories or inside one (${detail}); omit it to use the room default.`,
   NoDefaultWorkingDir: () => 'No repo was given and the room has no default working directory; pass repo.',
   WorktreeFailed: (detail) => `git worktree failed: ${detail}`,

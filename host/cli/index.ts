@@ -15,10 +15,12 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { WebRoute, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { BotRoomsError, httpStatusOf } from '../../shared/protocol/errors.ts'
+import { roundOf } from '../../shared/domain/dispatch-lineage.ts'
 import { CLI_TOKEN_FILE, CLI_TOKEN_HEADER, parseCliRequest, type CliPromptReply } from '../../shared/protocol/cli.ts'
 import { CLI_PREFIX, LOG_PREFIX } from '../../shared/protocol/constants.ts'
 import { CLI_VERBS, type CliVerb } from '../../shared/protocol/routes.ts'
 import type { BotRoomsApp } from '../app/index.ts'
+import { WorktreeFailed } from '../ports.ts'
 import { itemToDto } from '../api/dto.ts'
 import { readBody, type ApiRequest, type ApiResponse } from '../api/routes.ts'
 import { resolveDshHome, type Env } from '../storage/dsh-home.ts'
@@ -75,6 +77,8 @@ export interface CliIdentity {
   readonly dispatchId: string | undefined
   /** The room of a turn session's process (design 003 N2): its prompt requests route back to that room's session. */
   readonly roomId?: string | undefined
+  /** Design 011 N6: the fork turn a process was opened for — its prompt requests reach that fork's own queue, never the trunk's. */
+  readonly turnOpId?: string | undefined
 }
 
 export interface CliIdentityRegistry {
@@ -121,9 +125,10 @@ export interface CliDispatcherDeps {
    * the pending turn raises the request on its sink and the Promise settles with the room's decision.
    * A worker token (bound to a dispatch) names its dispatch in `request.dispatchId`: the backend then routes to
    * the worker's running child (a question is denied, a permission request becomes a card on the dispatch).
+   * Design 011 N6: a fork child's token names its turn in `request.turnOpId`, and the backend routes to that fork's queue.
    * Absent → the verb answers `BackendUnavailable` (no external CLI backend is running).
    */
-  readonly prompt?: ((botId: string, request: { readonly toolName: string; readonly input: Readonly<Record<string, unknown>>; readonly toolUseId: string | undefined; readonly dispatchId: string | undefined; readonly roomId: string | undefined }) => Promise<CliPromptReply>) | undefined
+  readonly prompt?: ((botId: string, request: { readonly toolName: string; readonly input: Readonly<Record<string, unknown>>; readonly toolUseId: string | undefined; readonly dispatchId: string | undefined; readonly roomId: string | undefined; readonly turnOpId: string | undefined }) => Promise<CliPromptReply>) | undefined
   readonly now?: (() => number) | undefined
 }
 
@@ -192,7 +197,7 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         // S2: only a subprocess token (bound to a bot, or to a worker's dispatch) may ask — the global token is the local user and has nothing to answer for.
         if (identity === undefined) throw new BotRoomsError('unauthorized', 'the prompt verb needs a subprocess token')
         if (deps.prompt === undefined) throw new BotRoomsError('BackendUnavailable', 'no claude-code / ccb-dev backend is running')
-        return await deps.prompt(identity.botId, { toolName: request.tool_name, input: request.input, toolUseId: request.tool_use_id, dispatchId: identity.dispatchId, roomId: identity.roomId })
+        return await deps.prompt(identity.botId, { toolName: request.tool_name, input: request.input, toolUseId: request.tool_use_id, dispatchId: identity.dispatchId, roomId: identity.roomId, turnOpId: identity.turnOpId })
       }
       case 'dispatch': {
         // A worker does not dispatch workers: its token is bound to a dispatch and is refused here, before any Facade call.
@@ -208,6 +213,17 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         })
         return { dispatchId: started.id, roomId: started.roomId, branch: started.branch, worktreePath: started.worktreePath, state: started.state }
       }
+      case 'dispatch-follow-up': {
+        // A worker does not follow up on workers either (design 010 N6): refused before any Facade call, like `dispatch`.
+        if (identity?.dispatchId !== undefined) throw new BotRoomsError('unauthorized', 'a worker token cannot follow up a dispatch')
+        const opened = await facade.dispatch.followUp(asBot(request.botId), { dispatchId: request.dispatchId, revision: request.revision, mode: request.mode })
+        // The round is derived from the stored chain (N7): the Dispatch carries `followUpOf`, never a counter. `mode` (R2) is the
+        // one that ran: a `resume` whose session could not be restored answers `fresh`.
+        return { dispatchId: opened.dispatch.id, round: roundOf((id) => app.storage.dispatches.get(id), opened.dispatch.id) ?? 1, branch: opened.dispatch.branch, state: opened.dispatch.state, mode: opened.mode }
+      }
+      case 'prev-round':
+        // Design 010 §4.2: the body may only repeat the token's own dispatch; the previous round is read from its `followUpOf`.
+        return (await facade.dispatch.previousRound(asWorker(request.dispatchId))) ?? null
     }
   }
 }
@@ -272,6 +288,13 @@ export function registerCliRoutes(webServer: Pick<WebServer, 'register'>, deps: 
         const status = error.code === 'unauthorized' ? 403 : httpStatusOf(error.code)
         if (status >= 500 || status === 403) log(`${CLI_LOG_PREFIX}failed`, { verb, code: error.code, message: error.message })
         send(res, status, { ok: false, code: error.code, message: error.message })
+        return
+      }
+      // `WorktreeFailed` is a plain Error (host/ports.ts), not a BotRoomsError: without this branch a bot whose room
+      // directory is not a git repository only ever sees `internal` and cannot tell what to fix (real-machine 2026-12-23).
+      if (error instanceof WorktreeFailed) {
+        log(`${CLI_LOG_PREFIX}failed`, { verb, code: 'WorktreeFailed', message: error.stderr })
+        send(res, httpStatusOf('WorktreeFailed'), { ok: false, code: 'WorktreeFailed', message: error.stderr || error.message })
         return
       }
       log(`${CLI_LOG_PREFIX}failed`, { verb, code: 'internal', message: String(error) })

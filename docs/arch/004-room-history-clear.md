@@ -111,6 +111,7 @@
 C1 requireRoom(roomId)                                  缺失 → RoomNotFound 404
 C2 await turns.cancelRoom(roomId, 'history cleared')   dropQueued → abort 已投递 → 逐个 settle(cancelled)
 C3 await turns.forgetRoom(roomId)                      缓存会话 disposeRoom；删 backends 行 sessions[] 该房间项
+   （设计 011 修订，§4.4：disposeRoom 连分叉一起关；条目带 worktreePath 时，行写成功之后再 git worktree remove 该目录——目录删、分支留；失败只记 session.worktreeRemoveFailed。C2 的 cancelRoom 同样结算该房间的分叉回合）
    for botId of memberIds: await turns.forgetSession(botId, roomId)   兜住「行里有、缓存里没有」；行写失败按存储预算重试后**抛出**（#7，2026-12-21）
 C3.5 await svc.dispatch.cancelRoom(roomId)              正在跑的 worker 取消、其审批卡 cancelled（删房间 R4 同法）；派工记录不删
 C4 seq 不在链外读：在 C5 的写链内取 storage.posts.lastSeq(roomId)   清空不走执行器，C2–C5 之间执行器仍可落帖

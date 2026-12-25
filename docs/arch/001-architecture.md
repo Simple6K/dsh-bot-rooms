@@ -287,7 +287,7 @@ Bot / Room 字段（决定 11 / 12 / 13 的落点）：
 | # | 不变量 | 守在哪 |
 |---|---|---|
 | I1 | 帖子 `seq` 在房间内严格单调、无空洞 | `rooms` 执行器内分配，`posts.append` 落盘 |
-| I2 | 一个 bot 同一时刻 ≤ 1 个 `delivered` 回合 | `turns` 独占内存 `Map<botId, operationId>`；唯一入口 `turns.acquireSlot(botId)` |
+| I2 | 一个 bot 同一时刻 ≤ 1 个 `delivered` 回合（**设计 003 修订**：每 (bot, 房间) ≤ 1；**设计 011 修订**：≤ 1 个 delivered **主线**回合 + ≤ `turns.maxForks` 个 delivered **分叉**回合——主线忙时来的触发从主线会话分叉、并行跑、随回合结束；线别只在内存，回合记录不变，`011-…md` N1–N3、`DECISIONS.md` M） | `turns` 独占内存 `Map<botId, operationId>`；唯一入口 `turns.acquireSlot(botId)`（011 后：`slots` 只守主线，分叉在同键的 `forks` 表，判定只在 `pump`） |
 | I3 | operationId 由 trigger 派生且唯一：post → `turn:<postId>:<botId>`；handoff / handoff_result → `turn:mail:<mailId>`；wake → `turn:wake:<eventId>:<botId>` | `turns.reserve` 先查后写 |
 | I4 | 同一 `contextVersion` 内补课快照只读；重放复用；人重试才重建并 `+1` | `Turn.context` 无 setter |
 | I5 | 一帖最多触发一次交接判定（`Turn.handoffEvaluated` 只 false → true，commit 时置）；`handedTo` 只增不减；所有目标 reserve 成功后才写 `handedTo`；`handoff_result` 唤醒的回合 `handoffEvaluated` 预置 true（不得再交接）；深度 > 3 不交接；`done` 且 `handoffEvaluated=false` 的回合由 `handoff-eval` 命令重跑判定，重跑幂等（I3） | `rooms` 执行器编排；写入经 `Facade.turns.markHanded`（turns 写自己的表） |
@@ -488,7 +488,7 @@ L4 → L3 的订阅边（非 import 环）：`api` 在 `apply` 时调 `Facade.tu
 | 受众中含 `paused` bot | 剔除 | 提示「X 已暂停」；剔除后为空 → 只落帖 |
 
 并行回合的约束（决定 10）：
-- 每 bot 同一时刻 ≤ 1 个 `delivered` 回合（I2）。同一 bot 被两帖先后 `@` → 第二回合留在 FIFO。
+- 每 bot 同一时刻 ≤ 1 个 `delivered` 回合（I2；设计 003 收窄到每 (bot, 房间)）。同一 bot 被两帖先后 `@` → 第二回合留在 FIFO。**设计 011 修订**：主线忙且后端能分叉时，第二回合是主线的**分叉**（并行、各自回复），只有线数已满 / 后端不能分叉 / 主线会话未就绪时才留在 FIFO。
 - 各回合的补课快照在同一 1.5 步冻结，**只含该帖之前的房间增量**；同一帖其它 bot 的本轮回复不在其中，由下一轮补课（已知限制）。
 - 回合落帖顺序 = 各 bot 完成顺序，不做排序；消息流按 `seq` 显示。
 

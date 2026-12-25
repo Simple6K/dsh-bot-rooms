@@ -159,7 +159,7 @@ PostsFacade.removeRoom(roomId: string): Promise<number>
 |---|---|---|
 | R1 | `requireRoom` | 不存在 → 404 |
 | R2 | **删 rooms 行** | 提交点。此后 `reserve` 必拒。`host/turns/index.ts:403,548` |
-| R3 | `turns.cancelRoom` | reserved → settle cancelled。delivered → abort 后**直接 settle** |
+| R3 | `turns.cancelRoom` | reserved → settle cancelled。delivered → abort 后**直接 settle**（**设计 011 修订**：delivered 的**分叉**回合一并 abort + settle，分叉会话随适配器 `disposeRoom` 关掉；该房间每个会话的工作副本目录在 `backends` 行条目删掉**之后** `git worktree remove`——目录删、分支留。`011-…md` L8 / §4.4） |
 | R4 | `dispatch.cancelRoom` | 对 running 逐个 `cancel`。`host/dispatch/index.ts:386` |
 | R5 | 删从属记录 | items → dispatches → turns → mails → 帖子块 |
 | R6 | 清内存 | index / lastRead / executors / replyOf / questionCards。`host/rooms/index.ts:104-111` |
@@ -181,6 +181,8 @@ PostsFacade.removeRoom(roomId: string): Promise<number>
 | B3 | `turns.cancelBot`、`dispatch.cancelBot`。它们所在房间仍存在，会写一条「已取消」帖 |
 | B4 | `backends.forgetBot`：杀进程 / 销毁 agent / 吊销 token |
 | R4' | 删 allowlist、backends 行。`turns.forgetBot` 关会话、清记忆队列 |
+
+**设计 011 修订（B4 / R4' 的次序，`011-…md` §4.4「删 bot」）**：`afterRemove` 改为 `turns.forgetBot` **先于** `backends.forgetBot`——前者按**行**（`backends` 行的每个 `sessions[]` 条目的 `worktreePath`，被名额驱逐、不在缓存的会话也包括）删掉该 bot 的每个会话工作副本目录，所以行必须还在；后者再删整行。`turns.forgetBot` 只遍历 `sessions` 缓存的老写法不够（N7：驱逐的会话 id 与副本都留）。
 | B5 | 家目录不动。`host/storage/home.ts:127` 继续不接 |
 
 ### 启动清孤儿（`host/app/index.ts` recover 第 0 步）
@@ -189,6 +191,7 @@ PostsFacade.removeRoom(roomId: string): Promise<number>
 - 房间集合 = rooms 表。扫 turns / mails / items / dispatches / posts 块键。
 - bot 集合同理，扫 allowlist、backends。
 - 顺手修掉现状已有的孤儿风险。`host/turns/index.ts:712-741`
+- **设计 011 修订（`011-…md` §4.4，次序固定）**：① 「backend sessions」步删条目**之前**先按该条目的 `worktreePath` 删副本目录（房间已删 / 非成员的会话副本由此清）；② 孤儿 bot 行在 `backends.forgetBot` **之前**先删它每个条目的副本目录；③ **之后**新的一步「worktrees」收崩在 `prepare` 与 `onSession` 写行之间的孤儿（行里没有条目，① ② 都不认识它）：对每个仍在的房间取 `repoRootOf(base)`（realpath 去重，同一仓库只 `git worktree list` 一次），路径在该仓库 `.agents/worktrees/bot-rooms-<botId>-*` 之下且没有任何行条目引用的 → `remove`（目录删、分支留）；派工的 `bot-rooms-disp_…` 不碰。房间已删且条目已丢的副本没有记录可定位，无人兜底（接受）。
 
 ### 客户端
 

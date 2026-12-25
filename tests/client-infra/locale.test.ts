@@ -128,3 +128,54 @@ test('the receipt copy of design 009 is complete in both languages: five result 
   assert.equal(zh['stream.retry'], '重试')
   assert.equal(en['stream.retry'], 'Retry')
 })
+
+test('the follow-up copy of design 010 is complete in both languages: the round badge, the previous-round panel, the FollowUpLimit sentence — and the revise box is gone (R1)', () => {
+  const keys = [
+    'card.roundLabel', 'card.previousRound', 'card.previousRoundJump', 'card.previousRoundSuperseded', 'error.FollowUpLimit',
+  ] as const
+  for (const key of keys) {
+    assert.ok(key in zh, `${key} zh`)
+    assert.ok(key in en, `${key} en`)
+    assert.notEqual(zh[key].trim(), en[key].trim(), `${key}: the two languages say it in their own words`)
+  }
+  // R1: no human entry — the card's revise box, its toast and their keys are removed (a person quotes the card and @-mentions the bot).
+  for (const gone of ['card.reviseWorker', 'card.revisePlaceholder', 'card.reviseSubmit', 'card.reviseRunningHint', 'toast.followUpSent']) {
+    assert.equal(gone in zh, false, `${gone} zh`)
+    assert.equal(gone in en, false, `${gone} en`)
+  }
+  assert.deepEqual(placeholders(zh['card.roundLabel']), ['n'], 'the badge is 「第 {n} 轮 · 修订」')
+  assert.deepEqual(placeholders(zh['error.FollowUpLimit']), [], 'the client does not know the configured cap (分歧十一): a sentence without a number')
+  // The FollowUpLimit sentence stays as the toast for the code (it still reaches the client through an error); it names the way forward.
+  assert.match(zh['error.FollowUpLimit'], /开一个新任务/u)
+  assert.match(en['error.FollowUpLimit'], /start a new task/u)
+  assert.match(zh['card.previousRoundSuperseded'], /接替/u)
+  assert.match(en['card.previousRoundSuperseded'], /[Ss]uperseded/u)
+  assert.notEqual(zh['card.previousRoundJump'], zh['stream.quoteJump'], 'a jump of its own, not the quote jump')
+})
+
+test('the fork copy of design 011 is complete in both languages: the 「分叉 n」 badge, the three queued sentences, the member row names the copy', () => {
+  const keys = ['activity.fork', 'stream.queuedNoFork', 'stream.queuedLinesFull', 'stream.queuedTrunkBusy'] as const
+  for (const key of keys) {
+    assert.ok(key in zh, `${key} zh`)
+    assert.ok(key in en, `${key} en`)
+    assert.notEqual(zh[key].trim(), en[key].trim(), `${key}: the two languages say it in their own words`)
+  }
+  // The badge is one number; the three queued sentences each name the bot (the host never puts a line number on a waiting turn).
+  assert.deepEqual(placeholders(zh['activity.fork']), ['n'])
+  for (const key of ['stream.queuedNoFork', 'stream.queuedLinesFull', 'stream.queuedTrunkBusy'] as const) assert.deepEqual(placeholders(zh[key]), ['name'], key)
+  assert.deepEqual(placeholders(zh['stream.thinking']), ['name'], 'the fallback sentence takes the same param')
+  // The three sentences differ only by their bracketed reason; the neutral one (trunk-busy) names no backend and no cap.
+  const stem = '{name} 的主线在忙 · 排队中'
+  for (const key of ['stream.queuedNoFork', 'stream.queuedLinesFull', 'stream.queuedTrunkBusy'] as const) assert.ok(zh[key].startsWith(stem), `${key}: ${zh[key]}`)
+  assert.match(zh['stream.queuedNoFork'], /（后端不支持分叉）$/u)
+  assert.match(zh['stream.queuedLinesFull'], /（线数已满）$/u)
+  assert.equal(zh['stream.queuedTrunkBusy'], stem)
+  for (const key of ['stream.queuedNoFork', 'stream.queuedLinesFull', 'stream.queuedTrunkBusy'] as const) assert.ok(en[key].startsWith('{name}\'s main line is busy · queued'), `${key}: ${en[key]}`)
+  assert.match(en['stream.queuedNoFork'], /\(the backend cannot fork\)$/u)
+  assert.match(en['stream.queuedLinesFull'], /\(all lines taken\)$/u)
+  assert.equal(en['stream.queuedTrunkBusy'], '{name}\'s main line is busy · queued')
+  assert.equal(new Set([zh['stream.queuedNoFork'], zh['stream.queuedLinesFull'], zh['stream.queuedTrunkBusy'], zh['stream.thinking']]).size, 4, 'four distinct sentences')
+  // The member row: a room directory means a worktree copy of it (design 011 F3), in both languages.
+  assert.equal(zh['members.followRoom'], '在房间目录的副本里工作')
+  assert.match(en['members.followRoom'], /[Cc]opy of the room directory/u)
+})
