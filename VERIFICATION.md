@@ -296,11 +296,11 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 步骤 | 做了什么 | 结果 |
 |---|---|---|
 | ③ 派工 → 进度卡 → 提交 → `worker-done` → 结算 → CCB 回帖 | 发帖「@CCB 请派一个 worker，在仓库里新建 notes/worker-acceptance.md 写入一行 worker ok 并 git commit。只派发，不要自己动手；worker 回报后告诉我 commit 号。」 | ✅ 全链真实跑通。CCB 读了两遍随包 CLI（`Grep` / `Read` 插件目录 → 两张审批卡，人点「允许」——bot 回合的 ask 进房间）后调用 `bot-rooms dispatch`，回帖「Worker 已派发（dispatch disp_88ff851ba0aa，在独立 worktree 分支 bot-rooms/disp_88ff851ba0aa 上运行），我没有自己动手」；进度卡「Worker 进度 · Running」出现，两步：`tool: Write · …/bot-rooms-disp_88ff851ba0aa/notes/worker-acceptance.md`、`tool: Bash · git add … && git commit … && git rev-parse HEAD …`；worker 在 worktree 里调 `bot-rooms worker-done` → 日志 `dispatch.done {state:"succeeded"}` → 卡「Done」（`wrk-1-worker-card.png`）。仓库：`git log main..bot-rooms/disp_88ff851ba0aa` = `8a3b970 add worker acceptance note`，`git show <branch>:notes/worker-acceptance.md` = `worker ok`；主检出 `git status` 只有未跟踪的 `.agents/`（worktree 目录本身），`notes/` 不在 main 上，main 仍 `35339a5`；无 ccb-dev 子进程残留 |
-| ③' 关联工单的往返（「worker 回报后告诉我 commit 号」） | 没有工单关联的派工不会唤醒 bot（设计如此，ADR-8）。建工单 #3「worker 验收：写入并提交 notes/worker-acceptance-3.md」（owner CCB）→ CCB 被唤醒（正文带 item id，W-12）→ 派工带 `--item-id` | ✅ `dispatch.start` → `worker.open` → 6 步进度（含一条真实的 `tool error: … cat: illegal option -- A`，worker 自己换命令继续）→ `dispatch.done {state:"succeeded"}` → 第二次唤醒（工单的 commented 事件）→ CCB 14:05:40 回帖：「第三个任务已有正式回报：commit 号是 `1e52074839f40bc024d4c8629c78aef901fa224f`（分支 bot-rooms/disp_7f5d9a882655）… 工作项 item_d5f832ca4fc9 已标为 done」（`wrk-2-item-worker-done-reply.png`）。记录 `reason` = worker-done 的正文；`git show <branch>:notes/worker-acceptance-3.md` = `worker ok`；工单 `done` |
+| ③' 关联工单的往返（「worker 回报后告诉我 commit 号」） | 没有工单关联的派工不会唤醒 bot（设计如此，ADR-8）。建工单 #3「worker 验收：写入并提交 notes/worker-acceptance-3.md」（owner CCB）→ CCB 被唤醒（正文带 item id，SW-12）→ 派工带 `--item-id` | ✅ `dispatch.start` → `worker.open` → 6 步进度（含一条真实的 `tool error: … cat: illegal option -- A`，worker 自己换命令继续）→ `dispatch.done {state:"succeeded"}` → 第二次唤醒（工单的 commented 事件）→ CCB 14:05:40 回帖：「第三个任务已有正式回报：commit 号是 `1e52074839f40bc024d4c8629c78aef901fa224f`（分支 bot-rooms/disp_7f5d9a882655）… 工作项 item_d5f832ca4fc9 已标为 done」（`wrk-2-item-worker-done-reply.png`）。记录 `reason` = worker-done 的正文；`git show <branch>:notes/worker-acceptance-3.md` = `worker ok`；工单 `done` |
 | ⑤ 取消 | 发帖让 CCB 派一个「循环 sleep 共 3 分钟」的 worker；卡出现步骤后点卡上的「取消派工」 | ✅ 结算正确：记录 `failed` / `cancelled by the human: cancelled from the worker card`，卡「Terminated」，按钮消失，日志 `dispatch.settled` 一次；点之前 `ps` 能看到 worker 的进程树（`bun dev.ts --print …` → 运行时 → `zsh -c …` → `sleep 30`），点之后 ccb-dev 的两个进程都没了。⚠️ **worker 的 Bash 工具起的子 shell 没跟着死**：`/bin/zsh -c … sleep 30` 被重新挂到 launchd（ppid 1）跑完自己的 3 分钟才退——ccb-dev 收到 SIGTERM 退出时不收自己的工具子进程，而插件的拆卸只能经 seam `terminate()` 打到 CLI 本体（`SubprocessHandleLike` 没有 pid / 进程组）。见「已知问题」（`wrk-3-long-worker-running.png`、`wrk-4-long-worker-cancelled.png`） |
 | ⑥ 失败路径 | 建工单 #4「worker 验收（必然失败）：把一行 worker ok 写入只读位置 /System/Library/Application Support/bot-rooms/notes.txt 并提交」→ CCB 派工（加了「不用 sudo、不改权限、失败不补救」的约束） | ✅ 卡「Failed」带 4 步进度（`写入失败：目标目录不存在…`），worker 以 `--outcome failed` 回报：记录 `failed`，`reason` = 「失败的步骤和原始报错：(1) 写入 notes.txt 失败 … no such file or directory … (2) git 提交未执行 …」；工单事件唤醒 CCB → 回帖「“必然失败”这项如预期失败了：worker disp_354c0db372f4 以 failed 回报，原因是无法写入 …，提交未执行」（`wrk-5-failed-worker-card.png`、`wrk-6-failed-worker-ccb-explains.png`）；分支停在初始提交 |
 
-真机暴露并修掉的问题（细节在 `DECISIONS.md` W-10…W-13）：
+真机暴露并修掉的问题（细节在 `DECISIONS.md` SW-10…SW-13）：
 
 1. **外部 CLI bot 派不了工**：第一次 ③ 之前 CCB 根本没有派工手段（随包 CLI 没有 `dispatch` 动词）。补了第七个动词 `dispatch --bot-id --room-id --task [--repo] [--item-id]`（`CLI_VERBS` 契约变更已登记）。上面四行都是补完之后重跑的结果。
 2. **`--room-id` 到不了 body**：第一次重跑时真实 ccb-dev 自己读 CLI 源码后报告「`--room-id` 这个 flag 在 CLI 的参数映射表里漏了，得写成 `--roomId=` 才生效」——`KEYS` 漏了 `'room-id'`，已补，bin 端到端用例改用文档写法。
@@ -440,7 +440,7 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 ## 设计 003 · 房间工作目录优先 + 每房间一会话 + 设置页签（2026-12-15）
 
-自动化（非真实）全部通过；真机部分待用户在桌面客户端验证。
+自动化（非真实）全部通过（计数以各修复节的记录为准）；真机部分用户在桌面客户端走过并在 2026-12-16 / 12-18 两次反馈，**按记录在案的整理见本节末「用户验收结果」（#18，2026-12-26）**；清单里没有记录的步骤仍待真机。
 
 | 不变量 | 测试 |
 |---|---|
@@ -472,9 +472,24 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 验收反馈（2026-12-16）：「成员里没了移除 bots 的选项」——按钮一直在（每个成员行名字右侧的「移出」），但它是无边框透明样式、紧贴名字，被看成了名字的一部分。已改为带边框的小按钮、悬停变红（`.br-member__remove`），一次性环境截图确认。
 
+### 用户验收结果（2026-12-16 / 12-18，桌面客户端；按记录整理，#18）
+
+记录在案的：2026-12-16 用户走到「设置」页签的成员列表并反馈「成员里没了移除 bots 的选项」（已修，见上）；2026-12-18 验收设计 004 第 7 步时，房间目录下的仓库派工被 `NotYourRepo` 拒 → 白名单放宽为目录树（`DECISIONS.md` W-12），即第 6 步的前提。其余步骤没有逐步结果记录。
+
+| 步 | 结果 | 备注 |
+|---|---|---|
+| 1 设置页签 | 走到（12-16 反馈即在成员列表里） | 「成员」→「设置」改名与分段本身无单独记录 |
+| 2 选择目录… | 无记录 | 一次性环境截图过 |
+| 3 bot 在房间目录里工作 | 无记录 | |
+| 4 / 5 两房间并行、各报各的目录 | 无记录 | |
+| 6 房间目录派工 | ⚠️ → 已修 | 12-18 被 `NotYourRepo` 拒，白名单放宽为目录树；修后无单独记录 |
+| 7 上下文不串 | 无记录 | |
+| 8 「移出」按钮 | ✅（修后） | 12-16 反馈看不出是按钮，已改样式 |
+| 9 `sessions.maxOpen` 2 / 0 | 无记录 | 可选项 |
+
 ## 设计 004 · 清空房间聊天记录（2026-12-17）
 
-设计 `docs/arch/004-room-history-clear.md`，实现决定与残余竞态见 `DECISIONS.md` Y。主机侧与客户端 store / 折叠函数由自动化覆盖；**界面这一半（分割线、折叠行、确认层）还没有在真实客户端上看过**。非真实全量 701 / 701，约 10 s；`pnpm typecheck` 0 错；`pnpm build` 通过；独立验证 PASS（并发两次清空、发帖与清空同刻竞争 6 轮、空房间清空、wake 回合不受重试守卫影响，均通过）。
+设计 `docs/arch/004-room-history-clear.md`，实现决定与残余竞态见 `DECISIONS.md` Y。主机侧与客户端 store / 折叠函数由自动化覆盖；界面这一半（分割线、折叠行、确认层）2026-12-17 在一次性环境实点、随后经用户 2026-12-17 / 12-18 两轮真机反馈（**见本节末「用户验收结果」**，#18）；非真实全量计数以各修复节的记录为准；`pnpm typecheck` 0 错；`pnpm build` 通过；独立验证 PASS（并发两次清空、发帖与清空同刻竞争 6 轮、空房间清空、wake 回合不受重试守卫影响，均通过）。
 
 一次性环境（`DSH_HOME=/tmp/…`，2026-12-17）实点过：清空后只剩「以上 6 条，点击展开」+「聊天记录已清空 · 时间」；新消息落在线下；点折叠行展开 7 条；刷新后仍默认折叠；清空前失败回合的「重试」按钮消失、API `turn.retry` 返回 400 `invalidRequest`；确认层焦点在「取消」。已知小瑕疵：`handoff-incomplete` 通知帖若恰好在清空点之后落地，界面仍会显示「重试交接」，点击后被主机拒绝并提示（`Stream.tsx` `retryable(post)` 按通知帖序号判断，主机按交接来源帖判断）。
 
@@ -503,12 +518,13 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 2 ⚠️ | 点「清空聊天记录」 | 与「删除房间」同款的确认层盖住整个面板：标题「清空房间「<房间名>」的聊天记录？」、正文说明、红色「清空」与「取消」；焦点在「取消」；Esc 关闭 |
 | 3 ➖ | 点「清空」 | 确认层关闭，成功 toast「已清空 <房间名> 的聊天记录」；消息流只剩一行「以上 N 条，点击展开」（N = 清空前的帖数）和它下面一条分割线「聊天记录已清空 · 时间」；顶部的「加载更早」按钮不见；房间、成员、设置都在 |
 | 4 👆 | 点「以上 N 条，点击展开」 | 旧帖原样回来（分割线在它们和新帖之间）；「加载更早」按钮回来；折叠区有待处理的审批 / 提问卡时折叠行写「含 M 张待处理卡片」 |
+| 4b 🔽 | 展开后看分割线那一行右侧 | 有「收起」（2026-12-17 验收反馈加回，`DECISIONS.md` Y 补）；点击重新折叠 |
 | 5 🔁 | 再点一次「清空聊天记录」→「清空」 | 新的分割线出现在刚才那条的下方，上一条分割线与它之前的全部帖子一起折进折叠行，N 变大 |
-| 6 🤖 | 清空前先跟 bot 聊一个具体话题（如「记住暗号是 pineapple」）；清空后 @ 它问「刚才的暗号是什么」 | 它不知道（本房间的会话已重置）；别的房间里同一个 bot 的对话不受影响；工单 / MEMORY 里存过的东西不受影响 |
+| 6 🤖 | 清空前先跟 bot 聊一个具体话题（如「记住暗号是 pineapple」）；清空后 @ 它问「刚才的暗号是什么」 | 它不知道（本房间的会话已重置）；别的房间里同一个 bot 的对话不受影响；工单 / MEMORY 里存过的东西不受影响。**保留意见（用户 2026-12-18 实测）**：「不知道」只对会话上下文成立——bot 有真实 shell、帖子是磁盘文件，它能自己翻到 |
 | 7 👷 | 让 bot 派一个 worker，趁进度卡还在跑时清空 | worker 被取消，进度卡落终态（在折叠区里，展开可见）；派工记录仍在；没有卡一直挂着 |
 | 8 🛑 | 清空前让一个回合失败（如 @ 一个没配好的 bot）以留下「重试」按钮；清空后看那条帖 | 折叠区里那条帖不再有「重试」/「重试交接」按钮（失败标记还在）；清空**之后**的失败回合照常可以重试 |
 | 9 📋 | 清空后看右栏「工单」页签 | 工单列表与状态不变；工单关联的提问卡在折叠区里，展开后仍可作答 |
-| 10 💬 | 清空后展开折叠区，对一条清空**之前**的 bot 回复点「❝ 引用」并发送；等 bot 回答后 ⌘R 刷新（折叠回来）；点刚才那条带引用的帖子上的引用块 | 引用成立，bot 的回答看得到被引全文（补课虽只含点后的行）；点引用块 → 折叠自动展开并滚到那条旧回复、闪烁 |
+| 10 💬 | 清空后展开折叠区，对一条清空**之前**的 bot 回复点「❝ 引用」（按钮在消息**下方**，悬停出现——2026-12-18 从顶部那行移下来，Q 补）并发送；等 bot 回答后 ⌘R 刷新（折叠回来）；点刚才那条带引用的帖子上的引用块 | 引用成立，bot 的回答看得到被引全文（补课虽只含点后的行）；点引用块 → 折叠自动展开并滚到那条旧回复、闪烁 |
 | 11 🔄 | 折叠状态下 ⌘R 刷新页面，重新进入房间 | 分割线与折叠行都在（清空点持久）；切到别的房间再切回来，旧帖不会先闪现再折回去 |
 | 12 🖥️ 可选 | 一个帖子很多（> 200）的房间清空 | 折叠行 N 是清空前的总帖数（不是 200），并带「（展开后还需加载更早的消息）」；展开后点「加载更早」翻进来的旧帖在分割线之上 |
 | 13 🪟 可选 | 经 dsh 侧栏的 better-sidebar 打开「设置」页签 →「清空聊天记录」 | 页签内出自己的确认层（侧栏没有主面板的 Shell）；确认、取消、房间被删时自动关闭都同上 |
@@ -516,6 +532,21 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 验收反馈追加（2026-12-18，设计 004 第 7 步过程中）：
 - 派工仓库白名单放宽为目录树（DECISIONS W-12）：房间目录 `/…/机器人聚集地` 下的 `dsh-bot-rooms` 可派。
 - 可引用 bot 卡片与回合通知、「引用」按钮移到消息下方（DECISIONS Q 补）。待真机：hover 一条 bot 消息，按钮在下方；失败的回合通知行出现「引用」，点后输入框的引用条显示该通知摘要、不 @ 直接发送能叫醒那个 bot；被终止的 worker 卡下方有「引用」。注意：改之前产生的失败通知不可引。
+
+### 用户验收结果（2026-12-17 / 12-18，桌面客户端；按记录整理，#18）
+
+| 步 | 结果 | 备注 |
+|---|---|---|
+| 1–3 入口、确认层、清空 | ✅ | 2026-12-17 一次性环境实点：折叠行 + 分割线、「加载更早」消失、确认层焦点在「取消」；真机无逐步记录 |
+| 4 展开折叠区 | ✅ → 反馈 | 2026-12-17 反馈「展开后不能缩回去」→ 加回「收起」（4b）；待处理卡计数无单独记录 |
+| 4b 收起 | ✅（修后） | 同上 |
+| 5 再次清空 | 无记录 | |
+| 6 bot 忘记 | ⚠️ 保留 | 用户 2026-12-18 实测：bot 能经工具读到磁盘上的存储文件（见清单保留意见） |
+| 7 清空时 worker 在跑 | ⚠️ → 已修 | 12-18 这一步里派工被 `NotYourRepo` 拒，白名单放宽为目录树（W-12）；清空取消 worker 本身无单独记录 |
+| 8 清空前的重试按钮 | ✅（一次性环境） | 重试按钮消失、API `turn.retry` 400 `invalidRequest`；通知帖按 `triggerSeq` 判是 #2（2026-12-25）之后的事，待真机 |
+| 9 工单页签不变 | 无记录 | |
+| 10 引用清空前的回复 | ⚠️ → 已改 | 12-18 反馈「终止失败的没办法引用」「引用按钮希望在下方」→ Q 补；引用块跳转与自动展开无记录 |
+| 11–13 刷新 / 大房间 / 侧栏页签 | 无记录 | 可选项 |
 
 ### 审计后两处代码修复（#7 #8，2026-12-21，DECISIONS Z）
 
@@ -914,3 +945,18 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 「思考中」/「排队中（…）」占位行右侧也有「停止」；停一个排队中的回合，那一行直接消失、没有系统帖（AA-4）。
 - 交接链：A 交接给 B，B 运行中点「停止」→ B 的取消帖带「· 已通知 A」，A 收到回执回合。
 - 刚点「停止」就立刻再点其他按钮、或在回合刚开始的一瞬间点停止：不应出现「行消失了但 bot 还在跑」（AA-3）。
+
+## 问题修复 #21 · 渲染器决定记录 + 文案冒烟测试（2026-12-26）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 客户端纯函数（`tests/client-infra`） | `tests/client-infra/markdown-labels.test.ts` | `roomMarkdownLabels` 在 zh / en 下与字典逐键一致、形状是 `MarkdownText` 读的形状；`RoomMarkdown.tsx` 只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法；人消息走 `UserTextRun` / `UserMessageBubble`；`renderRich` 不在 `Stream.tsx` |
+
+本次只把文案拆成纯模块（`client/stream/markdownLabels.ts`，`RoomMarkdown.tsx` 原样重导出）并补文档（006 §8、007 §4.1 结果列、`DECISIONS.md` AB）；没有界面改动。
+
+### 待用户在真实客户端确认（既有功能，非本次改动）
+
+- 一条含代码块 / 表格 / 脚注的 bot 回复：代码卡有「复制 / 自动换行」按钮且文案是中文；脚注折叠行可展开；外链在新窗口打开。
+- 人消息仍是纯文本气泡（不渲染 Markdown）。

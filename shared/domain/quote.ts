@@ -25,7 +25,8 @@ export function isOwnMessage(post: Pick<Post, 'kind' | 'author'>): boolean {
 /**
  * A system notice about one turn (「X 回合失败」「X 的回合已取消」) is quotable too: the quote
  * addresses the bot whose turn it was (resolved by the caller from the turn record), so asking
- * 「为什么会失败」 reaches it. A system line without a turn (「已交接给 X」) is not.
+ * 「为什么会失败」 reaches it. A system line without a turn is not (a multi-target 「已交接给 X、Y」;
+ * the single-target one carries its target's turn and is quotable, `host/rooms` writes the id).
  */
 export function isQuotableNotice(post: Pick<Post, 'kind' | 'turnOpId'>): post is Post & { readonly turnOpId: string } {
   return post.kind === 'system' && post.turnOpId !== undefined

@@ -1,6 +1,6 @@
 # 设计 007 · dsh 会话窗口功能盘点与房间复用清单
 
-> 状态：**调研完成，未实现**（2026-12-16）。运行时版本：`@deepseek-ai/dsh` **0.3.0-rc.2**。
+> 状态：**第一批已实现**（2026-12-17，ab9f8d0；G1 只做了一半）。逐项结果见 §4.1 的「结果」列（#21，2026-12-26）；渲染器决定记 `DECISIONS.md` AB。调研时运行时版本 0.3.0-rc.2。
 > 路径缩写：`D/` = `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/`；`B/` = `/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/`；`P` = `D/dsh-client-ui-primitives/src/client`；`CH` = `D/dsh-client-ui-chat/src/client`；`CV` = `D/dsh-client-ui-conversation/src/client`。所有行号以 2026-12-16 的文件为准。
 
 ## 0. 一句话与摘要
@@ -94,7 +94,7 @@
 | E4 | 交互/消息操作 | 引用预览（QuotePreview、悬停预览）与划词引用 | `P/index.ts:143-145`；`P/QuotePreview.tsx:40-47`；`D/dsh-client-ui-chat/README.md:215-219`；`CV/README.md:68-70` | 部分是：QuotePreview/formatQuoteText 可直导（P）；划词引用/消息引用插件内部 | 部分：房间有整条 bot 消息引用、引用条、引用块（`B/client/stream/Stream.tsx:131-139,164-179`；`B/client/panel/Composer.tsx:76-83`）；无划词引用/悬停预览 | **需适配** | 房间已有 excerpt 可喂 QuotePreview；划词引用需新交互/字段（ReplyRef 可扩展）；无 host 缺口 | 三批 |
 | E5 | 交互/消息操作 | 右键上下文菜单（文件/链接/图片/节点） | `D/dsh-client-ui-context-menu/README.md:11-12,28-36`；`D/dsh-client-ui-context-menu/src/client/index.ts:22-24,52-54`；`D/dsh-client-ui-chat/README.md:219` | 否（服务 `contextMenus` + 类型；展示组件内部） | 缺失：房间无 contextmenu 集成（`B/client/` 没有 contextMenus 注入） | **需适配** | 需注入 `contextMenus` 服务并注册动作/目标；文件目标需要路径解析；与 Session 无关的部分可自研 | 三批 |
 | E6 | 交互/消息操作 | 通用交互小件：Tooltip / Toast / HoverCard / ShortcutKeys / StateDot / TextShimmer / InspectButton / ConnectionIndicator / InlineEditor / ZoomControls | `P/index.ts:8-9,12-13,17-18,21-22,38,46-49,56-57,76-79,87-88,100-107`；`D/dsh-client-ui-primitives/README.md:48-89,143` | 是（P） | 部分：房间自写了 toast / 连接 banner / 思考中省略号（`B/client/panel/toast.tsx`；`B/client/shell/Shell.tsx:122,199-215`；`B/client/stream/Stream.tsx:82-88`）；缺 Tooltip/HoverCard/ShortcutKeys/StateDot/TextShimmer/InspectButton/ZoomControls/InlineEditor | **直接复用** | 无（组件本地 props）；连接/状态数据已在 store（`B/client/panel/Composer.tsx:31` 等） | 一批 |
-| F1 | 外观 | 主题令牌 / 浅-深-系统主题 / 字体字号设置 | `D/dsh-client-ui-theme/README.md:11-12,28-42`；`D/dsh-client-ui-theme/src/client/index.ts:38-45`；`P/MarkdownText.module.css:5-14` | 否（theme 是插件 + 全局 `--dsw-*` 令牌；token 可直接读） | 部分：房间硬编码暗色（`B/client/styles.css:3-26`），无 `--dsw` 引用；无浅色适配 | **需适配** | 无 host；需把房间 CSS 映射到 `--dsw-*` 或至少给 Markdown 容器做作用域映射 | 一批仅随 A1 的容器；全量二批 |
+| F1 | 外观 | 主题令牌 / 浅-深-系统主题 / 字体字号设置 | `D/dsh-client-ui-theme/README.md:11-12,28-42`；`D/dsh-client-ui-theme/src/client/index.ts:38-45`；`P/MarkdownText.module.css:5-14` | 否（theme 是插件 + 全局 `--dsw-*` 令牌；token 可直接读） | 部分：调研时房间硬编码暗色、无 `--dsw` 引用（**第一批已做全局 `--dsw-*` 令牌映射，约 60 处，`styles.css` `.br-root`**）；浅-深-系统主题跟随仍未做（无 `prefers-color-scheme`） | **需适配** | 无 host；需把房间 CSS 映射到 `--dsw-*` 或至少给 Markdown 容器做作用域映射 | 一批做了全量令牌映射（原计划只做 A1 的容器）；主题跟随留二批 |
 | F2 | 外观 | 品牌图形 / 产品图标 | `P/index.ts:58-60,87-89,135`；`D/dsh-client-ui-primitives/README.md:87-91` | 是（P） | 部分：房间自写头像/图标与少量符号，无品牌图形 | **直接复用** | 无 | 三批 |
 | F3 | 外观 | 响应式 / 移动端焦点与布局策略 | `CV/README.md:79,83,95`；`P/index.ts:51`（isMobileDevice/focus helpers）；`D/dsh-client-ui-primitives/README.md:32,143` | 否（ui-responsive 通过 slot 标准 props 提供；只有 helper 可直导） | 缺失：房间固定三栏（`B/client/styles.css:44-49`），无 `@media` 规则（grep 无） | **需自研** | 无 host；前端 CSS/交互改造 | 暂缓 |
 | F4 | 外观 | 已发送用户文本的密钥遮罩（key/token/password） | `D/dsh-client-ui-secret-mask/README.md:11-12,28-50`；`D/dsh-client-ui-secret-mask/src/client/index.ts:17-27`；`SecretText.tsx:48` | 否（插件内部，user-text 规则） | 缺失 | **需自研** | 前端识别/显示即可；扫描规则不导出，需要自写或请 dsh 暴露 | 暂缓 |
@@ -141,14 +141,14 @@
 
 ### 4.1 第一批（现在就能做，纯前端，建议先做）
 
-| 顺序 | 项 | 涉及文件 | 预计规模 |
-|---|---|---|---|
-| 1 | **A1 正文 Markdown（方案 A）**：`MarkdownText` + `MarkdownDelegateProvider` + labels；含代码高亮/数学/代码卡片按钮；F1 先只做 Markdown 容器的 `--dsw-*` 令牌映射 | `B/client/stream/Stream.tsx`、新建 `B/client/stream/RoomMarkdown.tsx`、`B/client/locale.ts`、`B/client/styles.css`、`B/package.json`（仅新增 devDependency） | 约 150–250 行（与 006 一致） |
-| 2 | **A3 用户消息气泡 + 纯文本分段**：用 `UserMessageBubble`/`UserTextRun` 替换自写气泡样式，保持 dsh 会话的「用户纯文本、bot Markdown」语义 | `B/client/stream/Stream.tsx`、`B/client/styles.css` | 20–40 行 |
-| 3 | **E6 通用交互小件**：先接 `Tooltip`/`Toast`/`ConnectionIndicator`/`StateDot`/`TextShimmer`/`HoverCard`；连接 banner 已有状态可替换；`InlineEditor` 留给后续队列 | `B/client/panel/toast.tsx`、`B/client/shell/Shell.tsx`、`B/client/stream/Stream.tsx`、`B/client/styles.css` | 100–150 行 |
-| 4 | **G1 审批卡视觉统一 + G3 权限图标映射**：用 P 的 Button/Tooltip/PermissionIcon 统一审批卡的按钮与图标；权限图标先做语义映射或仅作图标使用 | `B/client/cards/Cards.tsx`、`B/client/styles.css`、`B/client/panel/PermissionFields.tsx`（若用于设置行） | 40–80 行 |
+| 顺序 | 项 | 涉及文件 | 预计规模 | 结果（2026-12-17） |
+|---|---|---|---|---|
+| 1 | **A1 正文 Markdown（方案 A）**：`MarkdownText` + `MarkdownDelegateProvider` + labels；含代码高亮/数学/代码卡片按钮；F1 先只做 Markdown 容器的 `--dsw-*` 令牌映射 | `B/client/stream/Stream.tsx`、新建 `B/client/stream/RoomMarkdown.tsx`、`B/client/locale.ts`、`B/client/styles.css`、`B/package.json`（仅新增 devDependency） | 约 150–250 行（与 006 一致） | ✅；F1 的全量 `--dsw-*` 映射随一批做完（原计划只做 Markdown 容器），见 006 §8 |
+| 2 | **A3 用户消息气泡 + 纯文本分段**：用 `UserMessageBubble`/`UserTextRun` 替换自写气泡样式，保持 dsh 会话的「用户纯文本、bot Markdown」语义 | `B/client/stream/Stream.tsx`、`B/client/styles.css` | 20–40 行 | ✅ `UserTextRun` + `UserMessageBubble`，`renderRich` 移除 |
+| 3 | **E6 通用交互小件**：先接 `Tooltip`/`Toast`/`ConnectionIndicator`/`StateDot`/`TextShimmer`/`HoverCard`；连接 banner 已有状态可替换；`InlineEditor` 留给后续队列 | `B/client/panel/toast.tsx`、`B/client/shell/Shell.tsx`、`B/client/stream/Stream.tsx`、`B/client/styles.css` | 100–150 行 | ✅ `Tooltip` / `Toast` / `ConnectionIndicator` / `StateDot` / `TextShimmer` / `HoverCard` 都在用 |
+| 4 | **G1 审批卡视觉统一 + G3 权限图标映射**：用 P 的 Button/Tooltip/PermissionIcon 统一审批卡的按钮与图标；权限图标先做语义映射或仅作图标使用 | `B/client/cards/Cards.tsx`、`B/client/styles.css`、`B/client/panel/PermissionFields.tsx`（若用于设置行） | 40–80 行 | 半：G3 ✅（primitives 的 `Permission*Regular` 图标 + 语义映射 `permissionIconKindOf`，6f66b97）；G1 只把卡片按钮换成 primitives `Button`，审批卡整体视觉统一未做 |
 
-第一批合计约 **310–520 行**，**不改 host/协议、不改 dsh**。F1 的全量主题改造不在第一批（见下）。
+第一批合计约 **310–520 行**，**不改 host/协议、不改 dsh**。F1 的全量主题改造不在第一批（见下）——**实际结果**：令牌映射随一批做完了，主题跟随（浅 / 深 / 跟随系统）仍未做。
 
 ### 4.2 第二批（价值高，但需先补数据/协议）
 
@@ -166,6 +166,8 @@
 - **暂缓（价值/风险不匹配，或与房间产品模型冲突）**：B6 会话专属行、B7 token/统计、B8 交付卡、D8 模型选择器（房间明确不预设模型：`B/docs/arch/001-architecture.md:236,275`）、F3 移动端、F4 密钥遮罩、G4 权限预设、G6 Plan、H1 子代理、H2 目标、H3 后台任务、H4 团队任务板、H5 Trajectory、I3 Turn 导航。
 
 ## 5. 易误解点（回答 ccb 的「停止/重试/编辑」等）
+
+- 清空点之前触发的回合**不可重试**（设计 004 F13，2026-12-16）：失败帖上没有「重试」/「重试交接」按钮，主机对 `turn.retry` / `handoff.retry` 答 `invalidRequest`；#2（2026-12-25）之后系统通知帖按 `triggerSeq` 判，与主机同口径。
 
 | 说法 | 事实与证据 |
 |---|---|

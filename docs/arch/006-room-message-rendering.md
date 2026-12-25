@@ -1,6 +1,6 @@
 # 设计 006 · 房间消息渲染：复用 dsh 的 Markdown 渲染器（调研）
 
-> 状态：**调研完成，未实现**（2026-12-16）。运行时安装版本：`@deepseek-ai/dsh` **0.3.0-rc.2**、`@deepseek-ai/dsh-client-ui-primitives` **0.3.0-rc.2**。
+> 状态：**第一批已实现**（2026-12-17，ab9f8d0：bot 正文经 dsh `MarkdownText` + `MarkdownDelegateProvider` 渲染，房间文案在 `client/stream/markdownLabels.ts`；**人消息也改走 dsh 原语**）。调研时运行时版本 0.3.0-rc.2。实现与本调研的出入逐条记在 §8「实现记录」（#21，2026-12-26）；决定记 `DECISIONS.md` AB。
 > 本文的 `dsh/...` 均指安装目录 `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/...`；`bot-rooms/...` 指本仓库。行号以 2026-12-16 为准。
 
 ## 0. 一句话与摘要
@@ -216,3 +216,13 @@
 **旧版本对照（工作区源码 0.2.3-alpha.4）**
 - `/Users/<user>/Desktop/个人/deepseek-harness/packages/client/ui-primitives/src/client/markdown/MarkdownText.tsx:189-199`（props 与安装版一致）
 - 同目录 `render.tsx:40-53`（`MarkdownLabels` 形状一致）
+
+## 8. 实现记录（2026-12-26 回写，#21）
+
+| 项 | 本文的写法 | 实际实现 | 出处 |
+|---|---|---|---|
+| 人消息 | §0 / §4.2 / §4.3「人消息仍用 `renderRich` / 保持现状」 | 与 007 §4.1 第 2 项一致：`renderRich` 全部移除，人消息用 `UserTextRun` + `UserMessageBubble`；本文这几处作废，代码按 007 | `client/stream/Stream.tsx` |
+| 令牌映射 | §3.3「二选一」未决（只映射 Markdown 容器 vs 全局映射） | 全局映射（`client/styles.css` 约 60 处 `--dsw-*`） | `client/styles.css` |
+| 导入路径 | §4.2 计划从 `/client` 子路径导入 | 从包根 `@deepseek-ai/dsh-client-ui-primitives` 导入（devDep 钉 0.3.0-rc.1） | `client/stream/RoomMarkdown.tsx`、`package.json` |
+| 冒烟测试 | §4.2 计划一条渲染冒烟测试 | 此前没有；#21 补的是纯模块层（文案映射与字典一致、适配器形状、`renderRich` 已不在源码），DOM 层（代码卡 / 数学 / 外链委托）只能真机 | `tests/client-infra/markdown-labels.test.ts` |
+| 版本下限 | 运行时 0.3.0-rc.2；§3.2「engines 下限是否收窄」二选一未决 | `engines.dsh` 仍 `>=0.2.2-rc.3 <0.4.0`，**未收窄**：`MarkdownText` 在下限版本是否存在没有核过，真机跑过的是 0.3.0-rc.1 及以后（`DECISIONS.md` V） | `package.json` |
