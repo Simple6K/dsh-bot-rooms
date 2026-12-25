@@ -20,6 +20,7 @@ import { CLI_VERBS } from '../../shared/protocol/routes.ts'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { ApiRequest, ApiResponse } from '../../host/api/routes.ts'
 import { WorktreeFailed } from '../../host/ports.ts'
+import { scrubbedEnv } from '../../host/tools/shell.ts'
 import {
   CLI_LOG_PREFIX, createCliDispatcher, createCliIdentityRegistry, generateToken, isLoopback, registerCliRoutes, removeTokenFile, tokenFilePath, tokenMatches, writeTokenFile,
   type CliDispatcher, type CliIdentity,
@@ -430,12 +431,11 @@ describe('bin/bot-rooms.mjs', () => {
   /**
    * #29: a bot session running the suite carries a live `DSH_BOT_ROOMS_*` set (its own token, origin, config path);
    * the bin resolves token / origin from the env first and the config file second, so the child gets none of it —
-   * only this suite's config file plus what the case injects.
+   * `scrubbedEnv` (the one rule every spawned child gets) plus this suite's config file and what the case injects.
    */
   function run(args: readonly string[], env: Record<string, string | undefined> = {}): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
-    const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DSH_BOT_ROOMS_')))
     return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [BIN, ...args], { env: { ...inherited, DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'dsh-bot-rooms', 'cli.json'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(process.execPath, [BIN, ...args], { env: { ...scrubbedEnv(), DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'dsh-bot-rooms', 'cli.json'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
       let stdout = ''
       let stderr = ''
       child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8') })
