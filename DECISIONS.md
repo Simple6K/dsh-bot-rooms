@@ -1141,3 +1141,14 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AB-3 | 令牌映射选全局 | `client/styles.css` 全局 `--dsw-*` 映射约 60 处，不只 Markdown 容器——007 的 F1 随第一批做完 | `client/styles.css` |
 | AB-4 | 与 ui-primitives 的版本耦合，如实记 | 从包根导入 `@deepseek-ai/dsh-client-ui-primitives`（devDep 钉 0.3.0-rc.1）；`engines.dsh` 下限**未收窄**（仍 `>=0.2.2-rc.3 <0.4.0`）：`MarkdownText` 在下限版本是否可用没有核过，真机跑过的是 0.3.0-rc.1 及以后（V 节）。要收窄时改 `engines` 并在 README「Install」同步 | `package.json` |
 | AB-5 | 回归约束 | `tests/client-infra/markdown-labels.test.ts`（2）：zh / en 两份文案各与字典逐键 `deepEqual`、`MarkdownLabels` 形状；适配器只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法、人消息走原语、`renderRich` 不在源码里。DOM 层（代码卡、数学、外链委托）只能真机——`VERIFICATION.md`「#21」 | 左列 |
+
+## AD · #31 交接回执里被删 bot 的名字：存进邮件记录（2026-12-26，**提案分支 `fix/31-receipt-names`，待人批准存储字段后合入**）
+
+节名按 K 节「待定」的双字母顺序。存储表结构按 CLAUDE.md 要用户明确批准——本节是提案，不是已落地。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AD-1 | 名字在提交时刻取最准：邮件是不可变事实，把 asker / target 的名字一并写进邮件记录 | `MailRecordSchema` += `fromName?` / `toName?`（ADR-3 只加可选字段，不改语义；旧行两键皆无）；`handoff.commit` 写 `handoff` 邮件时从 `bots` 取名（被删的 bot 没有行 → 不写该键）；`handoff.reply` 写 `handoff_result` 时同样写（asker 的名字优先沿用被回答那封邮件里记下的——此时 asker 的行可能已不在）。`MailFacts` / `infoOf` 暴露两名（模块面，非冻结） | `host/storage/records.ts` `MailRecordSchema`；`host/handoff/index.ts` `namesOf` / `commit` / `reply` / `infoOf` |
+| AD-2 | 回执取名先读邮件、再读 `bots`、最后 id | `rooms` 新增 `mailNameOf(recorded, botId) = recorded ?? nameOf(botId)`；`handoffReceiptOf` 的 declined 分支与 `queueHandoffReceipt` 的 asker / targetName 改用它；`targetGone` 判定仍看 `bots` 表（行不在即 gone），只是名字来自邮件。旧行无字段 → 与 #31 之前逐字一致 | `host/rooms/index.ts` `mailNameOf`；`:589`（declined）、`:606–607` |
+| AD-3 | 为什么不选内存表（#3 的 `rememberRemovedBot` 扩展） | 内存表随进程丢失（D-20 已知限制），而这条路径正是「行先删、名后取」且可能跨重启（回执回合是预约的、可能排队到重启后）；邮件是事实，写一次永远成立。代价：两个字段、一次写；旧行回退无损 | `DECISIONS.md` D-20；#3 |
+| AD-4 | 测试与变异 | `tests/handoff/receipt-names.test.ts`（3）：asker 在目标回合运行中被移出并删除 → 失败帖回执 `botName: 'Alice'`、`state: 'absent'`；目标回合失败后、结算写被钉住时删目标 → `targetGone` 且 `targetName: 'Dan'`；目标在自己回合里拒收再失败、asker 已删 → declined 回执两名正确，邮件与 `infoOf` 都带名字、`handoff_result` 也带。`tests/storage/domain-spec.test.ts`：旧形状的邮件行解析后两键皆无、带名字的行往返。变异：回执改回只读 `bots` → 2 红；`commit` 不写名字 → 3 红（均已改回） | 左列 |

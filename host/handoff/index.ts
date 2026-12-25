@@ -29,6 +29,9 @@ export interface MailFacts {
   readonly toBotId: string
   readonly srcTurnOpId: string
   readonly reason: string | undefined
+  /** #31: the names as committed (absent on rows written before the field); the receipt reads these before `bots`. */
+  readonly fromName: string | undefined
+  readonly toName: string | undefined
 }
 
 export interface HandoffModule extends HandoffFacade {
@@ -61,6 +64,15 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
   const log = deps.log ?? (() => undefined)
   const depthMax = deps.depthMax ?? LIMITS.handoffDepthMax
   const recordOf = (id: string): MailRecord | undefined => table.get(mailKey(id))
+  /**
+   * #31: the names a mail is committed with, read from `bots` now (a removed bot has no row, so none is written);
+   * a result mail inherits the asker's name from the mail it answers when `bots` no longer has it.
+   */
+  const namesOf = (fromBotId: string, toBotId: string, answered?: MailRecord): Pick<MailRecord, 'fromName' | 'toName'> => {
+    const fromName = deps.bots.get(fromBotId)?.name
+    const toName = deps.bots.get(toBotId)?.name ?? answered?.fromName
+    return { ...(fromName === undefined ? {} : { fromName }), ...(toName === undefined ? {} : { toName }) }
+  }
 
   /** First write only: a re-run meets the existing record and leaves it alone. */
   const writeMail = (record: MailRecord): Promise<void> =>
@@ -73,7 +85,7 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
       const record = recordOf(id)
       return record === undefined
         ? undefined
-        : { type: record.type, fromBotId: record.fromBotId, toBotId: record.toBotId, srcTurnOpId: record.srcTurnOpId, reason: record.reason }
+        : { type: record.type, fromBotId: record.fromBotId, toBotId: record.toBotId, srcTurnOpId: record.srcTurnOpId, reason: record.reason, fromName: record.fromName, toName: record.toName }
     },
 
     async plan(post: Parameters<HandoffFacade['plan']>[0], turn: Parameters<HandoffFacade['plan']>[1]): Promise<HandoffPlan> {
@@ -94,6 +106,8 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
         await writeMail({
           id: mailId(turnOpId, botId), type: 'handoff', state: 'sent', roomId: turn.roomId, fromBotId: turn.botId, toBotId: botId,
           srcTurnOpId: turnOpId, createdAt: now(),
+          ...namesOf(turn.botId, botId),
+         
         })
       }
       // turns writes its own table (I16 / C1); handedTo only grows.
@@ -123,6 +137,8 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
       await writeMail({
         id: resultId, type: 'handoff_result', state: 'owed', roomId: mail.roomId, fromBotId: botId, toBotId: mail.fromBotId,
         srcTurnOpId: mail.srcTurnOpId, ...(reason === undefined ? {} : { reason }), createdAt: now(),
+        // The result mail is the target's answer: its names are the target's own and the asker's as the asker's mail recorded them.
+        ...namesOf(botId, mail.fromBotId, mail),
       })
       // Enqueue failure leaves the mail `owed`: the model may call again, the startup scan re-posts it (F35).
       await deps.rooms.enqueue({ type: 'handoff-result', roomId: mail.roomId, mailId: resultId }, 'user')

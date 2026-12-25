@@ -108,6 +108,10 @@ test('turn, mail, item, dispatch, allowlist, command and backend records validat
   assert.equal(turn.context, undefined)
   assert.equal(TurnRecordSchema.safeParse({ ...turn, trigger: { kind: 'email' } }).success, false)
   const mail = MailRecordSchema.parse({ id: 'm1', type: 'handoff', state: 'sent', roomId: 'r1', fromBotId: 'a', toBotId: 'b', srcTurnOpId: 't', createdAt: 1 })
+  // #31 (ADR-3): rows from before the names carry neither key; a row with them round-trips.
+  assert.equal('fromName' in mail, false)
+  assert.equal('toName' in mail, false)
+  assert.deepEqual(MailRecordSchema.parse({ ...mail, fromName: 'A', toName: 'B' }), { ...mail, fromName: 'A', toName: 'B' })
   assert.equal(mail.answered, undefined)
   const item = ItemRecordSchema.parse({
     id: 'i1', number: 1, roomId: 'r1', ownerId: 'b1', ownerName: 'Ada', title: 'T', description: null, doneMeans: null, status: 'planned',
