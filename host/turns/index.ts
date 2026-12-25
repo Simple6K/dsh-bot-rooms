@@ -292,11 +292,18 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const capacityWaiters: Array<() => void> = []
   const runtime = new Map<string, Runtime>()
   /**
-   * Human cancels (#27) that found the record `delivered` but no runtime entry: the pump is between `markDelivered`
-   * and `deliverThrough`'s registration, so there is no controller to abort yet. `deliverThrough` consumes the id
-   * right after it registers and aborts then — without this the cancel was a silent no-op and the turn ran on.
+   * Cancels (#27) that found the record `delivered` but no runtime entry: the pump is between `markDelivered` and
+   * `deliverThrough`'s registration, so there is no controller to abort yet. The id → reason waits here and
+   * `deliverThrough` aborts with it right after it registers — without this the cancel was a silent no-op and the
+   * adapter ran on. `retry` forgets it (a fresh attempt inherits no abort) and `dispose` drops the map.
    */
-  const pendingCancels = new Set<string>()
+  const pendingCancels = new Map<string, string>()
+  /** Abort the live delivery now, or as soon as it registers; the caller settles what must not wait for the executor. */
+  const abortOrDefer = (operationId: string, reason: string): void => {
+    const state = runtime.get(operationId)
+    if (state !== undefined) { state.controller.abort(reason); return }
+    pendingCancels.set(operationId, reason)
+  }
   /** Design 008 K5: the activity rings by operationId — host memory only (N3); `arm` reads `openCount` here. */
   const activity = new Map<string, ActivityEntry>()
   /** Design 008 N7 / §4.1 ⑧: each session key's rings in creation order (oldest first, the running one included). */
@@ -1169,7 +1176,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const controller = new AbortController()
     const deliveredAt = now()
     runtime.set(turn.operationId, { controller, deliveredAt, lastActivityAt: deliveredAt, pausedMs: 0, pausedSince: undefined, timer: undefined })
-    if (pendingCancels.delete(turn.operationId)) controller.abort('cancelled by user')
+    const deferred = pendingCancels.get(turn.operationId)
+    if (deferred !== undefined) { pendingCancels.delete(turn.operationId); controller.abort(deferred) }
     const record = recordOf(turn.operationId)
     if (record !== undefined) arm(turn.operationId, record)
     let settlement: TurnSettlement
@@ -1479,8 +1487,14 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   async function cancelWhere(pick: (owner: Pick<TurnRecord, 'roomId' | 'botId'>) => boolean, reason: string): Promise<void> {
     dropQueued(pick)
     const live = table.list().filter((record) => pick(record) && !TERMINAL.includes(record.state))
-    for (const record of live) runtime.get(record.operationId)?.controller.abort(reason)
-    for (const record of live) await settle(record.operationId, { kind: 'cancelled', reason })
+    for (const record of live) {
+      // A reserved turn settles here — unless `markDelivered` landed since the listing, then it is live like the next line.
+      if (record.state === 'reserved' && await settle(record.operationId, { kind: 'cancelled', reason }, { onlyReserved: true })) continue
+      // Delivered: aborted now or at its registration (#27's window), and settled here regardless — a deleted room
+      // drops the executor's `turn-finished`, so the terminal record must not wait for it.
+      abortOrDefer(record.operationId, reason)
+      await settle(record.operationId, { kind: 'cancelled', reason })
+    }
   }
 
   /**
@@ -1703,6 +1717,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       // Design 004 F13: a turn triggered before the clear point is refused whatever its terminal state (cancelled too).
       refuseRetryBeforeClear(operationId)
       if (record.state === 'done' || !TERMINAL.includes(record.state)) throw new BotRoomsError('InternalError', `${operationId} is ${record.state}`)
+      // A fresh attempt inherits no abort deferred for the previous one (#27).
+      pendingCancels.delete(operationId)
       if (record.attempts >= LIMITS.turnAttemptsMax) throw new BotRoomsError('InternalError', `${operationId}: attempts ${record.attempts} >= ${LIMITS.turnAttemptsMax}`)
       if (!module.addPending(1)) throw new BotRoomsError('GlobalTurnQueueFull', 'retry')
       const context = record.trigger.kind === 'handoff_result' ? '' : snapshotOf(record.roomId, record.botId)
@@ -1728,14 +1744,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         // `markDelivered` landed in between: then the turn is live and is cancelled as one, below.
         if (await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' }, { onlyReserved: true })) return
       }
-      const state = runtime.get(operationId)
-      if (state !== undefined) {
-        // The adapter rejects with TurnCancelled; deliver() reports `turn-finished` with the cause.
-        state.controller.abort('cancelled by user')
-        return
-      }
-      // Delivered per the record but not in the runtime: the delivery registers a moment from now and aborts then.
-      pendingCancels.add(operationId)
+      // A turn that ended on its own meanwhile (or was settled by a structural cancel) is a no-op: the executor
+      // settles and reports the abort below, never a second settlement, and no abort waits for a later retry.
+      if (TERMINAL.includes(recordOf(operationId)?.state ?? 'cancelled')) return
+      abortOrDefer(operationId, 'cancelled by user')
     },
 
     async cancelRoom(roomId, reason = 'room removed') {
@@ -1916,6 +1928,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
       disposed = true
       replayQueue = []
       replaying.clear()
+      pendingCancels.clear()
       for (const [, state] of runtime) {
         state.controller.abort('plugin disposed')
         if (state.timer !== undefined) clearTimeout(state.timer)

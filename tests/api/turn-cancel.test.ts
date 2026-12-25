@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import type { TurnRecord } from '../../host/storage/records.ts'
+import { TurnFailed } from '../../host/ports.ts'
 import { createApiService } from '../../host/api/service.ts'
 import { commandId, createAppHarness, gatedScript, waitFor } from '../helpers/app-harness.ts'
 
@@ -126,6 +127,57 @@ describe('#27 turn.cancel through the API', () => {
       assert.ok(line !== undefined)
       assert.match(line.text, /已取消（cancelled by user）/u)
       assert.equal((await app.facade.posts.page(room.id)).some((post) => post.kind === 'message' && post.text === 'ran to the end'), false, 'the backend never answered')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('a cancel of a turn that already ended is a no-op and leaves nothing behind: the retry of the same operationId runs to its end', async () => {
+    const h = await createAppHarness()
+    try {
+      const app = h.app()
+      const bot = await app.facade.bots.create({ name: 'Kai'})
+      const room = await app.facade.rooms.create({ name: 'ended-room', memberIds: [bot.id], replyMode: 'mentions' })
+      h.backend.script = async () => { throw new TurnFailed('broke on its own') }
+      const posted = await app.facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Kai go', commandId: commandId() })
+      const operationId = posted.turns[0]!.operationId
+      await waitFor(() => app.facade.turns.get(operationId)?.state, (state) => state === 'failed', 'the turn failed on its own')
+      await app.facade.turns.cancel(operationId)
+      assert.equal(app.facade.turns.get(operationId)?.state, 'failed', 'nothing settled')
+      h.backend.script = async () => 'retried fine'
+      await app.facade.turns.retry(operationId)
+      await waitFor(() => app.facade.turns.get(operationId)?.state, (state) => state === 'done', 'the retry ran to its end')
+      assert.equal((await app.facade.posts.page(room.id)).some((post) => post.kind === 'message' && post.text === 'retried fine'), true)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('cancelBot on a turn delivered per the record but not yet registered aborts it at registration (the structural cancel\'s window)', async () => {
+    const h = await createAppHarness()
+    try {
+      const app = h.app()
+      const bot = await app.facade.bots.create({ name: 'Lux' })
+      const room = await app.facade.rooms.create({ name: 'race-room-3', memberIds: [bot.id], replyMode: 'mentions' })
+      gatedScript(h, [0])
+      const table = app.storage.turns
+      const realUpdate = table.update.bind(table)
+      const gate = Promise.withResolvers<void>()
+      let armed = true
+      table.update = (async (key: string, fn: (current: TurnRecord) => TurnRecord) => {
+        const result = await realUpdate(key, fn)
+        if (armed && result.state === 'delivered') { armed = false; await gate.promise }
+        return result
+      }) as typeof table.update
+      const posted = await app.facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Lux go', commandId: commandId() })
+      const operationId = posted.turns[0]!.operationId
+      await waitFor(() => app.turns.recordOf(operationId)?.state, (state) => state === 'delivered', 'the record delivered, the runtime not yet registered')
+      await app.turns.cancelBot(bot.id)
+      assert.equal(app.facade.turns.get(operationId)?.state, 'cancelled', 'settled here, not through the executor')
+      gate.resolve()
+      await waitFor(() => h.backend.deliveries.length, (count) => count === 1, 'the delivery registered')
+      await waitFor(() => h.backend.deliveries[0]?.signal.aborted, (aborted) => aborted === true, 'aborted at registration')
+      assert.equal((await app.facade.posts.page(room.id)).some((post) => post.kind === 'message' && post.text === 'late'), false, 'the backend never answered')
     } finally {
       await h.cleanup()
     }

@@ -38,11 +38,9 @@ type CancelClass = 'receipt' | 'silent' | 'failed' | 'non-turn' | 'relay'
 const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
   // The human stopped B (also while it is still queued, attempts unchanged), B left before delivery, or its own agent gave up → a `cancelled` receipt (F2 / F3).
   receipt: [
-    "turns/index.ts: state.controller.abort('cancelled by user')",
+    // #27: the human's abort itself goes through `abortOrDefer` (relay below) with this reason; the reserved-path settlement
     // #27: the reserved-path settlement writes only if the record is still `reserved` (`markDelivered` may have landed since the read).
     "turns/index.ts: if (await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' }, { onlyReserved: true })) return",
-    // #27: a cancel that found the record `delivered` before the runtime registered it aborts the moment the delivery registers.
-    "turns/index.ts: if (pendingCancels.delete(turn.operationId)) controller.abort('cancelled by user')",
     // `room removed` on the same line is the silent half: with the room gone no asker is left to tell.
     "turns/index.ts: await endUndelivered(turn, { kind: 'cancelled', reason: members === undefined ? 'room removed' : 'bot left the room' }, false)",
     "backends/cli-acp/index.ts: if (stopReason === 'cancelled') throw new TurnCancelled('cancelled by the agent')",
@@ -58,8 +56,9 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
     "backends/cli-acp/index.ts: target.inflight?.abort('plugin disposed')",
     "backends/cli-acp/index.ts: target.inflight?.abort('session closed')",
     "turns/index.ts: state.controller.abort('plugin disposed')",
-    'turns/index.ts: for (const record of live) runtime.get(record.operationId)?.controller.abort(reason)',
-    "turns/index.ts: for (const record of live) await settle(record.operationId, { kind: 'cancelled', reason })",
+    // #27: a reserved turn settles here unless `markDelivered` landed since the listing (then it is live: aborted, relay below, and settled).
+    "turns/index.ts: if (record.state === 'reserved' && await settle(record.operationId, { kind: 'cancelled', reason }, { onlyReserved: true })) continue",
+    "turns/index.ts: await settle(record.operationId, { kind: 'cancelled', reason })",
     "turns/index.ts: if (turn.botId === botId && turn.state === 'reserved') await settle(turn.operationId, { kind: 'cancelled', reason: 'bot removed' })",
     // Design 011 S3: a cli-acp fork's teardown (reached only through its trunk's disposal) aborts its in-flight prompt with the trunk's reason.
     "backends/cli-acp/index.ts: if (target.inflight !== undefined) target.inflight.abort('session closed')",
@@ -104,6 +103,9 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
     'backends/cli-acp/index.ts: if (fork.conn === target.conn) fork.inflight?.abort(cause)',
     'backends/dsh-agent/fork.ts: if (closed) throw new TurnCancelled(closedWith)',
     'turns/index.ts: state.controller.abort(reason)',
+    // #27: `abortOrDefer` aborts a live delivery now or at its registration with the caller's reason (the human's, or a structural cancel's).
+    'turns/index.ts: if (state !== undefined) { state.controller.abort(reason); return }',
+    'turns/index.ts: if (deferred !== undefined) { pendingCancels.delete(turn.operationId); controller.abort(deferred) }',
     'turns/index.ts: settlement = timedOut === undefined ? { kind: \'cancelled\', reason } : { kind: \'failed\', reason: timedOut }',
     // rooms settles what turn-finished brought; S3 reads the outcome from `receiptOutcomeOf` right before this line.
     'rooms/index.ts: await settle_(cancelled ? { kind: \'cancelled\', reason } : { kind: \'failed\', reason })',
