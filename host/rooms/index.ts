@@ -504,13 +504,16 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const roomGone = table.get(cmd.roomId) === undefined
     // The record may be purged between the read above and the write: a gone room has nothing left to settle.
     // A room that exists keeps the plain call (its TurnNotFound stays a real error).
-    const settle_ = (settlement: Parameters<TurnsFacade['settle']>[1]): Promise<void> =>
-      roomGone
-        ? svc.turns.settle(cmd.turnOpId, settlement).catch((error: unknown) => {
-          if (error instanceof BotRoomsError && error.code === 'TurnNotFound') return
+    const settle_ = async (settlement: Parameters<TurnsFacade['settle']>[1]): Promise<void> => {
+      if (roomGone) {
+        await svc.turns.settle(cmd.turnOpId, settlement).catch((error: unknown) => {
+          if (error instanceof BotRoomsError && error.code === 'TurnNotFound') return false
           throw error
         })
-        : svc.turns.settle(cmd.turnOpId, settlement)
+        return
+      }
+      await svc.turns.settle(cmd.turnOpId, settlement)
+    }
     // D-20 fix: a `bot.remove` deletes the bots row before its live turns' notices land; `rememberRemovedBot`
     // kept the name for those (bot, room) turns only.
     const bot = deps.bots.get(turn.botId)

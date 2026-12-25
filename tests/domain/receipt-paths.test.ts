@@ -39,7 +39,10 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
   // The human stopped B (also while it is still queued, attempts unchanged), B left before delivery, or its own agent gave up → a `cancelled` receipt (F2 / F3).
   receipt: [
     "turns/index.ts: state.controller.abort('cancelled by user')",
-    "turns/index.ts: await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' })",
+    // #27: the reserved-path settlement writes only if the record is still `reserved` (`markDelivered` may have landed since the read).
+    "turns/index.ts: if (await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' }, { onlyReserved: true })) return",
+    // #27: a cancel that found the record `delivered` before the runtime registered it aborts the moment the delivery registers.
+    "turns/index.ts: if (pendingCancels.delete(turn.operationId)) controller.abort('cancelled by user')",
     // `room removed` on the same line is the silent half: with the room gone no asker is left to tell.
     "turns/index.ts: await endUndelivered(turn, { kind: 'cancelled', reason: members === undefined ? 'room removed' : 'bot left the room' }, false)",
     "backends/cli-acp/index.ts: if (stopReason === 'cancelled') throw new TurnCancelled('cancelled by the agent')",

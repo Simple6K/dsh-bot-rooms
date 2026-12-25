@@ -100,6 +100,12 @@ export interface SettleOptions {
    * `markDelivered`, yet F1's `attempts < 3` must still bound human retries of it.
    */
   readonly countAttempt?: boolean
+  /**
+   * Write only if the record is still `reserved` when the write runs (#27): a human cancel that read `reserved`
+   * races `markDelivered`'s write; settling a turn that became `delivered` in between would leave its delivery
+   * running with a terminal record — no abort, no `turn-finished`. Returns false when nothing was written.
+   */
+  readonly onlyReserved?: boolean
 }
 
 export interface TurnsModule extends TurnsFacade {
@@ -124,8 +130,8 @@ export interface TurnsModule extends TurnsFacade {
    */
   recover(): Promise<void>
   dispose(): Promise<void>
-  /** A turn that never reached `delivered` gives its global reservation back here — the one settlement entry (I17). */
-  settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<void>
+  /** A turn that never reached `delivered` gives its global reservation back here — the one settlement entry (I17). False: nothing was written (`onlyReserved`). */
+  settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<boolean>
   /**
    * Design 002 R3: every live turn of the room ends `cancelled` here, delivered ones too (the room's
    * `turn-finished` is dropped by the gate once the room row is gone, so this module settles itself).
@@ -285,6 +291,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   /** Turns waiting for a session slot while every open session is busy; one is woken per release. */
   const capacityWaiters: Array<() => void> = []
   const runtime = new Map<string, Runtime>()
+  /**
+   * Human cancels (#27) that found the record `delivered` but no runtime entry: the pump is between `markDelivered`
+   * and `deliverThrough`'s registration, so there is no controller to abort yet. `deliverThrough` consumes the id
+   * right after it registers and aborts then — without this the cancel was a silent no-op and the turn ran on.
+   */
+  const pendingCancels = new Set<string>()
   /** Design 008 K5: the activity rings by operationId — host memory only (N3); `arm` reads `openCount` here. */
   const activity = new Map<string, ActivityEntry>()
   /** Design 008 N7 / §4.1 ⑧: each session key's rings in creation order (oldest first, the running one included). */
@@ -1157,6 +1169,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     const controller = new AbortController()
     const deliveredAt = now()
     runtime.set(turn.operationId, { controller, deliveredAt, lastActivityAt: deliveredAt, pausedMs: 0, pausedSince: undefined, timer: undefined })
+    if (pendingCancels.delete(turn.operationId)) controller.abort('cancelled by user')
     const record = recordOf(turn.operationId)
     if (record !== undefined) arm(turn.operationId, record)
     let settlement: TurnSettlement
@@ -1350,10 +1363,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     if (record.state === 'reserved') releasePending(1)
   }
 
-  async function settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<void> {
+  async function settle(operationId: string, settlement: TurnSettlement, opts?: SettleOptions): Promise<boolean> {
     const record = recordOf(operationId)
     if (record === undefined) throw new BotRoomsError('TurnNotFound', operationId)
-    if (TERMINAL.includes(record.state)) return
+    if (TERMINAL.includes(record.state)) return false
     // I17: a turn still `reserved` holds one global reservation that `markDelivered` never released;
     // this is the one place it goes back (F3 / F4, I20, cancel, crash, F17 exhaustion).
     const reserved = record.state === 'reserved'
@@ -1372,6 +1385,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         // A settlement that landed while this one read the record (cancelRoom settles while the aborted
         // delivery's `turn-finished` is already queued) is the one that counts: never release twice.
         if (TERMINAL.includes(current.state)) return current
+        if (opts?.onlyReserved === true && current.state !== 'reserved') return current
         written = true
         return {
           ...current,
@@ -1388,10 +1402,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     } catch (error) {
       // `purgeOrphans` deleted the record between the read above and this write: it released the
       // slot, the cards and the reservation itself, so there is nothing left to settle.
-      if (recordOf(operationId) === undefined) return
+      if (recordOf(operationId) === undefined) return false
       throw error
     }
-    if (!written) return
+    if (!written) return false
     if (reserved) {
       releasePending(1)
       // A turn that ends `reserved` never ran on any line: a fork claimed whose open was refused (L2) and was then cancelled
@@ -1411,13 +1425,14 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     // a pump from here would hand the bot's next turn to an adapter that refuses it as a second
     // in-flight turn (or, with cli-acp, to the cancel of the first). Read after the write, so a
     // delivery that left meanwhile is the one that released the slot itself.
-    if (runtime.has(operationId)) return
+    if (runtime.has(operationId)) return true
     freeSlot(keyOf(record.botId, record.roomId), operationId)
     // Design 011 N1 / N11: a fork line goes back with its turn's settlement (a fork still inside the adapter keeps
     // it until `deliverThrough` returns, like the slot above); the turn's refusal mark ends with the turn.
     releaseFork(keyOf(record.botId, record.roomId), operationId)
     forkRefused.delete(operationId)
     pump(record.botId, record.roomId)
+    return true
   }
 
   /**
@@ -1708,16 +1723,19 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     async cancel(operationId) {
       const record = recordOf(operationId)
       if (record === undefined) throw new BotRoomsError('TurnNotFound', operationId)
+      if (record.state === 'reserved') {
+        // `settle` releases the reservation of a still-reserved turn (I17, one settlement entry) — unless
+        // `markDelivered` landed in between: then the turn is live and is cancelled as one, below.
+        if (await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' }, { onlyReserved: true })) return
+      }
       const state = runtime.get(operationId)
       if (state !== undefined) {
         // The adapter rejects with TurnCancelled; deliver() reports `turn-finished` with the cause.
         state.controller.abort('cancelled by user')
         return
       }
-      if (record.state === 'reserved') {
-        // `settle` releases the reservation of a still-reserved turn (I17, one settlement entry).
-        await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' })
-      }
+      // Delivered per the record but not in the runtime: the delivery registers a moment from now and aborts then.
+      pendingCancels.add(operationId)
     },
 
     async cancelRoom(roomId, reason = 'room removed') {

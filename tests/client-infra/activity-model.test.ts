@@ -4,8 +4,9 @@
  * `memo(Message)` and the entry selector stable under the 1/s activity pushes.
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { createFailedTurnsIndex, formatDuration, forkPartOf, hasStepList, NO_TURNS, placeholderKeyOf, runningElapsedMs, summaryPartsOf } from '../../client/stream/activityModel.ts'
+import { createFailedTurnsIndex, formatDuration, forkPartOf, hasStepList, NO_TURNS, placeholderKeyOf, runningElapsedMs, stopTurnCommandOf, summaryPartsOf } from '../../client/stream/activityModel.ts'
 import { DICTIONARY, type BotRoomsLocaleKey, type BotRoomsTranslate } from '../../client/locale.ts'
 import type { TurnActivityDto, TurnActivityStepDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 
@@ -115,6 +116,26 @@ test('design 011 §4.5: the placeholder sentence follows queuedReason only on a 
   for (const state of ['delivered', 'done', 'failed', 'cancelled', 'unknown'] as const) {
     assert.equal(placeholderKeyOf({ state, queuedReason: 'lines-full' }), 'stream.thinking', state)
   }
+})
+
+test('#27: every running row offers 「停止」 as one turn.cancel by operation id — reserved (queued) and delivered alike; a terminal row offers nothing; the stream renders it beside the head, never inside the toggle', () => {
+  assert.deepEqual(stopTurnCommandOf({ state: 'reserved', operationId: 'turn_q' }), { type: 'turn.cancel', operationId: 'turn_q' }, 'a queued turn can be withdrawn')
+  assert.deepEqual(stopTurnCommandOf({ state: 'delivered', operationId: 'turn_d' }), { type: 'turn.cancel', operationId: 'turn_d' })
+  for (const state of ['done', 'failed', 'cancelled', 'unknown'] as const) {
+    assert.equal(stopTurnCommandOf({ state, operationId: 'turn_x' }), undefined, state)
+  }
+  // The copy exists in both dictionaries, and the toast names what happened.
+  assert.equal(DICTIONARY.zh['activity.stop'], '停止')
+  assert.equal(DICTIONARY.en['activity.stop'], 'Stop')
+  assert.equal(DICTIONARY.zh['toast.turnCancelled'], '已停止')
+  assert.equal(DICTIONARY.en['toast.turnCancelled'], 'Turn stopped')
+  // The running block's head row holds the toggle and the stop as siblings; the placeholder row gets the same button.
+  const activity = readFileSync(new URL('../../client/stream/TurnActivity.tsx', import.meta.url), 'utf8')
+  assert.match(activity, /<div className="br-activity__row">\s*<Head[^>]*>[\s\S]*?<\/Head>\s*<StopTurnButton operationId=\{props\.operationId\} state=\{entry\.state\}/u, 'the stop follows the closed Head inside the row')
+  const headInner = activity.match(/<Head expandable=\{expandable\}[^>]*>([\s\S]*?)<\/Head>/u)?.[1] ?? ''
+  assert.equal(headInner.includes('StopTurnButton'), false, 'no stop button inside the Head toggle')
+  const stream = readFileSync(new URL('../../client/stream/Stream.tsx', import.meta.url), 'utf8')
+  assert.match(stream, /className="br-thinking"[^>]*>[\s\S]*?<StopTurnButton operationId=\{entry\.operationId\} state=\{entry\.state\} t=\{props\.t\} \/>\s*<\/div>/u, 'the placeholder row offers the stop too')
 })
 
 test('the failed-turns index hands out the same arrays while the entries are the same references, and only the changed post\'s array changes', () => {

@@ -34,7 +34,7 @@ import { noticeActionOf, noticeRetryableOf } from './noticeAction.ts'
 import { noticeReceiptOf, receiptLineOf } from './receiptLine.ts'
 import { RoomMarkdown, RoomMarkdownProvider, roomMarkdownLabels } from './RoomMarkdown.tsx'
 import { scrollToPost } from './scroll.ts'
-import { TurnActivityRunning, TurnActivitySummary } from './TurnActivity.tsx'
+import { StopTurnButton, TurnActivityRunning, TurnActivitySummary } from './TurnActivity.tsx'
 
 export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTranslate }): ReactNode {
   const roomId = props.roomId
@@ -137,13 +137,14 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
         )}
       </ol>
       </RoomMarkdownProvider>
-      {/* Design 008 §4.3: a delivered turn with a ring shows the activity block; a reserved turn (a retry still carrying the previous attempt's frozen ring) and a turn whose backend sends no signal (F1) keep the placeholder — which a reserved turn behind a busy trunk gets with its `queuedReason` (design 011 §4.5). */}
+      {/* Design 008 §4.3: a delivered turn with a ring shows the activity block; a reserved turn (a retry still carrying the previous attempt's frozen ring) and a turn whose backend sends no signal (F1) keep the placeholder — which a reserved turn behind a busy trunk gets with its `queuedReason` (design 011 §4.5). #27: every running row offers 「停止」. */}
       {running.map((entry) => (entry.state === 'delivered' && entry.activity !== undefined
         ? <TurnActivityRunning key={entry.operationId} operationId={entry.operationId} name={nameOf(entry.botId)} t={props.t} />
         : (
           <div key={entry.operationId} className="br-thinking" data-bot-rooms-thinking={entry.botId}>
             <span className="br-ava br-ava--sm" style={{ background: bots.find((bot) => bot.id === entry.botId)?.avatarColor }}>{nameOf(entry.botId).slice(0, 1)}</span>
             <TextShimmer active className="br-dim" data-bot-rooms-queued-reason={entry.queuedReason}>{props.t(placeholderKeyOf(entry), { name: nameOf(entry.botId) })}</TextShimmer>
+            <StopTurnButton operationId={entry.operationId} state={entry.state} t={props.t} />
           </div>
         )))}
       <div ref={bottom} />

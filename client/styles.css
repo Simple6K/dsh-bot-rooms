@@ -283,6 +283,13 @@
 .br-activity__head--plain { cursor: default; }
 .br-activity__dot { color: var(--br-accent2); flex: none; }
 .br-activity__chevron { color: var(--br-text4); flex: none; font-size: 10px; }
+/* #27: the running block's head row — the toggle and 「停止」 are siblings (never a button inside a button); the head
+   takes the width, the stop button stays at the right edge. The placeholder row (.br-thinking) gets the same button
+   pushed to its right edge. */
+.br-activity__row { display: flex; align-items: center; gap: 4px; max-width: 100%; }
+.br-activity__row > .br-activity__head { flex: 1 1 auto; min-width: 0; }
+.br-activity__stop { flex: none; }
+.br-thinking > .br-activity__stop { margin-left: auto; }
 /* Design 011 §4.5: the 「分叉 n」 badge leads a fork turn's head (running or summary); same accent as the round badge. */
 .br-activity .br-badge--fork { flex: none; color: var(--br-accent2); border-color: rgba(122, 170, 255, 0.5); }
 .br-activity__steps { list-style: none; padding-left: 22px; }

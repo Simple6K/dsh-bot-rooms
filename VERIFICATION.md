@@ -890,3 +890,27 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 「issue 修复」房间的维护者（ccb-dev）新建一张工单：`node bin/bot-rooms.mjs item-add --bot-id <自己> --room-id issue 修复 --title "<标题>"` 返回 `{ ok: true, result: { id, status: "planned", … } }`；房间的「工单」页签出现它；它随后的 `item-update --item-id <该 id>` 能改状态。
 - 同一维护者对不在的房间 / 不是成员的房间调用 → `RoomNotFound` / `NotMember`，不建单。
+
+## 问题修复 #27 · 「停止 bot 回合」命令 + 界面入口 + 取消竞态（2026-12-26）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 协议（`tests/protocol`） | `tests/protocol/commands-dto.test.ts`「#27」 | `turn.cancel { operationId }` 可解析；`turnOpId` 键、缺 id、空 id 拒 |
+| 组合根 / API（`tests/api`） | `tests/api/turn-cancel.test.ts`（3） | 经 API 停交付回合：abort → `cancelled` → 「已取消（cancelled by user）」系统帖（普通帖触发的回合无 notice）；停排队（reserved）回合：不发交付、无帖；`TurnNotFound`；已结算回合再停是 no-op。窗口二（记录已 delivered、runtime 未登记）：确定性钉死 `markDelivered` 返回前的停顿，`cancel` 后交付一登记就 abort。窗口一（`cancel` 读到 reserved、`settle` 写时已 delivered）：确定性交错两次写，记录不被覆写、改走 abort |
+| 交接（`tests/api`） | `tests/api/turn-cancel-handoff.test.ts` | 停一个交接回合：失败帖带 `turn-cancelled` 回执（`botName` / `targetName` 是名字）、asker 收到回执回合并回复 |
+| 客户端纯函数（`tests/client-infra`） | `tests/client-infra/activity-model.test.ts`「#27」 | `stopTurnCommandOf`：reserved / delivered 出命令、终态不出；中英文案；源码钉死「停止」在 `Head` 之外作兄弟、占位行也有 |
+| 取消点清单（`tests/domain`） | `tests/domain/receipt-paths.test.ts` | 两处新取消点归 `receipt` 类，原因字面量集合不变 |
+
+变异验证：去掉 `settle` 的 `onlyReserved` 守卫 → 窗口一用例红；去掉 `deliverThrough` 登记后的 `abort` → 窗口二用例红（均改回后全绿）。CPU 压力下（6 个自旋定时器）交接取消 5/5 走完 `turn.cancelled → receiptQueued → … → turn.done`。非真实全量 1113 / 1113。
+
+### 待用户在真实客户端验证（**含界面，需真机**）
+
+主机改了 `host/api/service.ts`、`host/turns/index.ts`、`host/rooms/index.ts`、`host/facade.ts`，需 ⌘Q 完全退出再打开；再 ⌘R 加载新客户端（`client/stream/TurnActivity.tsx`、`Stream.tsx`、`activityModel.ts`、`locale.ts`、`styles.css`）。
+
+- 一个 bot 回合运行中：活动块头部（「● 名字 正在工作 · 第 N 步 · N 秒」）右侧有「停止」；折叠开关仍可点、不嵌套。
+- 点「停止」 → 按钮置灰、toast「已停止」；随后出现「名字 的回合已取消（cancelled by user）」系统帖；bot 的进程确实停了（CLI 会话里不再有输出）。
+- 「思考中」/「排队中（…）」占位行右侧也有「停止」；停一个排队中的回合，那一行直接消失、没有系统帖（AA-4）。
+- 交接链：A 交接给 B，B 运行中点「停止」→ B 的取消帖带「· 已通知 A」，A 收到回执回合。
+- 刚点「停止」就立刻再点其他按钮、或在回合刚开始的一瞬间点停止：不应出现「行消失了但 bot 还在跑」（AA-3）。

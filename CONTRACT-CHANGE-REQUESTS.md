@@ -397,3 +397,10 @@ Applied by issue #32 · CLI `item-add` (2026-12-26; additive, registered by the 
 |---|---|---|---|
 | `shared/protocol/routes.ts` | `CLI_VERBS` += `'item-add'` (a new local-token route, `POST /dsh-bot-rooms/cli/item-add`) | A CLI-kind bot (`ccb-dev` / `claude-code` / `cli-acp`) could only change items (`item-update`) — the create was the dsh-agent tool `bot-rooms_item_add` alone, so the issue-fix room's maintainer could not open the tickets its persona asks for | #32 |
 | `shared/protocol/cli.ts` | `CLI_REQUEST_SCHEMAS['item-add']` = `{botId, roomId (id or exact room name), title: text(itemTitleMax), description?: string ≤ itemDescriptionMax}`; the answer is the item DTO (as `item-update`'s) | The body of the verb above; the guards are the tool's (caller sits in the room → `NotMember`, then `facade.items.create`'s owner / limit / title checks). No `doneMeans` on the wire yet (`DECISIONS.md` K-2) | #32 |
+
+Applied by issue #27 · 「停止」 a running turn (2026-12-26; additive):
+
+| Contract | Change | Why | Issue |
+|---|---|---|---|
+| `shared/protocol/commands.ts` | += `CancelTurnCommandSchema` = `envelope('turn.cancel', { operationId: id })`, a member of `CommandDtoSchema`; `host/api/service.ts` `case 'turn.cancel'` → `app.turns.cancel(command.operationId)` → `{type:'void'}`. Same key as `turn.retry`; throws `TurnNotFound` | The Facade's human cancel existed (`TurnsFacade.cancel`) but no command reached it: a bot that ran wild could only be stopped by clearing the room. Additive: old clients never send it, old hosts refuse it as an unknown command | #27 |
+| `host/facade.ts` | `TurnsFacade.settle(operationId, settlement)` → `Promise<boolean>` (was `Promise<void>`): `false` = nothing was written (already terminal, record gone, or the module's `onlyReserved` guard); every existing caller ignored the value | A human cancel that read a turn `reserved` races `markDelivered`'s write; the settlement must decline to write over a turn that became `delivered` in between, and the cancel must learn that so it aborts the live delivery instead (`DECISIONS.md` AA-3). The `SettleOptions.onlyReserved` it needs is the module's own surface, not frozen | #27 |

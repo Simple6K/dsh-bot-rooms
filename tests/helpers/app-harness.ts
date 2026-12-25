@@ -116,7 +116,9 @@ export class ScriptedBackend implements BotBackend {
         const delivery: Delivery = { botId: input.bot.id, input: turn, signal }
         this.deliveries.push(delivery)
         try {
-          // Like a real adapter, an abort ends the delivery (F2 timeout / F9 cancel) with the cause.
+          // Like a real adapter, an abort ends the delivery (F2 timeout / F9 cancel) with the cause — including one that
+          // already fired before the adapter was called (stream-json checks `signal.aborted` first; #27's early cancel).
+          if (signal.aborted) throw new TurnCancelled(String(signal.reason))
           const aborted = new Promise<never>((_resolve, reject) => {
             signal.addEventListener('abort', () => { reject(new TurnCancelled(String(signal.reason))) }, { once: true })
           })

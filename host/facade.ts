@@ -225,9 +225,10 @@ export interface TurnsFacade {
   /**
    * Terminal transition (F1 / F2 / F5 / F18): writes state, settles pending approval resolvers with
    * `cancelled` (F9), frees the slot. A turn still `reserved` gives its global reservation back
-   * here — the one settlement entry for every path that never delivered (I17).
+   * here — the one settlement entry for every path that never delivered (I17). Resolves false when
+   * nothing was written (already terminal, record gone, or the module's `onlyReserved` guard, #27).
    */
-  settle(operationId: string, settlement: TurnSettlement): Promise<void>
+  settle(operationId: string, settlement: TurnSettlement): Promise<boolean>
   /** Single-record atomic write of `handedTo` (append-only) and `handoffEvaluated=true`; idempotent; throws TurnNotFound. */
   markHanded(operationId: string, handedTo: readonly string[]): Promise<void>
   /** Throws UnknownApproval / AlreadyResolved; calls the resolver exactly once. */
