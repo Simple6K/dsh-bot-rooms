@@ -1128,7 +1128,7 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 
 ## AB · Markdown 渲染器的实现决定（2026-12-26 补记；实现于 2026-12-17，ab9f8d0）
 
-设计 006 / 007 是调研，第一批落地时没有记决定；#21 补记。节名按 K 节「待定」的双字母顺序。
+设计 006 / 007 是调研，第一批落地时没有记决定；#21 补记。节名按 K 节「待定」的双字母顺序；`AA` 已被 #27 取走（在分支 `fix/27-turn-cancel` 上，待真机后合入），本节顺延为 AB。
 
 | # | 决定 | 做法 | 依据（路径:行号） |
 |---|---|---|---|
@@ -1136,4 +1136,4 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AB-2 | 人消息同样走 dsh 原语 | `UserTextRun` + `UserMessageBubble`，自写 `renderRich` 全部移除——按 007 §4.1 第 2 项；006「人消息保持现状」的几处作废（006 §8） | `client/stream/Stream.tsx` |
 | AB-3 | 令牌映射选全局 | `client/styles.css` 全局 `--dsw-*` 映射约 60 处，不只 Markdown 容器——007 的 F1 随第一批做完 | `client/styles.css` |
 | AB-4 | 与 ui-primitives 的版本耦合，如实记 | 从包根导入 `@deepseek-ai/dsh-client-ui-primitives`（devDep 钉 0.3.0-rc.1）；`engines.dsh` 下限**未收窄**（仍 `>=0.2.2-rc.3 <0.4.0`）：`MarkdownText` 在下限版本是否可用没有核过，真机跑过的是 0.3.0-rc.1 及以后（V 节）。要收窄时改 `engines` 并在 README「Install」同步 | `package.json` |
-| AB-5 | 回归约束 | `tests/client-infra/markdown-labels.test.ts`（2）：两种语言的文案与字典逐键一致、`MarkdownLabels` 形状；适配器只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法、人消息走原语、`renderRich` 不在源码里。DOM 层（代码卡、数学、外链委托）只能真机——`VERIFICATION.md`「#21」 | 左列 |
+| AB-5 | 回归约束 | `tests/client-infra/markdown-labels.test.ts`（2）：zh / en 两份文案各与字典逐键 `deepEqual`、`MarkdownLabels` 形状；适配器只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法、人消息走原语、`renderRich` 不在源码里。DOM 层（代码卡、数学、外链委托）只能真机——`VERIFICATION.md`「#21」 | 左列 |
