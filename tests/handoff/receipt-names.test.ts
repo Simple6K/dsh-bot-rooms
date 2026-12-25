@@ -92,7 +92,9 @@ describe('#31 receipt names come from the mail', () => {
   })
 
   it('the asker\'s result turn is built after the target\'s row is gone: its body names the target from the result mail', async () => {
-    const h = await createAppHarness({ maxForks: 0 }) // the busy Ivy must queue the result turn, not fork it
+    // `maxForks: 0` keeps the pin honest on a forkable backend (the harness's fake is not): otherwise the busy Ivy
+    // forks, the result turn is built at once, and the body would be named while Jon's row still exists.
+    const h = await createAppHarness({ maxForks: 0 })
     try {
     const { facade, handoff } = h.app()
     const { bots, roomId } = await roomWith(h, 'Ivy', 'Jon')
