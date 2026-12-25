@@ -5,11 +5,16 @@
  * child's exit). #4: it mirrors the production local seam (`dsh-subprocess-local`): POSIX children
  * run in a detached process group, `terminate()` signals the whole group (SIGTERM, then SIGKILL
  * after `graceMs`), and `waitForExit()` waits until the group is empty — not only the direct child.
+ * The env is scrubbed the way the seam scrubs it (`scrubbedEnv`: credential-named and `DSH_*` entries dropped) before
+ * the spec's explicit entries are merged — the adapters rely on that scrub (`spawnEnvOf`: 「explicit env merges after
+ * the scrub」), and a bot session running the suite carries a live `DSH_BOT_ROOMS_*` set that must not reach a fake
+ * CLI (#29).
  * Records every spec and every terminate call so tests can assert on env, cwd and the F5 ladder.
  */
 import { spawn as nodeSpawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import type { SubprocessHandleLike, SubprocessSpecLike } from '../../../host/backends/process.ts'
+import { scrubbedEnv } from '../../../host/tools/shell.ts'
 
 export interface RecordedSpawn {
   readonly spec: SubprocessSpecLike
@@ -27,7 +32,7 @@ export function createNodeSpawn(): NodeSpawn {
   const calls: RecordedSpawn[] = []
   const spawn = (spec: SubprocessSpecLike): SubprocessHandleLike => {
     const child = nodeSpawn(spec.argv[0] as string, [...spec.argv.slice(1)], {
-      cwd: spec.cwd, stdio: ['pipe', 'pipe', spec.stdio.stderr], env: { ...process.env, ...(spec.env ?? {}) },
+      cwd: spec.cwd, stdio: ['pipe', 'pipe', spec.stdio.stderr], env: { ...scrubbedEnv(), ...(spec.env ?? {}) },
       detached: process.platform !== 'win32', windowsHide: process.platform === 'win32',
     })
     const pid = child.pid

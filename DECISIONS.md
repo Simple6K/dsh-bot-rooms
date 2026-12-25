@@ -1103,3 +1103,13 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | N-2 | 存储 / 领域不变 | `triggerSeq` 只在 DTO 线上：`PostRecord.notice`、`SystemNotice`、表结构零改动；旧行、旧 DTO、旧 host 照旧解析（缺席时客户端退回原来的 `post.seq > clearSeq` 判断）。旧客户端忽略新键 | `shared/protocol/dto.ts:145`；`host/storage/records.ts:183` |
 | N-3 | 客户端纯函数 | `noticeRetryableOf(post, clearSeq)`：无清空点 → true；notice 为 `handoff-incomplete` / `turn-failed` 且 `triggerSeq` 在 → `triggerSeq > clearSeq`（与主机 `underClearPoint` 的 `seq <= clearPoint.seq` 拒绝对偶）；否则退回 `post.seq > clearSeq`。`Stream` 的系统帖改用这个门；回复帖的失败回合重试仍按帖自身 seq（那帖就是触发帖，与主机一致）；`mail-failed` 不参与清空守卫，照旧 | `client/stream/noticeAction.ts:60`；`client/stream/Stream.tsx:185` |
 | N-4 | 测试与变异 | 新 `tests/api/notice-anchor.test.ts`：纯 `postToDto` 形状（两类 turn-retry notice、无锚点不带键、`mail-failed` 不问、不改写存储记录）；清空后交接评估再次失败，第二张通知帖落在清空点之后而触发帖在点之前，`/state` 与 `/resource` 的 notice 都带 `triggerSeq = 1`，`handoff.retry` 被 `invalidRequest` 拒绝。`tests/protocol/notice-resend.test.ts`：新旧 DTO 形状、非法 `triggerSeq` 拒绝。`tests/client-infra/notice-action.test.ts`：清空点两侧、再次清空隐藏、`turn-failed`、无锚点回退、`mail-failed` 不受影响、`Stream` 走 `noticeRetryableOf` 的源码钉死。变异：`noticeRetryableOf` 忽略 `triggerSeq` → client-infra 新用例红；`postToDto` 不写 `triggerSeq` → api 两例红（均已改回） | 左列 |
+
+## T · #29 测试拉起的 CLI 子进程不继承会话的 `DSH_BOT_ROOMS_*`（2026-12-26）
+
+字母取 T：S 已是 S1–S6 节名，T 是 R 之后第一个未用字母。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| T-1 | 两处拉起点都按生产 seam 的顺序给 env：先清洗，再叠加显式项，且只用一条清洗规则 | `tests/cli-acp/cli-routes.test.ts` `run()`：`{ ...scrubbedEnv(), DSH_BOT_ROOMS_CLI_CONFIG: <本套件临时 home 下的 cli.json>, ...用例覆盖 }`；`tests/cli-acp/helpers/node-spawn.ts`：`{ ...scrubbedEnv(), ...spec.env }`。`scrubbedEnv` 是 `host/tools/shell.ts` 里「本插件拉起的每个子进程」共用的那一条规则（凭据名 + `DSH_` 前缀），替身头注释写明 | `bin/bot-rooms.mjs` `resolveTarget`（显式 > env > 配置文件）；`host/backends/process.ts` `spawnEnvOf`（「explicit env merges after the scrub」） |
+| T-2 | 为什么替身也要改（修一类问题） | 后端只显式给 TOKEN / URL / CLI / BOT_ID（worker 再给 DISPATCH_ID），其余 `DSH_*` 靠 seam 清掉；替身原先 `...process.env` 不清 → 会话的 `CLI_CONFIG` / `BOT_ID` / `DISPATCH_ID` 漏进每个假 CLI（如 fake-claude 按 `DSH_BOT_ROOMS_DISPATCH_ID` 命名记录文件）。`tests/real/*` 也经同一替身拉起，改后与生产 seam 一致（真 CLI 的凭据在它自己的配置目录，README「Prerequisites」）；本轮未跑 `tests/real`（需用户同意） | `host/backends/process.ts:159`；`tests/backends/helpers/fake-claude.mjs:86` |
+| T-3 | 测试与变异 | 新 `tests/cli-acp/node-spawn-env.test.ts`（1）：种下 `CLI_CONFIG` / `DISPATCH_ID` / `TOKEN` / `DSH_HOME` / `*_KEY` → 子进程 env 里全无，spec 的 TOKEN / BOT_ID 在，PATH 在。`cli-routes.test.ts` 新用例：种下会话的 TOKEN / URL / 指向诱饵文件的 CLI_CONFIG / BOT_ID / DISPATCH_ID → `memory-write` 仍经本套件的配置文件到达门面；覆盖 TOKEN 的拒绝用例照旧 `badToken`。变异：替身改回 `...process.env` → 替身用例红（`CLI_CONFIG` 漏入）；`run()` 改回 `...process.env` → bin 用例红（均已改回）。非真实全量 **1105/1105** | 左列 |

@@ -854,3 +854,19 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 房间里有一张清空点之前触发的「交接未完成」系统通知帖（通知帖本身在清空点之后落地）：消息流不显示「重试交接」按钮。
 - 清空点之后触发的交接若未完成：通知帖照常显示「重试交接」，点击后主机受理（按钮停用）。
 - 失败回合的「重试」在清空前触发的帖上隐藏、清空后触发的帖上照常显示并可点击。
+
+## 问题修复 #29 · 测试拉起的 CLI 子进程不继承会话凭据（2026-12-26）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 测试替身（`tests/cli-acp`） | `tests/cli-acp/node-spawn-env.test.ts` | 替身给子进程的 env：会话种下的 `DSH_BOT_ROOMS_CLI_CONFIG` / `DISPATCH_ID` / `TOKEN`、`DSH_HOME`、`*_KEY` 全部不在；spec 显式的 TOKEN / BOT_ID 在；spec 没给的 DISPATCH_ID 不在（不是会话那个）；PATH 等无关项照常透传；记录的 spec 就是传入的 spec |
+| bin 端到端（`tests/cli-acp`） | `tests/cli-acp/cli-routes.test.ts`「#29」 | 种下会话的 TOKEN / URL / 指向诱饵配置文件的 CLI_CONFIG / BOT_ID / DISPATCH_ID，不带任何覆盖跑 `memory-write` → exit 0 且经本套件配置文件到达门面，输出不含种下的令牌；用例覆盖的 forged token 仍 `badToken` |
+
+变异验证：替身改回 `{ ...process.env, ...spec.env }` → 替身用例红（`CLI_CONFIG` 漏入）；`run()` 改回继承 `process.env` → bin 用例红（均改回后全绿）。非真实全量 1105 / 1105。
+
+### 待用户确认
+
+- 在任一 bot 会话（工程师 / 审查者 / 维护者）里**不加 `env -u`** 直接跑非真实全量：全绿，不再出现「this token is bound to bot_…」那一红。
+- `tests/real/`（真实 ccb-dev / ws）经同一替身拉起，改后子进程 env 与生产 seam 一致（凭据名 + `DSH_*` 清掉）；本轮未跑，建议用户跑一次 `node --test tests/real/`。
