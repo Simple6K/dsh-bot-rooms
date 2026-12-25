@@ -204,6 +204,7 @@ storage.posts.all(roomId).filter((post) => post.author.kind !== 'bot' && (clearP
 | F16 | 折叠区超出尾部 200，或清空点在已加载窗口之下 | `clearPoint.seq` 与已加载窗口的关系（`posts[0].seq`）——计数 N 取 `clearPoint.seq`，与窗口无关 | N = `clearPoint.seq`（不是已加载数），文案注明「展开后还需加载更早」；展开后「加载更早」翻进来的继续折叠区语义不变；清空点在窗口之下时不画线、按钮照常，翻进来的页进入折叠区后再画线（§4.5）；耗尽判据不改 | 无 |
 | F17 | SSE 丢事件 | 断线 | resync 快照 `/state?roomId=` 的 `room` 带 `clearPoint`；帖子未删，缓存照常合并 | 自动 |
 | F18 | 之后删除该房间 | `remove` R2 删行 | 连同 `clearPoint` 一起删；无额外清理 | — |
+| F19 | C3 逐成员 `forgetSession` 的 `backends` 行写失败（删 `sessions[]` 条目） | 行写按存储预算重试后仍失败 | **抛出**（#7，2026-12-21，`DECISIONS.md` Z-1）：清空命令在提交点 C5 之前就失败（503），不留半清空状态；原有三层吞错全部去掉，失败原文进日志；原文「失败只记日志」作废——残留 id 会让下一轮恢复旧上下文，启动清孤儿也不兜底 | 用户重试清空 |
 
 队列 / 重试上限：无新增队列；C5 用既有 `withStorageRetry`。
 
