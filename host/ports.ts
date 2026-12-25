@@ -296,6 +296,14 @@ export class BackendOpenError extends Error {
     this.kind = kind
     this.retryable = retryable
   }
+
+  /**
+   * `String(error)` and `causeOf(error)` (`.message`) must read the same text: the default `Error#toString` prepends
+   * `name: `, which doubles the prefix the message already carries in a turn's failure post.
+   */
+  override toString(): string {
+    return this.message
+  }
 }
 
 export class TurnFailed extends Error {
@@ -331,4 +339,3 @@ export class ToolRegisterError extends Error {
     this.name = 'ToolRegisterError'
   }
 }
-

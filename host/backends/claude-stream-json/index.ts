@@ -59,7 +59,7 @@ import {
 } from '../../ports.ts'
 import { cliSection, workerCliSection } from '../cli-prompt.ts'
 import { readNdjson } from '../ndjson.ts'
-import { causeOf, isPromiseLike, isRecord, redactor, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
+import { causeOf, isPromiseLike, isRecord, redactor, spawnEnvOf, stripInvisible, tapStderr, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
 import { sessionKey } from '../session-key.ts'
 import { progressLine, toolDetailOf } from '../tool-detail.ts'
 import { createForkSessions } from './fork.ts'
@@ -1095,43 +1095,6 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
       : outcome === PROMPT_TIMED_OUT ? denyReply('the room did not decide in time') : promptOutcomeReply(request, outcome, asked)
   }
 
-  /* ------------------------------------------------------------------ stderr of one child */
-
-  /**
-   * The child's stderr: forwarded to the console per line (redacted — a token split across two
-   * chunks would slip through a per-chunk replace) and the tail kept for a failure reason. Both
-   * the turn and the worker run read the same pipes this way.
-   */
-  function tapStderr(child: SubprocessHandleLike, context: { readonly botId: string; readonly redact: (text: string) => string }): { readonly tail: () => string; readonly flush: () => void } {
-    let tail = ''
-    let carry = ''
-    const forward = (text: string): void => {
-      const at = text.lastIndexOf('\n')
-      if (at === -1) {
-        carry += text
-        return
-      }
-      const complete = `${carry}${text.slice(0, at + 1)}`
-      carry = text.slice(at + 1)
-      forwardStderr(context.redact(complete))
-    }
-    const flush = (): void => {
-      if (carry.length === 0) return
-      const rest = carry
-      carry = ''
-      forwardStderr(context.redact(rest))
-    }
-    child.stderr?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString()
-      tail = `${tail}${text}`.slice(-limits.stderrTailMaxChars)
-      forward(text)
-    })
-    child.stderr?.on('end', flush)
-    child.stderr?.on('close', flush)
-    child.stderr?.on('error', (error: Error) => { log('backend.stderrFailed', { botId: context.botId, reason: causeOf(error) }) })
-    return { tail: () => tail, flush }
-  }
-
   /* ------------------------------------------------------------------ one turn = one child */
 
   /** Spawns the child, writes the turn, reads stdout to its end and settles on the `result` frame (or the exit). */
@@ -1176,7 +1139,12 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     void child.done.then(revokeToken, revokeToken)
     target.child = child
     target.lastSawInit = false
-    const stderrTap = tapStderr(child, { botId, redact })
+    const stderrTap = tapStderr(child, {
+      maxChars: limits.stderrTailMaxChars,
+      redact,
+      forward: forwardStderr,
+      onError: (error) => { log('backend.stderrFailed', { botId, reason: causeOf(error) }) },
+    })
     let terminating: Promise<Error[]> | undefined
     const aborted = Promise.withResolvers<void>()
     const onAbort = (): void => {
@@ -1437,7 +1405,12 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     }
     live.controller.signal.addEventListener('abort', onAbort, { once: true })
     if (live.controller.signal.aborted) onAbort()
-    const stderrTap = tapStderr(child, { botId, redact: context.redact })
+    const stderrTap = tapStderr(child, {
+      maxChars: limits.stderrTailMaxChars,
+      redact: context.redact,
+      forward: forwardStderr,
+      onError: (error) => { log('backend.stderrFailed', { botId, reason: causeOf(error) }) },
+    })
     try {
       if (child.stdin === undefined || child.stdout === undefined) throw new TurnFailed('subprocess implementation dropped a piped protocol stream')
       child.stdin.on('error', (error: Error) => { log('backend.stdinFailed', { botId, reason: context.redact(causeOf(error)) }) })
