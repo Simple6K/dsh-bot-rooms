@@ -44,6 +44,11 @@ export interface RoomsDeps {
 
 export interface RoomsModule extends RoomsFacade {
   bind(services: RoomServices): void
+  /**
+   * Design 002 D-20: a removed bot's name, remembered only for the rooms whose `delivered` turn can still
+   * land a `turn-finished` post. Keyed by (bot, room) like design 003; an entry drops once its turns' notices are written.
+   */
+  rememberRemovedBot(botId: string, name: string): void
   /** `posts.onWrite`: refresh the RoomIndex of the room a post landed in. */
   postWritten(roomId: string): void
   /** 5.3: rebuild the RoomIndex, repair I10, cancel approval cards no resolver can answer after a restart (design 4.3). */
@@ -113,6 +118,11 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   const replyOf = new Map<string, string>()
   /** S2: open turn question cards by callId (process memory like the approval table; a restart cancels the cards). */
   const questionCards = new Map<string, { readonly postId: string; readonly roomId: string; readonly turnOpId: string }>()
+  /**
+   * D-20 fix: names of removed bots whose delivered turns will still report `turn-finished` (reserved turns are
+   * settled directly by `cancelBot` and post nothing). Keyed by (bot, room) like design 003; host memory only.
+   */
+  const removedBots = new Map<string, { readonly name: string; readonly turns: Set<string> }>()
   let viewing: string | undefined
   let services: RoomServices | undefined
   let disposed = false
@@ -124,6 +134,10 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
 
   const toRoom_ = (record: RoomRecord): Room => toRoom(record)
   const nameOf = (botId: string): string => deps.bots.get(botId)?.name ?? botId
+  const botRoomKey = (botId: string, roomId: string): string => `${botId}\u0000${roomId}`
+  const dropRemovedBotRoom = (roomId: string): void => {
+    for (const key of [...removedBots.keys()]) if (key.endsWith(`\u0000${roomId}`)) removedBots.delete(key)
+  }
   const requireRoom = (roomId: string): RoomRecord => {
     const record = table.get(roomId)
     if (record === undefined) throw new BotRoomsError('RoomNotFound', roomId)
@@ -484,7 +498,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const turn = svc.turns.get(cmd.turnOpId)
     if (turn === undefined) {
       // R5 purged the record with its room: nothing is left to settle (an existing room keeps TurnNotFound).
-      if (table.get(cmd.roomId) === undefined) return
+      if (table.get(cmd.roomId) === undefined) { dropRemovedBotRoom(cmd.roomId); return }
       throw new BotRoomsError('TurnNotFound', cmd.turnOpId)
     }
     const roomGone = table.get(cmd.roomId) === undefined
@@ -497,16 +511,28 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
           throw error
         })
         : svc.turns.settle(cmd.turnOpId, settlement)
-    const name = deps.bots.get(turn.botId)?.name ?? turn.botId
+    // D-20 fix: a `bot.remove` deletes the bots row before its live turns' notices land; `rememberRemovedBot`
+    // kept the name for those (bot, room) turns only.
+    const bot = deps.bots.get(turn.botId)
+    const removedKey = bot === undefined ? botRoomKey(turn.botId, turn.roomId) : undefined
+    const removed = removedKey === undefined ? undefined : removedBots.get(removedKey)
+    const name = bot?.name ?? removed?.name ?? turn.botId
+    const claimRemovedName = (): void => {
+      if (removedKey === undefined || removed === undefined) return
+      log('room.botNameFallback', { botId: turn.botId, roomId: turn.roomId, turnOpId: cmd.turnOpId })
+      removed.turns.delete(cmd.turnOpId)
+      if (removed.turns.size === 0) removedBots.delete(removedKey)
+    }
     if (cmd.output !== undefined) {
       await settle_({ kind: 'done', text: cmd.output })
       await cancelApprovalCardsOf(cmd.turnOpId, roomGone)
-      if (roomGone) return
+      if (roomGone) { dropRemovedBotRoom(turn.roomId); return }
       const reply = await deps.posts.append(cmd.roomId, {
         id: newId('p'), roomId: cmd.roomId, author: { kind: 'bot', botId: turn.botId, name }, kind: 'message', text: cmd.output,
         createdAt: now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId: cmd.turnOpId,
       })
       replyOf.set(cmd.turnOpId, reply.id)
+      claimRemovedName()
       try {
         await handoffEval(cmd.turnOpId)
       } catch (error) {
@@ -522,7 +548,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const ceilingTimeout = failed && reason === 'ceiling'
     await settle_(cancelled ? { kind: 'cancelled', reason } : { kind: 'failed', reason })
     await cancelApprovalCardsOf(cmd.turnOpId, roomGone)
-    if (roomGone) return
+    if (roomGone) { dropRemovedBotRoom(turn.roomId); return }
     // Design 009 K7: the receipt turn is reserved before the post, so the card's result line is true when it lands (N5).
     const end: ReceiptEnd = { state: cancelled ? 'cancelled' : 'failed', error: reason }
     const receipt = await handoffReceiptOf(turn, end)
@@ -541,6 +567,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       turnEndNoticeOf(turn, end, receipt, retryRefused),
       cmd.turnOpId,
     )
+    claimRemovedName()
   }
 
   /**
@@ -732,6 +759,17 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   const module: RoomsModule = {
     bind(services__) {
       services = services__
+    },
+    rememberRemovedBot(botId, name) {
+      const svc = services_()
+      for (const turn of svc.turns.list()) {
+        // Only a delivered turn still reports `turn-finished` after `cancelBot`; a reserved one is settled silently.
+        if (turn.botId !== botId || turn.state !== 'delivered') continue
+        const key = botRoomKey(botId, turn.roomId)
+        const entry = removedBots.get(key)
+        if (entry === undefined) removedBots.set(key, { name, turns: new Set([turn.operationId]) })
+        else entry.turns.add(turn.operationId)
+      }
     },
     postWritten,
 

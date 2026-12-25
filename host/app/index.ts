@@ -144,7 +144,9 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     // B3 → B4 → R4' (design 002), after the bots row is gone. Late-bound: these modules are built below.
     // Design 011 §4.4: `turns.forgetBot` runs BEFORE `backends.forgetBot` — it removes the bot's session worktrees by
     // reading the `backends` row, which the latter deletes.
-    afterRemove: async (botId) => {
+    afterRemove: async (botId, name) => {
+      // D-20: the bots row is gone before the live turns' notices land; remember the name for those (bot, room) turns.
+      rooms.rememberRemovedBot(botId, name)
       await turns.cancelBot(botId)
       await dispatch.cancelBot(botId)
       await turns.forgetBot(botId)

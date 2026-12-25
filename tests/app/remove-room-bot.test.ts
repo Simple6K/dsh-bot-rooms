@@ -343,6 +343,36 @@ describe('bots.remove (design 002 S5)', () => {
     }
   })
 
+  it('D-20: a live turn\'s late cancel notice after bots.remove keeps the bot\'s name, not its id', async () => {
+    const h = await createAppHarness()
+    try {
+      const { facade } = h.app()
+      const ada = await facade.bots.create({ name: 'Ada' })
+      const room = await facade.rooms.create({ name: 'Room', memberIds: [ada.id], replyMode: 'mentions' })
+      const gate = deferred<string>()
+      h.backend.script = () => gate.promise
+      const posted = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Ada hi', commandId: commandId() })
+      await waitFor(() => h.backend.deliveries.length, (count) => count === 1, 'Ada\'s turn delivered')
+      // The fake adapter's session cancel does not end the delivery, so the turn is still `delivered` when its bot is removed.
+      await facade.rooms.removeMember(room.id, ada.id)
+      assert.equal(facade.turns.get(posted.turns[0]!.operationId)?.state, 'delivered', 'the turn is live at bot removal')
+
+      await facade.bots.remove(ada.id)
+      gate.resolve('late')
+      await waitFor(
+        async () => (await facade.posts.page(room.id)).filter((post) => post.author.kind === 'system').map((post) => post.text),
+        (texts) => texts.some((text) => text.endsWith('的回合已取消（bot removed）')),
+        'the late cancel notice lands',
+      )
+
+      const notice = (await facade.posts.page(room.id)).find((post) => post.author.kind === 'system' && post.text.endsWith('的回合已取消（bot removed）'))
+      assert.equal(notice?.text, 'Ada 的回合已取消（bot removed）')
+      assert.ok(h.logs.some((entry) => entry.event === 'room.botNameFallback' && entry.data.botId === ada.id && entry.data.roomId === room.id && entry.data.turnOpId === posted.turns[0]!.operationId), 'the fallback is logged')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   it('design 011 §4.4: every worktree the row names goes with the bot — the sessions the cap evicted included (not in the cache) — and before the row that names them', async () => {
     const worktree = new FakeWorktree()
     const h = await createAppHarness({ sessionRow: true, worktree, maxOpenSessions: 1 })

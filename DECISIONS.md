@@ -664,7 +664,7 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 | D-17 | 小建议：`removed` 事件之后才落地的 `/resource` 页面把已删房间 / bot 放回列表（nit） | `controller.flush` 拿到页面后检查该 key 是否还脏，不脏即丢 | `client/store/controller.ts:303-308` | `tests/client-infra/store-controller.test.ts`「a /resource page that lands after the removed event of its record is dropped…」 |
 | D-18 | 小建议：`dropBot` 对缓存里没有的 bot 返回新数组（无谓重渲染）（nit） | 与 `dropRoom` 同样写法：列表里没有就沿用同一引用 | `client/store/reducer.ts:221` | `tests/client-infra/store-remove.test.ts`「a removed event for a record the cache never held…」加了 `dropBot` 的同引用断言 |
 | D-19 | 小建议：确认层 Esc 只在焦点在层内时生效、无焦点陷阱、关闭后不还原焦点（nit） | Esc 改为 `window` 级监听（busy 时忽略）；层内 Tab 在两个按钮间循环；挂载时记下 `document.activeElement`，卸载时 focus 回去 | `client/panel/ConfirmDialog.tsx:23-28`、`:30-56`、`:70` | 界面部分无法在 node 里测，列入 `VERIFICATION.md` 待真机验证 |
-| D-20 | 小建议未采纳：B3 的「已取消」帖在 bots 行删除之后才落，作者名退化成 botId | 不改。要带名字需要给 `turn-finished`（`shared/protocol` 的 `RoomCommand`）加字段或在 rooms 侧缓存名字，都超出本设计的加法范围；帖子仍正确标明回合与原因 | `host/rooms/index.ts` `turnFinished` 的 `name` 回退 | 既有用例断言该帖存在 |
+| D-20 | B3 的「已取消」帖在 bots 行删除之后才落，作者名退化成 botId（原未采纳；#3 已修，仅主机） | `bots.remove` 删行前把名字交给 `afterRemove`；app 在 `turns.cancelBot` 前调 `rooms.rememberRemovedBot`，只记当时 `state='delivered'`（仍会落 `turn-finished` 帖）的回合，按 (bot, 房间) 分键；`turnFinished` 查不到 bots 行时用该名字并打 `room.botNameFallback` 日志，该回合的帖写出后删除键。不改协议 / 表。**已知限制**：删行后、迟到 `turn-finished` 落帖前若进程重启，名字随内存丢失，仍回退为 botId | `host/bots/index.ts` `BotsDeps.afterRemove` / `remove`；`host/app/index.ts` `afterRemove`；`host/rooms/index.ts` `rememberRemovedBot` / `turnFinished` | `tests/app/remove-room-bot.test.ts`「D-20: a live turn's late cancel notice after bots.remove keeps the bot's name, not its id」；`tests/turns/remove-room-bot.test.ts:335` 保持绿 |
 
 ### D.3 全量结果（本轮）
 
