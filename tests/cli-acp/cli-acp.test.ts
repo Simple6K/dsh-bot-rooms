@@ -158,6 +158,36 @@ describe('cli-acp handshake', () => {
     const backend = createCliAcpBackend({ readSoul: async () => SOUL, readMemory: async () => '' })
     await assert.rejects(backend.open({ bot: botFor([]), cwd: '/tmp' }, makeSink()), (error: unknown) => error instanceof BackendOpenError && error.kind === 'no-factory')
   })
+
+  it('a child that exits before session/new carries its exit code and redacted stderr tail in the open error', async (t: TestContext) => {
+    const spawn = createNodeSpawn()
+    const forwarded: string[] = []
+    const token = 'tk-acp-secret-001'
+    const { backend } = makeBackend(spawn, { issueToken: () => token, forwardStderr: (chunk) => { forwarded.push(chunk) } })
+    t.after(() => backend.dispose())
+    const script = [
+      'const lines=require("node:readline").createInterface({input:process.stdin});',
+      'lines.on("line",(l)=>{const m=JSON.parse(l);',
+      'if(m.method==="initialize")console.log(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{protocolVersion:1}}));',
+      'else if(m.method==="session/new"){process.stderr.write("fatal: model missing token="+process.env.DSH_BOT_ROOMS_TOKEN+" tail\\n");process.exit(3)}})',
+    ].join('')
+    const bot = botFor([], { agent: { kind: 'cli-acp', command: process.execPath, args: ['-e', script] } })
+    await assert.rejects(backend.open({ bot, cwd: '/tmp' }, makeSink()), (error: unknown) => {
+      assert.ok(error instanceof BackendOpenError)
+      assert.equal(error.kind, 'protocol')
+      assert.equal(error.retryable, false)
+      assert.match(error.message, /agent exited with code 3/u)
+      assert.match(error.message, /fatal: model missing/u)
+      assert.match(error.message, /token=\[token\]/u)
+      assert.equal(error.message.includes(token), false, 'the minted CLI token never reaches the failure text')
+      assert.equal(String(error), error.message, 'String(error) and causeOf(error) are the same single-prefixed text')
+      assert.equal(String(error).includes('BackendOpenError: BackendOpenError'), false)
+      return true
+    })
+    assert.equal(spawn.calls[0]?.spec.stdio.stderr, 'pipe')
+    assert.ok(forwarded.join('').includes('fatal: model missing token=[token]'), 'the console also gets the redacted line')
+    assert.equal(forwarded.join('').includes(token), false)
+  })
 })
 
 describe('cli-acp conversation', () => {
@@ -576,7 +606,7 @@ describe('cli-acp lifecycle', () => {
     const spec = spawn.calls[0]?.spec
     assert.equal(spec?.cwd, '/tmp/wt')
     assert.equal(spec?.env?.[CLI_ENV.dispatchId], 'disp-1')
-    assert.deepEqual(spec?.stdio, { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
+    assert.deepEqual(spec?.stdio, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
     assert.ok(sink.progress.length >= 3, 'worker progress reached the sink')
     assert.deepEqual(sink.activity, [], 'design 008 F13: a worker session raises no activity, even into a sink that could take it')
     await worker.cancel('done')

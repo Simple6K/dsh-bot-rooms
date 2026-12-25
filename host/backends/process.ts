@@ -76,6 +76,67 @@ export function redactor(token: string | undefined): (text: string) => string {
   return (text) => (token === undefined || token.length === 0 ? text : text.split(token).join('[token]'))
 }
 
+export interface StderrTapOptions {
+  /** How many trailing UTF-16 code units of raw stderr are kept for a failure reason. */
+  readonly maxChars: number
+  /** Whole-token redaction: the child's stderr may carry its CLI token and reaches the console and the room. */
+  readonly redact: (text: string) => string
+  /** Console sink for complete redacted lines; default `process.stderr.write`. */
+  readonly forward?: ((text: string) => void) | undefined
+  readonly onError?: ((error: Error) => void) | undefined
+}
+
+export interface StderrTap {
+  /** The raw tail kept so far (bounded by `maxChars`); callers redact it before it reaches a log or the room. */
+  tail(): string
+  /** Flush the rest of a line the child left unterminated at its end (redacted). */
+  flush(): void
+  /** Resolves when stderr closed (at once when the handle has no stderr stream). */
+  readonly closed: Promise<void>
+}
+
+/**
+ * Taps a child's piped stderr: complete lines are forwarded to the console redacted (a token split across two chunks
+ * would slip through a per-chunk replace), and the bounded tail is kept for a failure reason. Shared by the
+ * stream-json and cli-acp adapters so both report a crashed child the same way.
+ */
+export function tapStderr(child: SubprocessHandleLike, options: StderrTapOptions): StderrTap {
+  const forward = options.forward ?? ((text: string) => { process.stderr.write(text) })
+  let tail = ''
+  let carry = ''
+  const emit = (text: string): void => {
+    const at = text.lastIndexOf('\n')
+    if (at === -1) {
+      carry += text
+      return
+    }
+    const complete = `${carry}${text.slice(0, at + 1)}`
+    carry = text.slice(at + 1)
+    forward(options.redact(complete))
+  }
+  const flush = (): void => {
+    if (carry.length === 0) return
+    const rest = carry
+    carry = ''
+    forward(options.redact(rest))
+  }
+  const closed = Promise.withResolvers<void>()
+  const stderr = child.stderr
+  if (stderr === undefined) {
+    closed.resolve()
+  } else {
+    stderr.on('data', (chunk: Buffer) => {
+      const text = chunk.toString()
+      tail = `${tail}${text}`.slice(-options.maxChars)
+      emit(text)
+    })
+    stderr.on('end', () => { flush(); closed.resolve() })
+    stderr.on('close', () => { flush(); closed.resolve() })
+    stderr.on('error', (error: Error) => { options.onError?.(error); closed.resolve() })
+  }
+  return { tail: () => tail, flush, closed: closed.promise }
+}
+
 /**
  * The env of one spawn: the shared explicit env, the identity markers, and — when a registry is
  * wired — a token minted for exactly this process (`host/cli` `CliIdentityRegistry`). A per-spawn

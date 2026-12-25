@@ -27,7 +27,7 @@ import {
   type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type ProbeReply, type SessionRecorder, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerSession,
 } from '../../ports.ts'
 import { cliSection } from '../cli-prompt.ts'
-import { causeOf, isRecord, redactor, spawnEnvOf, stripInvisible, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike } from '../process.ts'
+import { causeOf, isRecord, redactor, spawnEnvOf, stripInvisible, tapStderr, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
 import { sessionKey } from '../session-key.ts'
 import { toolDetailOf } from '../tool-detail.ts'
 import { ConnectionClosed, JsonRpcConnection, JsonRpcError } from './jsonrpc.ts'
@@ -68,6 +68,8 @@ export interface CliAcpLimits {
   /** 3.4 BackendSink row: `onStatus` errors per window before the turn fails and the process closes. */
   readonly statusErrorMaxPerMinute: number
   readonly statusErrorWindowMs: number
+  /** How much of the child's stderr is kept for a failure reason. */
+  readonly stderrTailMaxChars: number
   readonly workerRunMaxMs: number
 }
 
@@ -80,6 +82,7 @@ export const CLI_ACP_LIMITS: CliAcpLimits = {
   terminateGraceMs: 3_000,
   statusErrorMaxPerMinute: LIMITS.sinkStatusErrorMaxPerMinute,
   statusErrorWindowMs: 60_000,
+  stderrTailMaxChars: 4_096,
   workerRunMaxMs: LIMITS.workerRunMaxMs,
 }
 
@@ -110,6 +113,8 @@ export interface CliAcpBackendOptions {
   readonly revokeToken?: ((token: string) => void) | undefined
   /** Absolute path of the `bot-rooms` CLI script told to the agent; omitted from prompts when absent. */
   readonly cliPath?: string | undefined
+  /** Receives the child's stderr (piped and redacted per line); default `process.stderr.write`. */
+  readonly forwardStderr?: ((chunk: string) => void) | undefined
   readonly now?: (() => number) | undefined
   readonly sleep?: ((ms: number) => Promise<void>) | undefined
   readonly log?: Log | undefined
@@ -524,16 +529,46 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
 
   /* ------------------------------------------------------------------ start (spawn + handshake) */
 
-  function openError(error: unknown, stage: 'spawn' | 'initialize' | 'authenticate' | 'session' | 'session/fork'): BackendOpenError {
+  interface OpenDiagnostics {
+    readonly exit: SubprocessOutcomeLike | undefined
+    /** Already redacted and trimmed. */
+    readonly stderr: string
+  }
+
+  /** `; agent exited with code 3` / `; agent exited with signal SIGTERM`, plus the child's stderr tail when it wrote one. */
+  function openDiagnosticsSuffix(diagnostics: OpenDiagnostics | undefined): string {
+    if (diagnostics === undefined) return ''
+    let exit = ''
+    if (diagnostics.exit !== undefined) {
+      const parts = [
+        diagnostics.exit.exitCode === null ? undefined : `code ${String(diagnostics.exit.exitCode)}`,
+        diagnostics.exit.signal === null ? undefined : `signal ${diagnostics.exit.signal}`,
+      ].filter((part): part is string => part !== undefined)
+      exit = `; agent exited with ${parts.length === 0 ? 'unknown status' : parts.join(', ')}`
+    }
+    return `${exit}${diagnostics.stderr.length === 0 ? '' : `: ${diagnostics.stderr}`}`
+  }
+
+  function openError(error: unknown, stage: 'spawn' | 'initialize' | 'authenticate' | 'session' | 'session/fork', diagnostics?: OpenDiagnostics): BackendOpenError {
     if (error instanceof BackendOpenError) return error
-    if (error instanceof ConnectionClosed) return new BackendOpenError('protocol', false, `${stage}: ${error.message}`)
+    if (error instanceof ConnectionClosed) return new BackendOpenError('protocol', false, `${stage}: ${error.message}${openDiagnosticsSuffix(diagnostics)}`)
     if (error instanceof JsonRpcError) {
       // The agent's own explanation often rides in `error.data` (a real `ws acp` answers `authenticate` with -32603 "Internal error" and
       // `data.details: "Authentication not implemented"`); without it the room only learns "Internal error".
       const detail = agentErrorDetail(error.data)
-      return new BackendOpenError('config', false, `${stage}: agent error ${String(error.code)}: ${error.message}${detail === undefined ? '' : ` (${detail})`}`)
+      return new BackendOpenError('config', false, `${stage}: agent error ${String(error.code)}: ${error.message}${detail === undefined ? '' : ` (${detail})`}${openDiagnosticsSuffix(diagnostics)}`)
     }
-    return new BackendOpenError('protocol', false, `${stage}: ${causeOf(error)}`)
+    return new BackendOpenError('protocol', false, `${stage}: ${causeOf(error)}${openDiagnosticsSuffix(diagnostics)}`)
+  }
+
+  /** Resolves when `work` settles or after `ms`, whichever comes first; the timer is cleared so a fast failure leaves nothing behind. */
+  async function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([work, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); timer.unref?.() })])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }
 
   async function withTimeout<T>(work: Promise<T>, what: string): Promise<T> {
@@ -571,13 +606,23 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     }
     let child: SubprocessHandleLike
     try {
-      child = options.spawn({ argv: [bot.agent.command, ...bot.agent.args], cwd, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' }, graceMs: limits.terminateGraceMs, env: spawned.env })
+      child = options.spawn({ argv: [bot.agent.command, ...bot.agent.args], cwd, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }, graceMs: limits.terminateGraceMs, env: spawned.env })
     } catch (error) {
       revoke(spawned.token)
       throw new BackendOpenError('spawn', true, causeOf(error))
     }
-    // A clean exit must never surface as an unhandled rejection; the connection observes the stream end.
-    void child.done.catch(() => undefined)
+    // stderr carries the reason a child died during the opening handshake; redact with the same token the env holds.
+    const redact = redactor(spawned.token ?? spawned.env[CLI_ENV.token])
+    let exit: SubprocessOutcomeLike | undefined
+    // A clean exit must never surface as an unhandled rejection; the connection observes the stream end and the open's
+    // failure reads the outcome below.
+    const exited = child.done.then((outcome) => { exit = outcome }, () => undefined)
+    const stderrTap = tapStderr(child, {
+      maxChars: limits.stderrTailMaxChars,
+      redact,
+      forward: options.forwardStderr,
+      onError: (error) => { log('backend.stderrFailed', { botId: bot.id, reason: redact(causeOf(error)) }) },
+    })
     if (child.stdin === undefined || child.stdout === undefined) {
       child.terminate()
       revoke(spawned.token)
@@ -657,7 +702,11 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
       // through the one teardown ladder (stdin EOF → terminate), which is what sets `disposed`.
       // Pre-setting the flag here made `teardown` a no-op and leaked the child (design 4.3 "崩溃").
       for (const failure of await teardown(target)) log('backend.teardownFailed', { botId: bot.id, reason: String(failure) })
-      throw openError(error, 'session')
+      // A peer that closed stdout may still be exiting and flushing its last stderr line: wait boundedly for both before
+      // composing the reason, so an open failure names the exit status and the (redacted) stderr tail.
+      await waitAtMost(Promise.all([exited, stderrTap.closed]), limits.eofGraceMs + limits.terminateGraceMs)
+      const stderr = redact(stderrTap.tail()).trim()
+      throw openError(error, 'session', exit === undefined && stderr.length === 0 ? undefined : { exit, stderr })
     }
     log('backend.open', { botId: bot.id, kind: 'cli-acp', session: kind })
     return target
