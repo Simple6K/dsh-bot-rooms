@@ -147,7 +147,8 @@ describe('#27 turn.cancel through the API', () => {
       h.backend.script = async () => 'retried fine'
       await app.facade.turns.retry(operationId)
       await waitFor(() => app.facade.turns.get(operationId)?.state, (state) => state === 'done', 'the retry ran to its end')
-      assert.equal((await app.facade.posts.page(room.id)).some((post) => post.kind === 'message' && post.text === 'retried fine'), true)
+      // The reply post lands after the settle that made the state `done`; wait for the post, not the state (a race under load).
+      await waitFor(async () => (await app.facade.posts.page(room.id)).some((post) => post.kind === 'message' && post.text === 'retried fine'), (landed) => landed, 'the retry\'s reply post')
     } finally {
       await h.cleanup()
     }
