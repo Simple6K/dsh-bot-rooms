@@ -145,6 +145,7 @@ function ShellBody(props: { readonly ctx: Context; readonly t: BotRoomsTranslate
         ) : (
           <LeftRail
             t={props.t}
+            ctx={props.ctx}
             tab={leftTab}
             onPickTab={setLeftTab}
             onEditBot={(botId) => { setEditorBotId(botId); pickTab('bot') }}
@@ -388,6 +389,7 @@ function TrashIcon(): ReactNode {
 
 function LeftRail(props: {
   readonly t: BotRoomsTranslate
+  readonly ctx: Pick<Context, 'get'>
   readonly tab: LeftTab
   readonly onPickTab: (tab: LeftTab) => void
   readonly onEditBot: (botId: string) => void
@@ -405,7 +407,7 @@ function LeftRail(props: {
       <div className="br-tabs br-tabs--rail" role="tablist">
         <TabButton on={props.tab === 'rooms'} onClick={() => { props.onPickTab('rooms') }} label={props.t(LEFT_LABEL.rooms)} tabId="rooms" badge={props.tab === 'rooms' || unread === 0 ? undefined : String(unread)} />
         <TabButton on={props.tab === 'bots'} onClick={() => { props.onPickTab('bots') }} label={props.t(LEFT_LABEL.bots)} tabId="bots" light={props.tab === 'bots' || light === 'idle' ? undefined : light} />
-        {props.tab === 'rooms' ? <NewRoomForm t={props.t} /> : <NewBotForm t={props.t} />}
+        {props.tab === 'rooms' ? <NewRoomForm t={props.t} ctx={props.ctx} /> : <NewBotForm t={props.t} />}
       </div>
       <div className="br-raillist">
         {props.tab === 'bots' ? (
