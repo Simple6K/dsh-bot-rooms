@@ -648,7 +648,7 @@ Q 补（2026-12-18，验收设计 004 时用户反馈「终止失败的没办法
 | D-1 | 硬删、提交点在前、不加表 | `room.remove` 按 R1→R2（删 rooms 行）→R3 取消回合→R4 取消派工→R5 删五张表的从属记录→R6 清内存；`bot.remove` 按 B1→B2（删 bots 行）→B3/B4 取消回合 / worker / 销毁运行时→R4' 删 allowlist、backends 行。无回收站、无墓碑、无 `deletedAt` | `host/rooms/index.ts:719` `remove`；`host/bots/index.ts:228` `remove`；`host/app/index.ts:119-125` `afterRemove` |
 | D-2 | 闸门按记录判断（评审新增 B） | `handle()` 开头读 rooms 行：`post` 抛 `RoomNotFound`，其余系统命令返回 `undefined`；例外 `turn-finished` 仍 settle（释放槽位，D6），不写帖；`appendSystem` 对已删房间跳过。重启后依然成立 | `host/rooms/index.ts:254-258`；`enqueue` 入口同一规则 `:211-218` |
 | D-3 | 取消由 turns 自己结算（评审新增 A） | `cancelRoom` / `cancelBot` 先把排队回合移出 FIFO，再 abort 已投递回合并直接 settle；`markDelivered` 对「开会话途中被取消」的回合让路；settle 在写入内再查终态 | `host/turns/index.ts:667` `cancelWhere`、`:411` `markDelivered` |
-| D-4 | 启动清孤儿是 recover 第 0 步，仅存储可用时跑 | 以 rooms / bots 两张表为准，顺序 turns → 孤儿 bot 的回合 → mails → items → dispatches → 帖子块 → backends → allowlist；每类一次 try/catch 记日志，不让启动失败 | `host/app/index.ts:238-278` `sweepOrphans` |
+| D-4 | 启动清孤儿是 recover 第 0 步，仅存储可用时跑 | 以 rooms / bots 两张表为准，顺序 turns → 孤儿 bot 的回合 → mails → items → dispatches → 帖子块 → backends 行的孤儿会话（设计 003 N6：房间没了或 bot 已不是成员的 `sessions[]` 条目；设计 011 先删其副本目录）→ allowlist；每类一次 try/catch 记日志，不让启动失败（2026-12-26 回写 #13：backend sessions 一步此前漏记） | `host/app/index.ts:238-278` `sweepOrphans` |
 | D-5 | 统一 `removed` 事件 | `ChangeEventDto.removed?: true`；`resourceOf` 对所有 kind 的删除带 `removed:true`；reducer 见 `removed` 直接丢弃缓存、永不标脏；快照兜底清空已删的当前房间 | `shared/protocol/events.ts`；`host/api/subscribe.ts`；`client/store/reducer.ts` `applyRemoved` |
 | D-6 | 端口 `disposeBot?`，三个适配器各实现一次 | cli-acp / stream-json 走 teardown 阶梯并吊销 token；dsh-agent 取消 worker 后 `AgentHandle.dispose()`；注册表 `forgetBot` 逐适配器调用、抛错记日志继续，再删 backends 行（`host/index.ts` 接 `forgetSession`） | `host/ports.ts`；`host/backends/index.ts`；`host/index.ts` `createBackends` 选项 |
 | D-7 | 确认层是唯一防线 | 左栏房间行悬停 / focus 出垃圾桶；BotEditor 底部红「删除 Bot」；`ConfirmDialog` 标题 + 后果说明 + 红「删除」+「取消」，autoFocus 在「取消」，进行中两按钮禁用；zh / en 文案齐全 | `client/panel/ConfirmDialog.tsx`；`client/shell/Shell.tsx`；`client/panel/remove.ts` `runRemove` |
@@ -693,7 +693,7 @@ Q 补（2026-12-18，验收设计 004 时用户反馈「终止失败的没办法
 - ③ `bots.remove` 在提交点之后（`afterRemove`）若某步抛错（存储失败），命令以 503 失败、bot 行已删、运行时可能未销毁，要等重启清孤儿；设计失败路径表未覆盖此行。
 - ④ 删房间的窄竞态未处理：`post` 在 `requireRoom` 之后、`posts.append` 之前恰好被 remove 插入；写链 FIFO 使该帖子在 R5 之前被一并删掉，仅在存储重试时可能残留，残留由启动清孤儿收。
 - ⑤ `bots.remove` 写链上的第二次 `BotInRoom` 守卫（D-11 ②）与 `addMember` fn 内的 `BotNotFound` 检查（D-11 ③）互为兜底，各自单独变异时另一条仍能挡住测试场景；②③ 没有各自独立的用例。
-- ⑥ 迟到 `open` 的竞态（`disposeBot` 执行期间该 bot 的会话正在打开）未加 tombstone：残留运行时靠适配器的 30 分钟闲置关闭或插件卸载收掉；迟到写回的 backends 行由启动清孤儿收。
+- ⑥ 迟到 `open` 的竞态（`disposeBot` 执行期间该 bot 的会话正在打开）未加 tombstone：残留运行时靠适配器的 30 分钟闲置关闭或插件卸载收掉；迟到写回的 backends 行由启动清孤儿收。（2026-12-26 回写 #13：设计 004 K4 的遗忘代数已覆盖 `forgetSession` / `forgetRoom` / `forgetBot` 三条路径——迟到 open 到达即关、不缓存；本条只剩「迟到写回的行由清孤儿收」仍真。）
 - ⑦ `purgeOrphans` 对「仍在运行且房间执行器还存在」的 delivered 回合也能用，但生产里不会出现（S6 启动期无运行态；S5 先 cancelRoom 再删）。
 - ⑧ 快照兜底清掉当前房间时，只能丢弃缓存里有的从属记录的脏标记；一条从没取回过、又恰好丢了 `removed` 事件的工单 / 回合会把脏标记留到重取，重取 5 次 400 后在连接横幅上报错（独立核对的 nit，未改）。全局快照之后再次重连即自愈。
 
