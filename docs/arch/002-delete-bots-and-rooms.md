@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 设计定稿（三方案 → 评审综合），进入开发 |
+| 状态 | **已实现**（2026-12-14；决定记 `DECISIONS.md` D 节，验收 `VERIFICATION.md`「删除房间 / 删除 bot」）。流程此后被设计 003 扩展（删房间 / 移出成员先 `forgetRoom` / `forgetSession`，`backends` 行按 `sessions[]` 条目删）与设计 004 K4 扩展（迟到 open 到达即关，遗忘代数）；**2026-12-26 回写（#12 / #13）**：§3 加守卫列、§5 R4′ 改正、§6 补三行失败路径、§7 补顺序 / 验证 / 回滚、§8 补三轴矩阵；本文件的 `路径:行号` 是 2026-12-14 的时点，以当前代码为准 |
 | 输入 | 用户：「当前的设计里，缺乏 bot 和房间的删除功能，设计优先，然后完成相关开发，过重的测试任务，可以让我来验证」 |
 | 方法 | 3 个读者并行摸现状（存储/Facade、运行时生命周期、协议/客户端）→ 3 个立场各出一版设计 → 1 个评审按 6 个维度打分并综合 |
 | 上位设计 | `001-architecture.md`（分层、不变量 I1…I22、ADR-3 字段只增） |
@@ -84,14 +84,14 @@
 - **孤儿**：`roomId` / `botId` 指向已删主体的记录。
 - **清孤儿**：启动时扫表，删掉所有孤儿。
 
-| # | 不变量 |
-|---|---|
-| D1 | 主体行不存在 ⇒ 该 id 的所有从属记录最终被清掉 |
-| D2 | 主体行不存在 ⇒ 该房间永不产生新帖子块 |
-| D3 | 主体行不存在 ⇒ 该 bot 永不打开新会话 |
-| D4 | 删除幂等。同 commandId 重放返回旧结果 |
-| D5 | 被删 bot 的历史帖子保留。作者名已存在帖子里 |
-| D6 | 删除后无悬挂槽位。`hasPending(bot)` 必须为 false |
+| # | 不变量 | 守卫（自动化） |
+|---|---|---|
+| D1 | 主体行不存在 ⇒ 该 id 的所有从属记录最终被清掉 | `tests/app/remove-room-bot.test.ts`「the five tables hold nothing of the room afterwards, the index forgets it …」；`tests/dispatch/remove-room-bot.test.ts`「purgeOrphans deletes only the records of rooms outside the set …」；启动清孤儿：`tests/app/room-sessions.test.ts`「a deleted room's entry loses its directory before the entry; an orphan bot …」 |
+| D2 | 主体行不存在 ⇒ 该房间永不产生新帖子块 | `tests/storage/posts-chunks.test.ts`（`deleteRoom` 后 `roomIds()` 不含它、`all()` 为空）；房间闸门：`tests/app/remove-room-bot.test.ts`「after the room row is gone every system command answers undefined, a post is RoomNotFound …」 |
+| D3 | 主体行不存在 ⇒ 该 bot 永不打开新会话 | `tests/app/remove-room-bot.test.ts`「a delivered turn is aborted and a reserved one settled …」；`tests/backends/forget-bot.test.ts`（`forgetBot` 对每个适配器 `disposeBot` 并删行；`requireBot` 之后的回合 `BotNotFound`） |
+| D4 | 删除幂等。同 commandId 重放返回旧结果 | `tests/api/remove.test.ts`「room.remove answers void, the room is gone with its posts, the same commandId replays …」 |
+| D5 | 被删 bot 的历史帖子保留。作者名已存在帖子里 | `tests/app/remove-room-bot.test.ts`（删 bot 后其旧帖仍在、作者名不变） |
+| D6 | 删除后无悬挂槽位。`hasPending(bot)` 必须为 false | `tests/app/remove-room-bot.test.ts`「a delivered turn is aborted and a reserved one settled: hasPending is false, the slot and the re[servation go back] …」 |
 
 ---
 
@@ -180,7 +180,7 @@ PostsFacade.removeRoom(roomId: string): Promise<number>
 | B2 | **删 bots 行**。提交点 |
 | B3 | `turns.cancelBot`、`dispatch.cancelBot`。它们所在房间仍存在，会写一条「已取消」帖 |
 | B4 | `backends.forgetBot`：杀进程 / 销毁 agent / 吊销 token |
-| R4' | 删 allowlist、backends 行。`turns.forgetBot` 关会话、清记忆队列 |
+| R4' | 删 allowlist、backends 行。`turns.forgetBot` 关会话；记忆队列的簿记（`tails` / `queued` / `opHistory`）在 `host/bots` `afterRemove` 之前由 bots 模块自己清，不在 turns（`DECISIONS.md` D 节 ② 已自述；#13 改正） |
 
 **设计 011 修订（B4 / R4' 的次序，`011-…md` §4.4「删 bot」）**：`afterRemove` 改为 `turns.forgetBot` **先于** `backends.forgetBot`——前者按**行**（`backends` 行的每个 `sessions[]` 条目的 `worktreePath`，被名额驱逐、不在缓存的会话也包括）删掉该 bot 的每个会话工作副本目录，所以行必须还在；后者再删整行。`turns.forgetBot` 只遍历 `sessions` 缓存的老写法不够（N7：驱逐的会话 id 与副本都留）。
 | B5 | 家目录不动。`host/storage/home.ts:127` 继续不接 |
@@ -222,8 +222,10 @@ PostsFacade.removeRoom(roomId: string): Promise<number>
 | 新 commandId 再删 | RoomNotFound 404 | 客户端按「已删」处理 | 无 |
 | 删除当前打开的房间 | removed 事件 | 清 `currentRoomId`。中栏回「选择左侧房间」 | 全局快照 |
 | 删 bot 时还在别的房间 | BotInRoom 409 | 拒绝。toast 列房间名 | 用户先移出 |
-| worker 结束时 dispatch 已删 | 记录缺失 | 应 no-op。**怀疑**，需读 `host/dispatch/index.ts:352-363` | 实现时加守卫 |
-| 迟到 `onSession` 重写 backends 行 | bot 已删 | 写回孤儿行 | 下次启动清孤儿 |
+| worker 结束时 dispatch 已删 | 记录缺失 | **已加守卫**（D-9 / D-21，#13 回写）：`report` 对缺记录抛 `UnknownDispatch`、`progress` / `cancel` 对缺记录 no-op、结算在 `table.update` 回调内复查 `running`（`DECISIONS.md` SW-2）；删房间的 `cancelRoom` 先于清记录 | 无 |
+| 迟到 `onSession` 重写 backends 行 | bot 已删 | 设计 003 / 004 K4 之后：`forgetBot` 给每个 (bot, 房间) 记一代，迟到的 open 到达即关、不再写回；只有进程重启前的极小窗口仍可能留下孤儿行 | 下次启动清孤儿 |
+| 提交点之后 R3–R5 抛错（`cancelRoom` / `purge` / 行写失败） | 抛错的原文 | 503 带原文；行已删，R6 的内存清理在 `finally` 里照跑（D-13）；半删除状态由重启清孤儿收尾（`DECISIONS.md` D.4-③） | 重启清孤儿 |
+| B4 杀进程 / 销毁 agent / 吊销 token 失败 | 适配器 `disposeBot` 契约 never throws：失败只记 `backend.disposeBotFailed`，组信号 3 s grace 后升级 SIGKILL（`host/backends/index.ts`、`DECISIONS.md` R-4） | 删除照常完成，行照常删；残留进程交给适配器的升级 / 插件卸载（`tests/backends/forget-bot.test.ts`「an adapter whose disposeBot throws is logged, the adapters after it still run, and the row still goes」） | 自动 |
 | SSE 丢事件 | 断线 | resync 全量快照 | 自动 |
 | `handoff.recover` 遇孤儿邮件 | 房间不存在 | 清孤儿在前，不再发生。`host/handoff/index.ts:123` | 无 |
 
@@ -231,17 +233,19 @@ PostsFacade.removeRoom(roomId: string): Promise<number>
 
 ## 7. 🧪 垂直切片
 
-| 片 | 内容 | 改哪些文件 |
-|---|---|---|
-| S1 | `PostChunks.deleteRoom` + 清缓存 | `host/storage/posts-chunks.ts` |
-| S2 | 闸门：handle / appendSystem 查房间 | `host/rooms/index.ts` |
-| S3 | `cancelRoom` / `cancelBot` / `purgeOrphans` / `forgetBot` | `host/turns/index.ts`、`host/dispatch/index.ts`、`host/items/index.ts`、`host/handoff/index.ts`、`host/approval/index.ts` |
-| S4 | `backends.forgetBot` + 三适配器 `disposeBot` | `host/backends/index.ts`、`cli-acp`、`dsh-agent`、`claude-stream-json` |
-| S5 | `rooms.remove` / `bots.remove` 编排 | `host/rooms/index.ts`、`host/bots/index.ts`、`host/facade.ts` |
-| S6 | 启动清孤儿 | `host/app/index.ts` |
-| S7 | 命令、SSE、API 分发 | `shared/protocol/commands.ts`、`events.ts`、`host/api/service.ts`、`subscribe.ts` |
-| S8 | reducer / controller / Shell / 确认层 / 样式 / 文案 | `client/store/reducer.ts`、`client/shell/Shell.tsx`、`client/editor/BotEditor.tsx`、`client/panel/`、`client/styles.css`、`client/locale.ts` |
-| S9 | 登记 | `CONTRACT-CHANGE-REQUESTS.md`、`DECISIONS.md` |
+顺序：S1 → S6 → S2 → S3 → S4 → S5 → S7 → S8 → S9（存储原语与清孤儿先行，命令面最后接通，接通前功能对用户不可见）。回滚：全部为加法（新方法 / 新命令 / 新事件），不注册 `room.remove` / `bot.remove` 两条命令（S7）即整体关闭；无数据迁移、无 schema 变更。
+
+| 片 | 内容 | 改哪些文件 | 验证（自动化） |
+|---|---|---|---|
+| S1 | `PostChunks.deleteRoom` + 清缓存 | `host/storage/posts-chunks.ts` | `tests/storage/posts-chunks.test.ts`（删块后 `all()` 为空、index 不复活） |
+| S2 | 闸门：handle / appendSystem 查房间 | `host/rooms/index.ts` | `tests/app/remove-room-bot.test.ts`「a room removed while a command of it is still running never gets another post …」「after the room row is gone every system command answers undefined …」 |
+| S3 | `cancelRoom` / `cancelBot` / `purgeOrphans` / `forgetBot` | `host/turns/index.ts`、`host/dispatch/index.ts`、`host/items/index.ts`、`host/handoff/index.ts`、`host/approval/index.ts` | `tests/app/remove-room-bot.test.ts`（回合取消 / 结算、worker 取消）；`tests/dispatch/remove-room-bot.test.ts`（派工侧） |
+| S4 | `backends.forgetBot` + 三适配器 `disposeBot` | `host/backends/index.ts`、`cli-acp`、`dsh-agent`、`claude-stream-json` | `tests/backends/forget-bot.test.ts`（三适配器 disposeBot、失败只记日志） |
+| S5 | `rooms.remove` / `bots.remove` 编排 | `host/rooms/index.ts`、`host/bots/index.ts`、`host/facade.ts` | `tests/app/remove-room-bot.test.ts`（五张表、BotInRoom）；`tests/bots/bots.test.ts`（BotInRoom 带房间名） |
+| S6 | 启动清孤儿 | `host/app/index.ts` | `tests/app/remove-room-bot.test.ts`「a storage failure after the commit point rejects the command …」；`tests/app/room-sessions.test.ts`（孤儿会话条目） |
+| S7 | 命令、SSE、API 分发 | `shared/protocol/commands.ts`、`events.ts`、`host/api/service.ts`、`subscribe.ts` | `tests/protocol/commands-dto.test.ts`「room.remove / bot.remove (design 002) take exactly one non-empty id」；`tests/api/remove.test.ts`（分发、去重） |
+| S8 | reducer / controller / Shell / 确认层 / 样式 / 文案 | `client/store/reducer.ts`、`client/shell/Shell.tsx`、`client/editor/BotEditor.tsx`、`client/panel/`、`client/styles.css`、`client/locale.ts` | `tests/client-infra/store-reducer.test.ts`（`removed` 事件：移除条目、清当前房间） |
+| S9 | 登记 | `CONTRACT-CHANGE-REQUESTS.md`、`DECISIONS.md` | —（文档） |
 
 **自动化测试要补**（假域，整套 ≤ 15 秒）：
 - S1：删块后 `all()` 为空，index 不复活。
@@ -280,6 +284,17 @@ PostsFacade.removeRoom(roomId: string): Promise<number>
 | 保留家目录 | 磁盘只增。需用户手删 |
 | 删 bot 的回合在其他房间写「已取消」帖 | 多一条系统帖。可接受 |
 | 不做 Busy 错误码 | 正在跑的 bot 被删时，其回合直接失败 |
+
+### 8.1 ⚖️ 三轴权衡矩阵（001 §6.2 的先例；#12 补）
+
+| 决策 | 性能 | 可用性 | 可演进性 | 下游代价 |
+|---|---|---|---|---|
+| 硬删、无备份 | 高：一次写 | 低：误删不可逆 | 中 | 确认层是唯一防线；需要撤销时要加回收站 |
+| 自动取消再删 | 高 | 中：取消后删除失败则回合白取消 | 高 | 用户要重发 |
+| 提交点在前 + 启动清孤儿 | 高：删除路径不等运行时 | 高：半删除可自愈 | 高：新表只要接入 sweep | `/state` 短暂 200 空列表；每次启动多几次 list |
+| 房间闸门按记录判断 | 高：一次 Map 查询 | 高 | 中：新写入路径都要过闸门 | 漏一处就是「迟到回调写已删房间」 |
+| 统一 `removed` 事件 + `disposeBot` 端口 | 高 | 高 | 中：三个适配器各实现一次 | 冻结契约加法，登记两份文档 |
+| 保留家目录 / 旧帖 | 高：少删 | 高 | 高 | 磁盘只增；备份限制另记（`DECISIONS.md` D 节） |
 
 ---
 
