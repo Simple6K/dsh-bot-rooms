@@ -25,9 +25,10 @@ export interface BotsDeps {
   /**
    * Design 002 B3 / B4 / R4': what follows the commit point of `remove` — the bot's turns and workers are
    * cancelled, its backend session is disposed, its allowlist row goes and turns forgets its session.
-   * Wired by `host/app` (those modules are built after this one).
+   * Wired by `host/app` (those modules are built after this one). `name` is the row's name captured before
+   * the delete, so a late turn notice can still name a removed bot (D-20).
    */
-  readonly afterRemove?: ((botId: string) => Promise<void>) | undefined
+  readonly afterRemove?: ((botId: string, name: string) => Promise<void>) | undefined
   readonly now?: (() => number) | undefined
   readonly retry?: RetryOptions | undefined
   readonly onEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
@@ -226,7 +227,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
       return requireBot(botId)
     },
     async remove(botId) {
-      requireBot(botId)
+      const bot = requireBot(botId)
       // B1: a member of any room is refused; the message names the rooms so the client can list them.
       const joined = deps.inAnyRoom?.(botId) ?? []
       if (joined.length > 0) throw new BotRoomsError('BotInRoom', `${botId}: ${joined.join('、')}`)
@@ -252,7 +253,7 @@ export function createBots(deps: BotsDeps): BotsFacade {
       tails.delete(botId)
       queued.delete(botId)
       opHistory.delete(botId)
-      await deps.afterRemove?.(botId)
+      await deps.afterRemove?.(botId, bot.name)
     },
     readSoul: (botId) => home.readSoul(botId),
     writeSoul: async (botId, soul) => {
