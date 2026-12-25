@@ -5,10 +5,20 @@
  * and the Bots tab's summary dot share one answer.
  */
 import type { TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
+import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { selectWorkerRunning } from '../store/reducer.ts'
 import type { ClientState } from '../store/state.ts'
 
 export type Light = 'waiting' | 'workerRunning' | 'thinking' | 'error' | 'idle'
+
+/* StateDot supplies the dot shapes; styles.css restores the room palette per light (violet / amber / blue / red / grey). */
+export const LIGHT_STATE: Record<Light, StateDotState> = {
+  waiting: 'warning',
+  workerRunning: 'done',
+  thinking: 'ongoing',
+  error: 'error',
+  idle: 'idle',
+}
 
 const RANK: Record<Light, number> = { waiting: 0, workerRunning: 1, thinking: 2, error: 3, idle: 4 }
 

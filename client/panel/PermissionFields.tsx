@@ -17,25 +17,18 @@ import {
 import { AGENT_PERMISSION_MODES, type AgentKind } from '../../shared/protocol/enums.ts'
 import type { AgentPermissionSettings } from '../../shared/protocol/permission.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
+import { permissionIconKindOf } from './permissionIcon.ts'
 import { isPermissionMode, permissionAppliesTo, permissionSettingsOf, permissionSummary, samePermissionSettings, type PermissionDraft } from './permissionDraft.ts'
 
-/**
- * Visual mapping for the Claude Code–family modes this room stores. The dsh
- * sandbox presets are different semantics, so this table is an approximation,
- * not a re-labelling of the dsh presets (e.g. `default` still asks per action;
- * `dontAsk` never asks but denies what is not allowlisted).
- */
 function PermissionModeIcon({ mode }: { readonly mode: AgentPermissionSettings['mode'] }): ReactNode {
-  switch (mode) {
-    case 'plan':
-    case 'dontAsk':
+  switch (permissionIconKindOf(mode)) {
+    case 'readOnly':
       return <PermissionIconReadOnlyRegular size={14} />
-    case 'default':
-    case 'acceptEdits':
+    case 'workspaceWrite':
       return <PermissionIconWorkspaceWriteRegular size={14} />
-    case 'auto':
+    case 'autoReview':
       return <PermissionIconAutoReviewRegular size={14} />
-    case 'bypassPermissions':
+    case 'fullAccess':
       return <PermissionIconFullAccessRegular size={14} />
     default:
       return null

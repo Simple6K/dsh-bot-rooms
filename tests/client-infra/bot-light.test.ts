@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { botLight, botsLight } from '../../client/shell/botLight.ts'
+import { botLight, botsLight, LIGHT_STATE } from '../../client/shell/botLight.ts'
 import { initialClientState, type ClientState } from '../../client/store/state.ts'
 import type { BotDto, DispatchDto, PostDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 
@@ -62,4 +62,14 @@ test('botsLight: the most urgent light over every bot; idle without bots', () =>
   const waiting = { ...errorAndBusy, posts: new Map([['r1', [cardPost('b3', { type: 'approval', state: 'pending', toolName: 'sh' })]]]) }
   assert.equal(botsLight(waiting), 'waiting')
   assert.equal(botsLight({ ...errorAndBusy, dispatches: [dispatch('b3', 'running')] }), 'workerRunning')
+})
+
+test('LIGHT_STATE maps every light to its documented StateDot state', () => {
+  assert.deepEqual({ ...LIGHT_STATE }, {
+    waiting: 'warning',
+    workerRunning: 'done',
+    thinking: 'ongoing',
+    error: 'error',
+    idle: 'idle',
+  })
 })

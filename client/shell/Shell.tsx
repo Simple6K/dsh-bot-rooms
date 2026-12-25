@@ -6,7 +6,7 @@
  * the delete confirm layer (design 002) and the clear-history one (design 004 K8) cover everything while open.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { ConnectionIndicator, StateDot, type ConnectionIndicatorState, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
+import { ConnectionIndicator, StateDot, type ConnectionIndicatorState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
@@ -24,7 +24,7 @@ import { ToastProvider, useToast } from '../panel/toast.tsx'
 import { Stream } from '../stream/Stream.tsx'
 import { ItemsTab } from '../tabs/ItemsTab.tsx'
 import { MembersTab } from '../tabs/MembersTab.tsx'
-import { botsLight, botLight, type Light } from './botLight.ts'
+import { botsLight, botLight, LIGHT_STATE, type Light } from './botLight.ts'
 import { browserStorage, clamp, columnWidth, DEFAULT_WIDTHS, KEY_STEP, dragPane, loadWidths, maxOf, minOf, saveWidths, solveWidths, type PaneSide, type PaneWidths } from './widths.ts'
 
 export type RightTab = 'items' | 'members' | 'bot'
@@ -35,15 +35,6 @@ const TAB_LABEL: Record<RightTab, 'tab.items' | 'tab.members' | 'tab.bot'> = { i
 type LeftTab = 'rooms' | 'bots'
 
 const LEFT_LABEL: Record<LeftTab, 'shell.rooms' | 'shell.bots'> = { rooms: 'shell.rooms', bots: 'shell.bots' }
-
-/* StateDot supplies the dot shapes; styles.css restores the room palette per light (violet / amber / blue / red / grey). */
-const LIGHT_STATE: Record<Light, StateDotState> = {
-  waiting: 'warning',
-  workerRunning: 'done',
-  thinking: 'ongoing',
-  error: 'error',
-  idle: 'idle',
-}
 
 export function BotRoomsShell(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
   return (
