@@ -770,3 +770,25 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 1 ▶ 长接力 | issue 修复房间：「开始。按人设排期。」 | 维护者 → 工程师 → 维护者 → 审查者 … 的交接帖「已交接给 X」连续落地，不再出现「交接未完成（ENAMETOOLONG）」；`DSH_BOT_ROOMS_DEBUG=1` 的 stderr 里 `turn.reserved` 的回合 id 自第 3 跳起形如 `turn:mail:<16 位 hex>:bot_…`（不再逐跳变长） |
 | 2 🔢 深度 | 存储目录 `turns/` 下新写的交接回合记录，`depth` 逐跳 +1（1、2、3、4 …） | 修复前写的 16 条仍是 1（O.2 已知限制 (1)），不迁移 |
 | 3 ⛔ 上限 | 一条链到第 32 次交接 | 第 32 跳的回复再 @ 人时无人被唤，无「交接未完成」帖；若该回合失败，回执正文写「depth limit (32)」 |
+
+## 问题修复 #28 · cli-acp 开会话失败带退出码与打码后的 stderr 尾（2026-12-25）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| cli-acp 适配器（`tests/cli-acp`） | `tests/cli-acp/cli-acp.test.ts` | 假 ACP 子进程在 `initialize` 后、`session/new` 期间向 stderr 写一行（含铸出的 CLI 令牌）并退出码 3 → `open` 以 `BackendOpenError(protocol)` 拒绝，`error.message` 含 `agent exited with code 3`、stderr 原行与 `[token]`，不含令牌原串；`String(error) === error.message`，无 `BackendOpenError: BackendOpenError` 双重前缀；spawn 的 stdio 为 `stderr: 'pipe'`，控制台转发的行同样打码 |
+| 组合根与失败帖（`tests/app`） | `tests/app/cli-acp-open-failure.test.ts` | 经真 `createBackends` + `createApp` 的 cli-acp bot（`issueToken` 铸令牌）开会话时同一假进程退出 → 回合失败帖含 `backend open failed`、`agent exited with code 3`、stderr 原行与 `token=[token]`，不含令牌原串，不含 `BackendOpenError: BackendOpenError`，只出现一次 `BackendOpenError(protocol): session:` 前缀 |
+| 共享 stderr 抽取 | `tests/backends/claude-stream-json.test.ts`（既有） | `tapStderr` 抽到 `host/backends/process.ts` 共用后，stream-json 的崩溃 / worker 失败原因（stderr 尾、打码、上限）用例全部仍通过，行为不变 |
+
+全量：`pnpm typecheck` 0 错、`pnpm build` 通过，非真实全量 **1077/1077** 通过。
+
+变异验证：把 cli-acp spawn 的 `stderr: 'pipe'` 还原为 `'inherit'` → 两条新用例红（既有 worker 的 stdio 断言也红）；把 `BackendOpenError.toString()` 覆盖去掉 → 两条新用例红（分别断在 `String(error) === error.message` 与「one prefix only」）；均已改回后全绿。
+
+### 待用户在真实宿主验证
+
+先 ⌘Q 完全退出应用再打开（后台改了 `host/backends/cli-acp/index.ts`、`host/backends/process.ts`、`host/ports.ts` 与改用共享 `tapStderr` 的 `host/backends/claude-stream-json/index.ts`；不含界面，不用 ⌘R）。
+
+- 让一个 cli-acp bot 的开会话故意失败（例如错地址或无凭据）：回合失败帖上能看到退出码或信号与 stderr 尾巴，而不是只有 `peer closed the stream`。
+- 若子进程在 stderr 里打印了它自己的 CLI 令牌：帖上与宿主控制台里显示 `[token]`，不出现令牌原串。
+- 失败帖的 `BackendOpenError(protocol): …` 只出现一次前缀，没有 `BackendOpenError: BackendOpenError(protocol): …` 相叠。
