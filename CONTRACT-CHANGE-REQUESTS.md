@@ -403,4 +403,4 @@ Proposed by issue #31 · names on the hand-off mail (2026-12-26; **proposal on b
 | Contract | Change | Why | Issue |
 |---|---|---|---|
 | `host/storage/records.ts` `MailRecordSchema` (L2; ADR-3 optional fields) | += `fromName?: string`, `toName?: string` — the two bots' names at commit time; old rows carry neither and the host falls back to `bots`, then the id | A receipt is written after the target's turn ends; `bot.remove` deletes the asker's row before that, and `nameOf` fell back to the id (「已通知 bot_xxx…」). A mail is an immutable fact, so its names survive the removal and a restart | #31 |
-| `host/handoff/index.ts` `MailFacts` (module surface, not frozen) | += `fromName: string \| undefined`, `toName: string \| undefined` | the receipt's read path | #31 |
+| `host/handoff/index.ts` `MailFacts` and `host/turns/index.ts` `MailInfo` (module surfaces, not frozen) | += `fromName: string \| undefined`, `toName: string \| undefined` | the receipt's read path: the failure post's receipt (`rooms`) and the asker's turn body (`turns`) both read them before `bots` | #31 |

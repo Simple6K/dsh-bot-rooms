@@ -944,9 +944,10 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 范围 | 测试 | 覆盖 |
 |---|---|---|
 | 存储 schema（`tests/storage`） | `tests/storage/domain-spec.test.ts` | 2026-12-26 之前形状的邮件行解析后 `fromName` / `toName` 皆无；带名字的行往返 |
-| 组合根（`tests/handoff`） | `tests/handoff/receipt-names.test.ts`（3） | asker 在目标回合运行中被移出 + 删除 → 失败帖回执 `botName` 是 Alice 的名字、`state: absent`；目标回合失败后结算写前删目标 → `targetGone` 且 `targetName` 是 Dan 的名字；目标拒收后失败、asker 已删 → declined 回执两名正确，邮件 / 结果邮件 / `infoOf` 都带名字 |
+| 组合根（`tests/handoff`） | `tests/handoff/receipt-names.test.ts`（3） | asker 在目标回合运行中被移出 + 删除 → 失败帖回执 `botName` 是 Alice 的名字、`state: absent`；目标回合失败后结算写前删目标 → `targetGone` 且 `targetName` 是 Dan 的名字，**asker 收到的回合正文也是「Dan」不是 id**；目标拒收后失败、asker 已删 → declined 回执两名正确，邮件 / 结果邮件 / `infoOf` 都带名字（结果邮件的 asker 名继承自被回答的邮件） |
+| 既有用例 | `tests/handoff/handoff-receipt-edges.test.ts` (o′) | 原先把 id 钉成预期，改为名字（AD-6） |
 
-变异验证：回执改回只读 `bots` 表 → 2 红；`commit` 不写名字 → 3 红（均改回后全绿）。
+变异验证：回执改回只读 `bots` 表 → 2 红 + (o′) 红；`commit` 不写名字 → 3 红 + (o′) 红；正文改回按 `bots` 取名 → 1 红；去掉结果邮件的 asker 名回退 → 1 红（均改回后全绿）。
 
 ### 待用户决定
 
