@@ -10,6 +10,7 @@ import type { TurnTrigger } from './types.ts'
  * `turn:dispatch:<dispatchId>` | `turn:wake:<eventId>:<botId>`; the bot is part of the id where one post wakes several.
  * Design 009: a hand-off receipt is per failed settlement (N1) — the two outcomes that leave `attempts` alone are told
  * apart by the settlement time; a dispatch settles once, so its receipt needs no counter.
+ * `mailId` is bounded (`LIMITS.mailIdMax`, `mailId`), so a mail-keyed id stays ≤ ~130 code units and its storage key a legal file name.
  */
 export function operationIdFor(trigger: TurnTrigger, botId?: string): string {
   switch (trigger.kind) {

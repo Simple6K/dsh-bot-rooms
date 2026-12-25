@@ -78,6 +78,11 @@ export interface TurnsDeps {
    * decision and by the board's `queuedReason`.
    */
   readonly maxForks?: number | undefined
+  /**
+   * The hand-off chain depth cap a receipt body reads (`depthCapped` and the number its prose names); the plugin
+   * config `handoffs.depthMax`, the same value `host/handoff` `plan` caps by; default `LIMITS.handoffDepthMax`.
+   */
+  readonly handoffDepthMax?: number | undefined
   /** Design 011 F3 / N7: the adapter a session's worktree is created through; absent → every session runs on the room directory, as before the design. */
   readonly worktree?: GitWorktree | undefined
   /** Design 011 §4.3: the (bot, room)'s row entry (`{ roomId, sessionId, worktreePath? }`), read at every session creation. */
@@ -283,6 +288,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   const replaying = new Set<string>()
   /** Design 011 F2: fork lines per busy (bot, room); 0 = never fork (L4). */
   const maxForks = deps.maxForks ?? LIMITS.turnForksMax
+  const handoffDepthMax = deps.handoffDepthMax ?? LIMITS.handoffDepthMax
   /**
    * Design 011 N3: the line a turn was claimed on, for the board's 「分叉 n」 badge — host memory only, the record
    * never has it (§10-1). Written at the pump's claim (trunk → delete, fork → set); freed with the 008 ring.
@@ -396,7 +402,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
             // N4: once the target was retried its ring belongs to the retry, so the failed attempt's steps are not quoted.
             lastSteps: sinceThen === undefined ? (module.activityOf(targetId)?.steps ?? []).map((step) => step.text) : [],
             ...(sinceThen === undefined ? {} : { sinceThen }),
-            depthCapped: turn.depth >= LIMITS.handoffDepthMax,
+            // `DECISIONS.md` O: the cap is the configured one, so a room at 32 does not read 「depth limit (3)」 at depth 3.
+            depthCapped: turn.depth >= handoffDepthMax, depthLimit: handoffDepthMax,
           },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
@@ -427,6 +434,12 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
   /** The hand-off target's own turn (its record is read for the receipt's depth, seq anchor and `sinceThen`); the id scheme is `host/handoff`'s. */
   const targetTurnIdOf = (trigger: { readonly mailId: string }): string => `turn:mail:${trigger.mailId}`
 
+  /**
+   * The depth of a turn nobody passed one for (`ReserveOptions.depth`). Only right once the trigger's mail is committed:
+   * `handoffEval` reserves its targets before `commit` writes the mails, so a `handoff` turn read 0 + 1 at every hop
+   * until `DECISIONS.md` O-1 — the hand-off callers pass the depth now; this stays the fallback (post / wake / worker
+   * receipts are depth 0; a mail already in the table is read as before). Replays never come here: a stored depth is kept.
+   */
   function turnDepth(trigger: TurnTrigger): number {
     switch (trigger.kind) {
       case 'handoff':
@@ -1513,7 +1526,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
           const context = snapshots?.get(botId) ?? (trigger.kind === 'handoff_result' ? '' : snapshotOf(trigger.roomId, botId))
           const record: TurnRecord = {
             operationId, roomId: trigger.roomId, botId, trigger, state: 'reserved', attempts: 0, context, contextVersion: 0,
-            runningMs: 0, handoffEvaluated: trigger.kind === 'handoff_result', handedTo: [], depth: turnDepth(trigger), createdAt: at, updatedAt: at,
+            runningMs: 0, handoffEvaluated: trigger.kind === 'handoff_result', handedTo: [], depth: opts?.depth ?? turnDepth(trigger), createdAt: at, updatedAt: at,
           }
           await withStorageRetry(() => table.create(turnKey(operationId), record), retry)
           written.push(operationId)

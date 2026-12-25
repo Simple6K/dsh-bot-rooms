@@ -76,7 +76,7 @@
 | skills 列表 | ≤ 2 000 码元 | 决定 | 只注入名字 + 一句话描述 |
 | 并发回合 / bot | 1 | 决定 | Orca 每 bot 一会话、一 operationId（**设计 003 取代**：每 (bot, 房间) 1 个并发回合，不同房间并行） |
 | 并发回合 / 房间 | ≤ 成员数（每 bot 1） | 推断 | 由上一行推出 |
-| 交接链深度 | ≤ 3（按根帖计） | 决定 | 超过不再交接，写系统帖 |
+| 交接链深度 | ≤ 3（按根帖计） | 决定 | 超过不再交接，写系统帖。**已被 `DECISIONS.md` O 修订**：可配（`handoffs.depthMax`，默认 3、硬上限 64）；邮件 id 过 `LIMITS.mailIdMax = 96` 码元用 `hash16`，存储文件名 ≤ ~150 字节 |
 | worker 并发 / bot | ≤ 3 | 假设 | 3 个 worktree + 3 个子进程 |
 | worker 并发 / 全局 | ≤ 8 | 假设 | 单机 CPU/内存保护 |
 | 单存储记录文件 | ≤ 10 MB | 假设 | 分块后实际 ≈ 100 KB（见 1.4） |
@@ -290,7 +290,7 @@ Bot / Room 字段（决定 11 / 12 / 13 的落点）：
 | I2 | 一个 bot 同一时刻 ≤ 1 个 `delivered` 回合（**设计 003 修订**：每 (bot, 房间) ≤ 1；**设计 011 修订**：≤ 1 个 delivered **主线**回合 + ≤ `turns.maxForks` 个 delivered **分叉**回合——主线忙时来的触发从主线会话分叉、并行跑、随回合结束；线别只在内存，回合记录不变，`011-…md` N1–N3、`DECISIONS.md` M） | `turns` 独占内存 `Map<botId, operationId>`；唯一入口 `turns.acquireSlot(botId)`（011 后：`slots` 只守主线，分叉在同键的 `forks` 表，判定只在 `pump`） |
 | I3 | operationId 由 trigger 派生且唯一：post → `turn:<postId>:<botId>`；handoff / handoff_result → `turn:mail:<mailId>`；wake → `turn:wake:<eventId>:<botId>` | `turns.reserve` 先查后写 |
 | I4 | 同一 `contextVersion` 内补课快照只读；重放复用；人重试才重建并 `+1` | `Turn.context` 无 setter |
-| I5 | 一帖最多触发一次交接判定（`Turn.handoffEvaluated` 只 false → true，commit 时置）；`handedTo` 只增不减；所有目标 reserve 成功后才写 `handedTo`；`handoff_result` 唤醒的回合 `handoffEvaluated` 预置 true（不得再交接）；深度 > 3 不交接；`done` 且 `handoffEvaluated=false` 的回合由 `handoff-eval` 命令重跑判定，重跑幂等（I3） | `rooms` 执行器编排；写入经 `Facade.turns.markHanded`（turns 写自己的表） |
+| I5 | 一帖最多触发一次交接判定（`Turn.handoffEvaluated` 只 false → true，commit 时置）；`handedTo` 只增不减；所有目标 reserve 成功后才写 `handedTo`；`handoff_result` 唤醒的回合 `handoffEvaluated` 预置 true（不得再交接）；深度 > 3 不交接；`done` 且 `handoffEvaluated=false` 的回合由 `handoff-eval` 命令重跑判定，重跑幂等（I3）。**已被 `DECISIONS.md` O 修订（2026-12-25）**：深度上限是插件配置 `handoffs.depthMax`（默认 3，硬上限 64）；目标回合的 `depth` 由 `handoffEval` 显式传入（交接回合 depth + 1）而非预约时回读邮件——原先先预约后写邮件，回读永远得 1、上限在 host 路径从未生效 | `rooms` 执行器编排；写入经 `Facade.turns.markHanded`（turns 写自己的表） |
 | I6 | 工单 `status` ∈ {`planned`,`working`,`waiting`,`needs_you`,`done`,`canceled`}；前四为开放态；关闭前过守卫 | `items.assertOpen` / `items.close`（`orca/src/shared/bots/bot-items.ts:8-32`） |
 | I7 | bot 只能改自己名下、且开放的工单；人可改任意 | `items.assertOwnerWrite` |
 | I8 | 每个 `dispatchId` 的 `worker_done` 至多生效一次 | `dispatch.report` 查 state |
@@ -581,6 +581,7 @@ handoff-eval 命令（kind：续链内联 / 启动扫描 = system；浏览器「
       目标空 → handoff.commit(opId, [])
    2. 非空 → 写 mails(sent, roomId, fromBotId, toBotId, srcTurnOpId)   ← 先于 reserve，operationId 由 mailId 派生
       mailId 确定 = `<srcTurnOpId>:<toBotId>`，重跑得到同 mailId → 已存在的 mail 记录不重写、reserve 幂等
+      （O 修订：过 `LIMITS.mailIdMax` 码元时源 id 换成 `hash16(srcTurnOpId)`；步骤 3 的 reserve 由 handoffEval 传 depth = turn.depth + 1）
    3. turns.reserve({kind:'handoff', mailId, roomId, fromPostId}) 对全部目标（内含全局预占）
       任一失败 → 不 commit，handedTo 不变，写系统帖「交接未完成」（F31，人点重试 = 再投 handoff-eval）
       已 reserve 成功的目标由 F17 / 下一轮 handoff-eval 续投，不丢

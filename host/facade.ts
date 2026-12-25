@@ -190,6 +190,12 @@ export interface PostsFacade {
 export interface ReserveOptions {
   /** true (post path): the executor already added the global count; reserve only asserts. */
   readonly preReserved?: boolean | undefined
+  /**
+   * The depth written into every turn this call creates (`DECISIONS.md` O-1). The hand-off paths reserve BEFORE the mail
+   * `turnDepth` reads is committed, so they pass it from the handing / failing turn they hold; absent → `turnDepth(trigger)`
+   * (the stored mail's source turn). A replayed reserve of an existing turn is still a no-op: its stored depth stays.
+   */
+  readonly depth?: number | undefined
 }
 
 export type TurnSettlement =
@@ -206,7 +212,8 @@ export interface TurnsFacade {
    * overflow, rolling its own add back on write failure; with `preReserved:true` it only asserts
    * the count and throws InternalError otherwise, never subtracting — the executor releases.
    * `snapshots` omitted → computed from the room's last 40 posts (wake / handoff); empty for
-   * `handoff_result`; required when `preReserved`.
+   * `handoff_result`; required when `preReserved`. `opts.depth` is the created turns' chain depth
+   * (`ReserveOptions`; absent → derived from the trigger's mail).
    */
   reserve(trigger: TurnTrigger, botIds: readonly string[], snapshots?: ReadonlyMap<string, string> | undefined, opts?: ReserveOptions): Promise<readonly Turn[]>
   /** Every turn already `reserved`; a failed count assertion is an implementation error → InternalError + release. */

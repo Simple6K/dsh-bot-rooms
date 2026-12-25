@@ -324,7 +324,8 @@ export interface TurnBodyInput {
   /**
    * Present for `handoff_failed` turns (design 009 §4.1 ⑤). `sinceThen` = the human retried the target since
    * this settlement (`done` / `running` / failed again), in which case `lastSteps` is empty: the activity ring
-   * belongs to the retry. `depthCapped` = an @ in the reply wakes nobody.
+   * belongs to the retry. `depthCapped` = an @ in the reply wakes nobody. `depthLimit` = the cap the prose names
+   * (the plugin config `handoffs.depthMax`); absent → `LIMITS.handoffDepthMax`.
    */
   readonly handoffFailed?: {
     readonly targetName: string
@@ -333,6 +334,7 @@ export interface TurnBodyInput {
     readonly lastSteps: readonly string[]
     readonly sinceThen?: 'done' | 'running' | 'failed' | undefined
     readonly depthCapped: boolean
+    readonly depthLimit?: number | undefined
   } | undefined
   /** Present for `worker_failed` turns (design 009 §4.2 ③): the bot's own worker settled without success; every fact is read back from the settled dispatch. */
   readonly workerFailed?: {

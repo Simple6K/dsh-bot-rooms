@@ -82,6 +82,11 @@ export interface AppOptions {
   readonly maxForks?: number | undefined
   /** Design 010 D5: rounds one worker lineage may have (the plugin config `workers.followUpRoundsMax`); default `LIMITS.workerFollowUpRoundsMax`. */
   readonly workerFollowUpRoundsMax?: number | undefined
+  /**
+   * The hand-off chain depth cap (the plugin config `handoffs.depthMax`); default `LIMITS.handoffDepthMax`. Read by
+   * `handoff.plan` (who wakes) and by the receipt body's 「depth limit」 line — one value so the two agree.
+   */
+  readonly handoffDepthMax?: number | undefined
   /** Design 010 L13: how long a follow-up round waits for the previous round's execution to end (tests inject a short one); default `LIMITS.workerRetireWaitMs`. */
   readonly workerRetireWaitMs?: number | undefined
   /** Facade event taps for the L4 adapters (`skills.imported` → `backends.skills.invalidate`). */
@@ -216,9 +221,13 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),
     ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),
     ...(options.maxForks === undefined ? {} : { maxForks: options.maxForks }),
+    ...(options.handoffDepthMax === undefined ? {} : { handoffDepthMax: options.handoffDepthMax }),
   })
 
-  const handoff = createHandoff({ storage, bots, rooms, turns, now, retry, log })
+  const handoff = createHandoff({
+    storage, bots, rooms, turns, now, retry, log,
+    ...(options.handoffDepthMax === undefined ? {} : { depthMax: options.handoffDepthMax }),
+  })
   handoffRef = handoff
   backends.attach?.({ hasPending: (botId, roomId) => turns.hasPending(botId, roomId) })
 

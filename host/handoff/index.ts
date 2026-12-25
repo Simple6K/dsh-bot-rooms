@@ -1,10 +1,11 @@
 /**
  * host/handoff (design 3.4 `HandoffFacade`, I5, 4.1 handoff-eval, C1 / C7): table `mails` is the
  * only authority here; `Turn.handedTo` / `handoffEvaluated` are written by `turns.markHanded`
- * (turns owns its table). Mail ids are deterministic (`<srcTurnOpId>:<toBotId>`), so a re-run
- * plan / commit meets the same record and is a no-op.
+ * (turns owns its table). Mail ids are deterministic (`<srcTurnOpId>:<toBotId>`, the source hashed past
+ * `LIMITS.mailIdMax`), so a re-run plan / commit meets the same record and is a no-op.
  */
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
+import { LIMITS } from '../../shared/protocol/limits.ts'
 import { handoffTargets, mailId } from '../../shared/domain/index.ts'
 import type { BotsFacade, HandoffFacade, HandoffPlan, RoomsFacade, TurnsFacade } from '../facade.ts'
 import type { MailRecord, Storage } from '../storage/index.ts'
@@ -15,6 +16,8 @@ export interface HandoffDeps {
   readonly bots: Pick<BotsFacade, 'get'>
   readonly rooms: Pick<RoomsFacade, 'get' | 'enqueue'>
   readonly turns: Pick<TurnsFacade, 'markHanded' | 'get'>
+  /** The chain depth cap `plan` applies (the plugin config `handoffs.depthMax`); default `LIMITS.handoffDepthMax`. */
+  readonly depthMax?: number | undefined
   readonly now?: (() => number) | undefined
   readonly retry?: RetryOptions | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
@@ -56,6 +59,7 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
   const retry: RetryOptions = { sleep: deps.retry?.sleep }
   const now = deps.now ?? (() => Date.now())
   const log = deps.log ?? (() => undefined)
+  const depthMax = deps.depthMax ?? LIMITS.handoffDepthMax
   const recordOf = (id: string): MailRecord | undefined => table.get(mailKey(id))
 
   /** First write only: a re-run meets the existing record and leaves it alone. */
@@ -79,7 +83,7 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
         const bot = deps.bots.get(botId)
         return bot === undefined ? [] : [{ id: bot.id, name: bot.name, paused: bot.paused }]
       })
-      const targets = handoffTargets({ reply: post.text, speakerBotId: turn.botId, members, handedTo: turn.handedTo, depth: turn.depth })
+      const targets = handoffTargets({ reply: post.text, speakerBotId: turn.botId, members, handedTo: turn.handedTo, depth: turn.depth }, depthMax)
       return { targets, mails: targets.map((target) => ({ mailId: mailId(turn.operationId, target.botId), toBotId: target.botId })) }
     },
 

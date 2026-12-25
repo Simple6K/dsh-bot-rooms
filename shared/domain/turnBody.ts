@@ -56,7 +56,7 @@ function handoffFailedInstruction(failed: NonNullable<TurnBodyInput['handoffFail
     ? lastStepsOf(failed.lastSteps, LIMITS.handoffReceiptStepsMax, 'Last steps of its turn:', '(No activity record of its turn survived.)')
     : SINCE_THEN[failed.sinceThen](failed.targetName)
   const capped = failed.depthCapped
-    ? `\n\nThis hand-off chain has reached its depth limit (${String(LIMITS.handoffDepthMax)}): an @ in your reply wakes nobody — do the work yourself or report it to the human in your reply.`
+    ? `\n\nThis hand-off chain has reached its depth limit (${String(failed.depthLimit ?? LIMITS.handoffDepthMax)}): an @ in your reply wakes nobody — do the work yourself or report it to the human in your reply.`
     : ''
   return `The turn you asked ${failed.targetName} to take with @${failed.targetName} ${ended} — ${cutTailAtCodeUnits(failed.error, LIMITS.handoffReceiptReasonMax)}.\n\n${steps}\n\nTake the work over yourself, or @ exactly one member to hand it to — do not @ everyone.${capped}`
 }

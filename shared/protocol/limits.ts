@@ -20,7 +20,19 @@ export const LIMITS = {
   roomUserQueueMax: 64,
   roomSystemQueueMax: 16,
   globalPendingTurnsMax: 100,
+  /**
+   * Hand-off chain depth cap (I5): a turn at this depth hands nothing on. The plugin config `handoffs.depthMax`
+   * overrides it (default for rooms whose workflow is a short loop; the issue-fix room runs 32, `DECISIONS.md` O).
+   */
   handoffDepthMax: 3,
+  /** The most `handoffs.depthMax` may be configured to; the config schema reads the same number. */
+  handoffDepthHardMax: 64,
+  /**
+   * A peer mail id is `<srcTurnOpId>:<toBotId>` up to this many UTF-16 code units, `<hash16(srcTurnOpId)>:<toBotId>` past it
+   * (`DECISIONS.md` O): the id nests its source at every hop and the storage keys a record by it (one file per record,
+   * `:` → `__`), so an unbounded id exceeded the 255-byte file-name limit after ~5 hops (real machine, ENAMETOOLONG).
+   */
+  mailIdMax: 96,
   workersPerBotMax: 3,
   workersGlobalMax: 8,
   /**

@@ -25,6 +25,7 @@ interface ConfigShape {
   readonly sessions: { readonly maxOpen: number }
   readonly turns: { readonly maxWallMs: number; readonly maxForks: number }
   readonly workers: { readonly followUpRoundsMax: number }
+  readonly handoffs: { readonly depthMax: number }
 }
 
 // lib/ is build output without declarations; a computed specifier keeps the import untyped.
@@ -135,6 +136,21 @@ test('the config schema defaults workers.followUpRoundsMax to LIMITS (design 010
   // The limit cannot be switched off through 0 (a lineage with no rounds at all would refuse every follow-up).
   assert.throws(() => plugin.Config!({ workers: { followUpRoundsMax: 0 } }))
   assert.throws(() => plugin.Config!({ workers: { followUpRoundsMax: -1 } }))
+})
+
+test('the config schema defaults handoffs.depthMax to LIMITS (DECISIONS O), keeps a user value (32 for the issue-fix room) and refuses 0 and more than the hard max', () => {
+  const defaults = plugin.Config!({})
+  assert.equal(defaults.handoffs.depthMax, LIMITS.handoffDepthMax)
+  assert.equal(defaults.handoffs.depthMax, 3)
+  assert.equal(LIMITS.handoffDepthHardMax, 64)
+  assert.equal(defaults.workers.followUpRoundsMax, LIMITS.workerFollowUpRoundsMax, 'the other sections are unchanged')
+  assert.equal(plugin.Config!({ handoffs: { depthMax: 32 } }).handoffs.depthMax, 32)
+  assert.equal(plugin.Config!({ handoffs: {} }).handoffs.depthMax, LIMITS.handoffDepthMax, 'an empty section gets the default')
+  assert.equal(plugin.Config!({ handoffs: { depthMax: LIMITS.handoffDepthHardMax } }).handoffs.depthMax, LIMITS.handoffDepthHardMax, 'the hard max itself is kept')
+  // The cap cannot be switched off through 0 (a chain that hands nothing on at depth 0 is not a hand-off feature).
+  assert.throws(() => plugin.Config!({ handoffs: { depthMax: 0 } }))
+  assert.throws(() => plugin.Config!({ handoffs: { depthMax: LIMITS.handoffDepthHardMax + 1 } }), /64/u, 'one over the hard max is refused')
+  assert.throws(() => plugin.Config!({ handoffs: { depthMax: -1 } }))
 })
 
 test('apply registers the load marker, then the app effect (liveness + CLI routes even without storage) and logs the outage', async () => {

@@ -745,3 +745,28 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 11 📮 派工 | 让有副本的 bot 派一个 worker（`dispatch` 不带 `repo`） | worker 的 worktree 从**副本根**（而不是人类房间目录的 HEAD）开分支——worker 看得到 bot 在副本里的提交；带 `--repo <副本内路径>` 被拒 `NotYourRepo` |
 | 12 🧪 真实分叉握手 | 真实 ccb-dev 分叉期间看 dsh 的 stderr（`DSH_BOT_ROOMS_DEBUG=1`） | 2026-12-24 探针：健康 fork 子进程读 stdin 前 8 s 零帧、拒绝 1.5–2 s 吐 error result exit 1 → 实现按 M-43 改为首三件竞速（`forkHandshakeMs` 5 s 静默窗口）；`backend.fork { resumed: … }` 约 5 s 内出现、`turn.fork { line: 1 }` 正常落地且回复完成；消息前 exit 1 的拒绝仍是 `turn.forkRefused` 可重试并立即 `pump`（M-44） |
 | 13 🪟 旧客户端 | 不刷新页面的旧界面下发生一次分叉 | 旧客户端把分叉当普通运行行（无徽标）、排队占位读「思考中」；⌘R 后恢复 |
+
+## 交接链深度（2026-12-25，`DECISIONS.md` O）
+
+真机 room_f70904a9a1c8（issue 修复房间）：16 条交接回合全是 `depth: 1`，回合记录文件名 43 → … → 253 字节后 handoff-eval 抛 `ENAMETOOLONG`，房间显示「交接未完成」。两个根因：`handoffEval` 在邮件提交前预约、`turnDepth` 读不到源回合（上限从未生效）；邮件 id 每跳嵌套整个源 id、无界。修复：预约方显式传 `depth`、`mailId` 过 96 码元用 `hash16`、新配置 `handoffs.depthMax`（默认 3，硬上限 64；该房间配 32）。
+
+### 自动化覆盖了什么
+
+| 不变量 / 失败路径 | 测试 | 覆盖 |
+|---|---|---|
+| O-1：3 跳链深度 [1, 2, 3]，默认上限下第 4 个 @ 无人被唤；`handoffs.depthMax: 5` → [1..5]、第 6 个无人 | `tests/handoff/handoff-depth.test.ts`（经真实组合根） | 变异：去掉 `handoffEval` 传入的深度 → 4 条红（含本例） |
+| O-1：拒绝回执保持源回合深度；009 回执 = 源 + 1（失败回合自身深度，O-2） | `tests/handoff/handoff-depth.test.ts`、`tests/handoff/handoff-receipt.test.ts` (a)(h)（既有） | Bob depth 1 → 结果回合 depth 1；Carol 在 depth 2 失败 → Bob 回执 depth 2、正文无「depth limit」 |
+| O-3：30 跳链每封邮件 ≤ 96、每个操作 id ≤ 150、文件名 ≤ 255、过 `assertSafeKey`；短链前两跳逐字不变；同一源同哈希（固定串钉死）；30 跳键存储往返含重启；host 路径第三跳哈希 | `tests/domain/handoff-ids-cards.test.ts`、`tests/handoff/handoff-depth.test.ts` | 变异：去掉 `mailId` 的界 → 4 条红 |
+| O-4：`handoffs.depthMax` 默认 3、用户值 32 保留、0 / 65 被拒；`plan` 读配置值；回执正文「depth limit (N)」用配置值 | `tests/scaffold/host-entry.test.ts`（读 lib/，需先 `pnpm build`）、`tests/handoff/handoff-depth.test.ts`（`handoffDepthMax: 2`）、`tests/domain/handoff-receipt.test.ts` | 变异：`plan` 不传 `depthMax` → 2 条红 |
+
+非真实全量 **1087 pass / 0 fail**（基线 1075，+12；三次全量里一次 `tests/backends/claude-stream-json-fork.test.ts` 的计时器计数用例在满负载下偶发红——该进程不含本轮改动，单跑 3/3 绿）；`pnpm typecheck` 0 错、`pnpm build` 通过。
+
+### 待用户在真实客户端验证
+
+先 ⌘Q 完全退出应用再打开（改了 host）。插件配置加 `handoffs.depthMax: 32`（README「Plugin config」表里其它键所在的位置），⌘Q 重开。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 ▶ 长接力 | issue 修复房间：「开始。按人设排期。」 | 维护者 → 工程师 → 维护者 → 审查者 … 的交接帖「已交接给 X」连续落地，不再出现「交接未完成（ENAMETOOLONG）」；`DSH_BOT_ROOMS_DEBUG=1` 的 stderr 里 `turn.reserved` 的回合 id 自第 3 跳起形如 `turn:mail:<16 位 hex>:bot_…`（不再逐跳变长） |
+| 2 🔢 深度 | 存储目录 `turns/` 下新写的交接回合记录，`depth` 逐跳 +1（1、2、3、4 …） | 修复前写的 16 条仍是 1（O.2 已知限制 (1)），不迁移 |
+| 3 ⛔ 上限 | 一条链到第 32 次交接 | 第 32 跳的回复再 @ 人时无人被唤，无「交接未完成」帖；若该回合失败，回执正文写「depth limit (32)」 |

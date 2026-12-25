@@ -13,6 +13,7 @@ export {
   type HandoffFailedTrigger, type ReceiptEnd, type ReceiptOutcome,
 } from './handoff.ts'
 export { operationIdFor } from './ids.ts'
+export { hash16 } from './hash16.ts'
 export { buildTurnBody, HANDOFF_REPLY_TOOL, FORK_PREAMBLE } from './turnBody.ts'
 export { workerReceiptPost, receiptDetailOf, type WorkerFailedNotice, type WorkerReceiptOutcome } from './dispatch-receipt.ts'
 export {

@@ -4,6 +4,7 @@
  * them under the same post; one turn hands off at most once and never twice to the same bot.
  */
 import { LIMITS } from '../protocol/limits.ts'
+import { hash16 } from './hash16.ts'
 import { replyMentions } from './mentions.ts'
 import type { HandoffInput, HandoffTarget, Receipt, ReceiptOutcome, SystemNotice, Turn, TurnState, TurnTrigger } from './types.ts'
 
@@ -51,11 +52,12 @@ export function receiptSinceThenOf(
 
 /**
  * Who a finished reply wakes. Three rules: only members of the room the post is in, never a bot
- * already in `handedTo` (I5), never a paused bot; and only while the chain is under the depth cap.
+ * already in `handedTo` (I5), never a paused bot; and only while the chain is under the depth cap
+ * (`depthMax`, the plugin config `handoffs.depthMax`; default `LIMITS.handoffDepthMax`).
  * The speaker never wakes itself; the first `@` of each bot is where its excerpt starts.
  */
-export function handoffTargets({ reply, speakerBotId, members, handedTo, depth }: HandoffInput): HandoffTarget[] {
-  if (depth >= LIMITS.handoffDepthMax) {
+export function handoffTargets({ reply, speakerBotId, members, handedTo, depth }: HandoffInput, depthMax: number = LIMITS.handoffDepthMax): HandoffTarget[] {
+  if (depth >= depthMax) {
     return []
   }
   const done = new Set(handedTo)
@@ -64,9 +66,14 @@ export function handoffTargets({ reply, speakerBotId, members, handedTo, depth }
     .map(({ id, start }) => ({ botId: id, start }))
 }
 
-/** Deterministic peer mail id (design 4.1 step 2): re-running plan yields the same id. */
+/**
+ * Deterministic peer mail id (design 4.1 step 2): re-running plan yields the same id. The id nests its source at
+ * every hop (`turn:mail:<mailId>` is the next source), so past `LIMITS.mailIdMax` the source is `hash16`ed — the
+ * storage keys a record by this id (one file per record) and a nested one outgrew the 255-byte file-name limit.
+ */
 export function mailId(srcTurnOpId: string, toBotId: string): string {
-  return `${srcTurnOpId}:${toBotId}`
+  const nested = `${srcTurnOpId}:${toBotId}`
+  return nested.length <= LIMITS.mailIdMax ? nested : `${hash16(srcTurnOpId)}:${toBotId}`
 }
 
 /**

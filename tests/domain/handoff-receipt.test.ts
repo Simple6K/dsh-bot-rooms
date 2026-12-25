@@ -127,6 +127,9 @@ test('the depth-cap sentence appears only when capped; the one-@ advice is alway
   for (const depthCapped of [false, true]) {
     assert.ok(instruction(body({ ...FAILED, depthCapped })).includes('or @ exactly one member to hand it to — do not @ everyone.'))
   }
+  // `DECISIONS.md` O: the configured cap is the number the prose names (the host passes `handoffs.depthMax`); absent → LIMITS.
+  assert.ok(instruction(body({ ...FAILED, depthCapped: true, depthLimit: 32 })).includes('reached its depth limit (32): an @ in your reply wakes nobody'))
+  assert.equal(instruction(body({ ...FAILED, depthCapped: true, depthLimit: 32 })).includes('(3)'), false)
 })
 
 test('the reason is cut to handoffReceiptReasonMax code units inside the body, whatever the caller passed', () => {

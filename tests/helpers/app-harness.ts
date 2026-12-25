@@ -187,6 +187,8 @@ export interface AppHarnessOptions {
   readonly maxOpenSessions?: number | undefined
   /** Design 011 F2: the fork lines per busy (bot, room) (`Config.turns.maxForks`); default `LIMITS.turnForksMax`. */
   readonly maxForks?: number | undefined
+  /** `Config.handoffs.depthMax`: the hand-off chain depth cap (`DECISIONS.md` O); default `LIMITS.handoffDepthMax`. */
+  readonly handoffDepthMax?: number | undefined
   readonly forgetRoomSession?: ((botId: string, roomId: string) => Promise<void>) | undefined
   /** `BackendRegistry.openWorker`: a workers double (`tests/dispatch/helpers.ts` `FakeWorkers.openWorker`); absent → no worker backend. */
   readonly openWorker?: ((input: BotBackendInput, worker: WorkerInput) => Promise<WorkerSession>) | undefined
@@ -241,6 +243,7 @@ export async function createAppHarness(options: AppHarnessOptions = {}): Promise
       ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),
       ...(options.maxOpenSessions === undefined ? {} : { maxOpenSessions: options.maxOpenSessions }),
       ...(options.maxForks === undefined ? {} : { maxForks: options.maxForks }),
+      ...(options.handoffDepthMax === undefined ? {} : { handoffDepthMax: options.handoffDepthMax }),
     })
     apps.push(app)
     await app.recover()

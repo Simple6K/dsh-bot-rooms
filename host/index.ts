@@ -65,6 +65,11 @@ export interface Config {
    * `FollowUpLimit` and the bot / human starts a new task.
    */
   readonly workers: { readonly followUpRoundsMax: number }
+  /**
+   * The hand-off chain depth cap (I5): a turn at this depth `@`-names nobody. The default fits a short loop; a room
+   * whose workflow is a long relay (maintainer → engineer → maintainer → reviewer → …) needs more (`DECISIONS.md` O).
+   */
+  readonly handoffs: { readonly depthMax: number }
 }
 
 /** The ceiling's upper bound is the longest delay Node arms a timer with; `host/turns` clamps its timers to the same number. */
@@ -76,6 +81,7 @@ export const Config: z<Config> = z.object({
     maxForks: z.number().min(0).max(LIMITS.turnForksHardMax).default(LIMITS.turnForksMax),
   }).default({ maxWallMs: LIMITS.turnWallMaxMs, maxForks: LIMITS.turnForksMax }),
   workers: z.object({ followUpRoundsMax: z.number().min(1).default(LIMITS.workerFollowUpRoundsMax) }).default({ followUpRoundsMax: LIMITS.workerFollowUpRoundsMax }),
+  handoffs: z.object({ depthMax: z.number().min(1).max(LIMITS.handoffDepthHardMax).default(LIMITS.handoffDepthMax) }).default({ depthMax: LIMITS.handoffDepthMax }),
 })
 
 /** `bin/bot-rooms.mjs` next to `lib/` in a built checkout, next to `host/` when run from source. */
@@ -257,6 +263,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       turnWallMaxMs: config.turns?.maxWallMs ?? LIMITS.turnWallMaxMs,
       maxForks: config.turns?.maxForks ?? LIMITS.turnForksMax,
       workerFollowUpRoundsMax: config.workers?.followUpRoundsMax ?? LIMITS.workerFollowUpRoundsMax,
+      handoffDepthMax: config.handoffs?.depthMax ?? LIMITS.handoffDepthMax,
     })
     const service = createApiService({
       app, atSeq: () => bus.latest, epoch: () => bus.epoch, log,

@@ -275,7 +275,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         const svc = services_()
         const botId = svc.mailTarget(cmd.mailId)
         if (botId === undefined) throw new BotRoomsError('InternalError', `handoff-result mail ${cmd.mailId} not found`)
-        await svc.turns.pushFifo(await reserveFresh({ kind: 'handoff_result', roomId: cmd.roomId, mailId: cmd.mailId }, [botId]))
+        // `DECISIONS.md` O-1: the depth comes from the result mail's source turn (committed before this command), not from a lookup turns makes at reserve time.
+        await svc.turns.pushFifo(await reserveFresh({ kind: 'handoff_result', roomId: cmd.roomId, mailId: cmd.mailId }, [botId], sourceDepthOf(cmd.mailId)))
         return undefined
       }
       case 'wake':
@@ -586,12 +587,14 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     }
     try {
       // Read back after the settle: the winning settlement's attempts and `updatedAt` are what the id is made of (N1).
+      // Depth (K4 / N3, `DECISIONS.md` O-1): the receipt continues the chain at the failed turn's own depth, which is the
+      // asker's depth + 1 — the number `turns.turnDepth` would read from this committed mail; passed, not looked up again.
       await svc.turns.pushFifo(await reserveFresh({
         kind: 'handoff_failed', roomId: turn.roomId, mailId, targetName, outcome,
         error: cutTailAtCodeUnits(reason, LIMITS.handoffReceiptReasonMax),
         attempts: svc.turns.get(turn.operationId)?.attempts ?? turn.attempts,
         settledAt: svc.turns.updatedAtOf(turn.operationId) ?? now(),
-      }, [mail.fromBotId]))
+      }, [mail.fromBotId], turn.depth))
       log('handoff.receiptQueued', { mailId, turnOpId: turn.operationId, asker: mail.fromBotId, outcome })
       return { ...names, state: deps.bots.get(mail.toBotId) === undefined ? 'targetGone' : 'notified' }
     } catch (error) {
@@ -615,8 +618,10 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     }
     try {
       // One reserve per target (I3 ids); an existing target turn is left to the push below / F17.
+      // `DECISIONS.md` O-1: the target's depth is the handing turn's + 1 — passed here because the mail `turnDepth`
+      // reads is written by the commit below, so a lookup at this point always answered 1 and the cap never fired.
       for (const mail of plan.mails) {
-        await reserveFresh({ kind: 'handoff', roomId: turn.roomId, mailId: mail.mailId, fromPostId: reply.id }, [mail.toBotId])
+        await reserveFresh({ kind: 'handoff', roomId: turn.roomId, mailId: mail.mailId, fromPostId: reply.id }, [mail.toBotId], turn.depth + 1)
       }
     } catch (error) {
       // F31: nobody is committed; the retry button (or the startup scan) re-posts this command, and the
@@ -653,12 +658,24 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   /**
    * Reserves only the turns that do not exist yet; the caller pushes every reserved target when its
    * own writes are complete. An existing turn (a replayed handoff-eval, F35) is never counted twice (I17).
+   * `depth` is the created turns' chain depth (`ReserveOptions.depth`); absent → turns derives it from the trigger.
    */
-  async function reserveFresh(trigger: TurnTrigger, botIds: readonly string[]): Promise<readonly Turn[]> {
+  async function reserveFresh(trigger: TurnTrigger, botIds: readonly string[], depth?: number): Promise<readonly Turn[]> {
     const svc = services_()
     const fresh = botIds.filter((botId) => svc.turns.get(operationIdFor(trigger, botId)) === undefined)
     if (fresh.length === 0) return []
-    return svc.turns.reserve(trigger, fresh)
+    return svc.turns.reserve(trigger, fresh, undefined, depth === undefined ? undefined : { depth })
+  }
+
+  /**
+   * `DECISIONS.md` O-1: the depth of the turn a mail was sent from — the mail's `srcTurnOpId` record. The result mail is
+   * committed before its `handoff_result` turn is reserved, so this is the same read `turns.turnDepth` makes; `undefined`
+   * when either is gone (cleared / purged) and turns falls back to its own lookup, as before.
+   */
+  function sourceDepthOf(mailId: string): number | undefined {
+    const svc = services_()
+    const source = svc.handoff.infoOf(mailId)?.srcTurnOpId
+    return source === undefined ? undefined : svc.turns.get(source)?.depth
   }
 
   /**
