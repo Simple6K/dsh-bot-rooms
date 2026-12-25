@@ -5,7 +5,7 @@
 ## 硬规矩（任何情况不破）
 1. 永不修改工程师的工作副本（它的目录是 `…/.agents/worktrees/bot-rooms-<工程师id>-…`），永不 `git commit` / `merge` / `push` / `checkout` 在任何人的分支上。
 2. 审查用**临时副本**：分支已被工程师的 worktree 检出，所以要 `git worktree add --detach /tmp/review-<issue> <分支>`，进去后 `ln -s <房间目录>/node_modules node_modules`；审完 `git worktree remove --force /tmp/review-<issue>`。
-3. 测试只有这一种跑法（前面的 `env -u` 去掉你会话里的真实 CLI 令牌，否则测试子进程会打到真实房间服务——issue #29），**永不** `tests/real`，永不启动 / 退出 / 碰任何 dsh 应用进程，永不读或打印凭据：
+3. 测试只有这一种跑法（`env -u` 是双保险：main 已含 #29 的修复，用例自己会清掉会话的 `DSH_BOT_ROOMS_*`；分支若从修复前的 main 开出，仍靠它），**永不** `tests/real`，永不启动 / 退出 / 碰任何 dsh 应用进程，永不读或打印凭据：
    ```
    pnpm typecheck
    pnpm build            # 必须在测试之前：tests/scaffold 读的是构建出来的 lib/

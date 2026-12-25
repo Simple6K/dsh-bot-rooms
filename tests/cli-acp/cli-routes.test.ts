@@ -427,9 +427,15 @@ describe('bin/bot-rooms.mjs', () => {
     return { harness: h, tokenFile }
   }
 
+  /**
+   * #29: a bot session running the suite carries a live `DSH_BOT_ROOMS_*` set (its own token, origin, config path);
+   * the bin resolves token / origin from the env first and the config file second, so the child gets none of it —
+   * only this suite's config file plus what the case injects.
+   */
   function run(args: readonly string[], env: Record<string, string | undefined> = {}): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DSH_BOT_ROOMS_')))
     return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'dsh-bot-rooms', 'cli.json'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(process.execPath, [BIN, ...args], { env: { ...inherited, DSH_BOT_ROOMS_CLI_CONFIG: join(home ?? tmpdir(), 'dsh-bot-rooms', 'cli.json'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
       let stdout = ''
       let stderr = ''
       child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8') })
@@ -479,6 +485,35 @@ describe('bin/bot-rooms.mjs', () => {
     const prev = await run(['prev-round', '--dispatch-id', 'nope'])
     assert.equal(prev.code, 0, prev.stderr)
     assert.deepEqual(JSON.parse(prev.stdout), { ok: true, result: null })
+  })
+
+  it('#29: the child never sees a session DSH_BOT_ROOMS_* set — a planted token / origin / config file are all ignored and the request still reaches this suite', async () => {
+    const { harness } = await start()
+    const { facade } = harness.app()
+    const bot = await facade.bots.create({ name: 'Nyx'})
+    // What a bot session of the real plugin carries: its own live token, the real origin and the host's config file.
+    const decoyDir = await mkdtemp(join(tmpdir(), 'dsh-bot-rooms-cli-decoy-'))
+    const decoy = join(decoyDir, 'cli.json')
+    await writeFile(decoy, JSON.stringify({ url: 'http://127.0.0.1:9', token: 'decoy-token-from-the-disk-config' }), { mode: 0o600 })
+    const planted = { DSH_BOT_ROOMS_TOKEN: 'planted-session-token', DSH_BOT_ROOMS_CLI_URL: 'http://127.0.0.1:9', DSH_BOT_ROOMS_CLI_CONFIG: decoy, DSH_BOT_ROOMS_BOT_ID: 'bot_someone_else', DSH_BOT_ROOMS_DISPATCH_ID: 'disp_someone_elses' }
+    const before = Object.fromEntries(Object.keys(planted).map((key) => [key, process.env[key]]))
+    Object.assign(process.env, planted)
+    try {
+      const ok = await run(['memory-write', '--bot-id', bot.id, '--text', 'written with the suite token, not the session one'])
+      assert.equal(ok.code, 0, ok.stderr)
+      assert.ok((await facade.bots.readMemory(bot.id)).includes('written with the suite token'), 'the request reached this suite through its own config file')
+      assert.equal(ok.stdout.includes('planted-session-token'), false)
+      // A case that overrides the token still wins over the scrubbed env (the forged-token refusal above relies on it).
+      const refused = await run(['memory-write', '--bot-id', bot.id, '--text', 'x'], { DSH_BOT_ROOMS_TOKEN: 'forged-token' })
+      assert.equal(refused.code, 1)
+      assert.ok(refused.stderr.includes('badToken'))
+    } finally {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      await rm(decoyDir, { recursive: true, force: true })
+    }
   })
 
   it('usage errors exit 2 without a request; --help exits 0', async () => {
