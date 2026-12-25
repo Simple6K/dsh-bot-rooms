@@ -30,7 +30,7 @@ import { useToast } from '../panel/toast.tsx'
 import { createFailedTurnsIndex, NO_TURNS, placeholderKeyOf } from './activityModel.ts'
 import { foldPosts } from './fold.ts'
 import { quoteTargetOf, type QuoteTarget } from './quoteTarget.ts'
-import { noticeActionOf } from './noticeAction.ts'
+import { noticeActionOf, noticeRetryableOf } from './noticeAction.ts'
 import { noticeReceiptOf, receiptLineOf } from './receiptLine.ts'
 import { RoomMarkdown, RoomMarkdownProvider, roomMarkdownLabels } from './RoomMarkdown.tsx'
 import { scrollToPost } from './scroll.ts'
@@ -178,9 +178,11 @@ const Message = memo(function Message(props: {
 }): ReactNode {
   const { post, failedTurns, t } = props
   // F13: a turn triggered before the clear point is not retried (the host refuses too); the post keeps its failure badge.
+  // This gate is the post's own seq for the reply's failed turns (the post IS their trigger post); a system notice
+  // gates on the trigger post's seq the host sends (`noticeRetryableOf`, #2).
   const retryable = props.clearSeq === undefined || post.seq > props.clearSeq
   if (post.kind === 'system') {
-    return <SystemPost post={post} retryable={retryable} store={props.store} notify={props.notify} t={t} />
+    return <SystemPost post={post} retryable={noticeRetryableOf(post, props.clearSeq)} store={props.store} notify={props.notify} t={t} />
   }
   const bot = post.author.kind === 'bot' ? post.author : undefined
   const botInfo = bot === undefined ? undefined : props.store.getSnapshot().bots.find((entry) => entry.id === bot.botId)
@@ -336,13 +338,14 @@ function CatchUpChip(props: {
  * 「重试」 (`turn.retry`) on a failed turn's notice plus 「已通知 …」, what became of telling the dispatcher.
  * Both come from the notice (`./noticeAction.ts`, `./receiptLine.ts`), never from the prose. The host
  * answers an accepted click with a new post (「已交接给 …」 or the next notice), so the button
- * rests after one acceptance; a refusal leaves it clickable and is toasted. A notice at or below the
- * room's clear point offers no 「重试交接」 / 「重试」 (design 004 F13: the host refuses them); 「重发」 is not
- * a turn retry and stays.
+ * rests after one acceptance; a refusal leaves it clickable and is toasted. A notice whose turn was triggered at
+ * or below the room's clear point offers no 「重试交接」 / 「重试」 (design 004 F13: the host refuses them; #2: the
+ * gate is the notice's `triggerSeq`, the trigger post's seq, not the notice post's own seq); 「重发」 is not a
+ * turn retry and stays.
  */
 function SystemPost(props: {
   readonly post: PostDto
-  /** Design 004 F13: false for a post at or below the clear point — no 「重试交接」 / 「重试」 button. */
+  /** Design 004 F13 / #2: false when the turn was triggered at or below the clear point — no 「重试交接」 / 「重试」 button. */
   readonly retryable: boolean
   readonly store: ReturnType<typeof useClientStore>
   readonly notify: ReturnType<typeof useToast>['notify']

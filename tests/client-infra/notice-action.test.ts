@@ -8,9 +8,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { DICTIONARY } from '../../client/locale.ts'
-import { noticeActionOf, noticeLabelKeyOf } from '../../client/stream/noticeAction.ts'
+import { noticeActionOf, noticeLabelKeyOf, noticeRetryableOf } from '../../client/stream/noticeAction.ts'
 import { noticeReceiptOf, receiptLineOf } from '../../client/stream/receiptLine.ts'
-import type { ReceiptDto, SystemNoticeDto } from '../../shared/protocol/dto.ts'
+import type { PostDto, ReceiptDto, SystemNoticeDto } from '../../shared/protocol/dto.ts'
 
 const streamSource = readFileSync(new URL('../../client/stream/Stream.tsx', import.meta.url), 'utf8')
 
@@ -40,6 +40,42 @@ test('the clear-point gate (design 004 F13): !retryable removes turn.retry and h
   assert.deepEqual(noticeActionOf(mail, false), { command: { type: 'item.resend', itemId: 'i1', eventId: 'evt_1' }, labelKey: 'stream.resend', doneKey: 'toast.resendSent' })
   // The gate is the only input that changes with `retryable`: the commands themselves do not.
   assert.deepEqual(noticeActionOf(mail, true), noticeActionOf(mail, false))
+})
+
+test('#2: a notice gates on the trigger post seq the host sends, not on the notice post\'s own seq; a later clear hides it without a refetch', () => {
+  const post = (seq: number, notice: SystemNoticeDto): Pick<PostDto, 'seq' | 'notice'> => ({ seq, notice })
+  const handoff: SystemNoticeDto = { kind: 'handoff-incomplete', turnOpId: 'turn_1', triggerSeq: 3 }
+  // The notice lands above the clear point (10 > 5) but its turn was triggered below it (3 <= 5): the host refuses handoff.retry.
+  assert.equal(noticeRetryableOf(post(10, handoff), 5), false)
+  assert.equal(noticeActionOf(handoff, noticeRetryableOf(post(10, handoff), 5)), undefined, 'no 重试交接 button')
+  // Triggered above the point: the gate passes and the button is byte-identical to before.
+  const after: SystemNoticeDto = { kind: 'handoff-incomplete', turnOpId: 'turn_1', triggerSeq: 7 }
+  assert.equal(noticeRetryableOf(post(10, after), 5), true)
+  assert.deepEqual(noticeActionOf(after, noticeRetryableOf(post(10, after), 5)), {
+    command: { type: 'handoff.retry', turnOpId: 'turn_1' }, labelKey: 'stream.retryHandoff', doneKey: 'toast.handoffRetrySent',
+  })
+  // A second clear moves the line forward: the same cached notice (fetched when the anchor was above the old line) hides its button.
+  assert.equal(noticeRetryableOf(post(10, after), 9), false)
+  // turn-failed uses the same anchor (its turn's trigger post) and keeps the same command when allowed.
+  const failed: SystemNoticeDto = { kind: 'turn-failed', turnOpId: 'turn_1', triggerSeq: 2 }
+  assert.equal(noticeActionOf(failed, noticeRetryableOf(post(11, failed), 5)), undefined, 'no 重试 button')
+  const failedAfter: SystemNoticeDto = { kind: 'turn-failed', turnOpId: 'turn_1', triggerSeq: 8 }
+  assert.deepEqual(noticeActionOf(failedAfter, noticeRetryableOf(post(11, failedAfter), 5)), {
+    command: { type: 'turn.retry', operationId: 'turn_1' }, labelKey: 'stream.retry', doneKey: 'toast.retrySent',
+  })
+  // No anchor (a wake, a card-less dispatch, an older host): the notice's own seq is the fallback, the gate before #2.
+  const wake: SystemNoticeDto = { kind: 'turn-failed', turnOpId: 'turn:wake:e1' }
+  assert.equal(noticeRetryableOf(post(10, wake), 5), true)
+  assert.equal(noticeRetryableOf(post(4, wake), 5), false)
+  // No clear point: nothing is gated. 「重发」 is not a turn retry: it ignores the gate as before.
+  assert.equal(noticeRetryableOf(post(1, handoff), undefined), true)
+  const mail: SystemNoticeDto = { kind: 'mail-failed', itemId: 'i1', eventId: 'evt_1' }
+  assert.equal(noticeRetryableOf(post(4, mail), 5), false)
+  assert.deepEqual(noticeActionOf(mail, noticeRetryableOf(post(4, mail), 5)), {
+    command: { type: 'item.resend', itemId: 'i1', eventId: 'evt_1' }, labelKey: 'stream.resend', doneKey: 'toast.resendSent',
+  })
+  // The component gates a system post through this pure function; SystemPost still runs only what noticeActionOf decides.
+  assert.ok(streamSource.includes('retryable={noticeRetryableOf(post, props.clearSeq)}'))
 })
 
 test('targetGone → no button (turn.retry must be refused with BotNotFound); turn-cancelled / worker-failed / no notice → none', () => {

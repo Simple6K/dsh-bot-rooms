@@ -135,11 +135,17 @@ export const ReceiptDtoSchema = z.object({
 })
 export type ReceiptDto = z.infer<typeof ReceiptDtoSchema>
 
-/** The retry a system post offers (F31 / F26 / F32); the client renders the button from the kind, never from `text`. Design 009 K6 / DW5 add the three receipt-bearing kinds. */
+/**
+ * The retry a system post offers (F31 / F26 / F32); the client renders the button from the kind, never from `text`.
+ * Design 009 K6 / DW5 add the three receipt-bearing kinds. #2: the turn-retry kinds carry a wire-only `triggerSeq`
+ * — the seq of the post the turn named by `turnOpId` was triggered through (`turns.triggerSeqOf`), the anchor the
+ * host's clear-point guard refuses on. Absent when the trigger has no post (a wake, a card-less dispatch), the turn
+ * is gone, or the host predates it; never persisted.
+ */
 export const SystemNoticeDtoSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('handoff-incomplete'), turnOpId: id }),
+  z.object({ kind: z.literal('handoff-incomplete'), turnOpId: id, triggerSeq: z.number().int().positive().optional() }),
   z.object({ kind: z.literal('mail-failed'), itemId: id, eventId: id }),
-  z.object({ kind: z.literal('turn-failed'), turnOpId: id, receipt: ReceiptDtoSchema.optional() }),
+  z.object({ kind: z.literal('turn-failed'), turnOpId: id, receipt: ReceiptDtoSchema.optional(), triggerSeq: z.number().int().positive().optional() }),
   z.object({ kind: z.literal('turn-cancelled'), turnOpId: id, receipt: ReceiptDtoSchema }),
   z.object({ kind: z.literal('worker-failed'), dispatchId: id, receipt: ReceiptDtoSchema }),
 ])
