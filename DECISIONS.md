@@ -537,6 +537,8 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 
 ## C · 契约与主机侧：权限设置、三级取值、存储、校验、API（2026-12-12）
 
+单页契约（规则 / 数据流 / 失败路径 / 不变量）见 `docs/arch/013-permission-settings.md`（#23 回填）；本节与 B / U 仍是决定的出处。
+
 输入：用户原话（worker 的权限进房间；默认不下发；房间级 → bot 级 → 都没有则什么都不传，agent 用本地配置）+ 本轮任务书 C。本轮只做**契约与主机侧**：真实 flag 写法、协议 / 领域形状、纯函数 `effectivePermission`、存储、校验、API；**不改** `host/backends/*`、`host/dispatch`、`client/*`——下发（回合与 worker 的 argv）与编辑器 / 成员页是随后的两轮。做法：先在真实 ccb-dev 2.7.1 上用 3 次极短调用把 flag 写法定下来（`docs/ref/evidence/ccb-dev-prompt-channel.md` §7），再定形状。
 
 | # | 决定 | 做法 | 依据（路径:行号） |
@@ -604,6 +606,8 @@ ccb-dev 在 **default 权限模式**（不传 `--permission-mode`、不传工具
 效果：非真实全量从「240 s 跑不完」变为 10 s 跑完；`worker-flow` 连跑 8 次均在 2 s 内退出、无残留进程。stream-json 后端的 worker 用独立的表（按 dispatchId），无此问题。
 
 ## Q · 引用回复（2026-12-14）
+
+单页契约（规则 / 数据流 / 失败路径 / 不变量）见 `docs/arch/012-quote-reply.md`（#23 回填）；本节与「Q 补」仍是决定的出处。
 
 输入：用户发现聊天室「没有 bots 已回复内容的引用」。规则由用户选定：**引用 = 隐式 @**——只引用、不打 @，被引用的 bot 自动回答；「指定成员」模式下仍只触发指定的那个，引用只作上下文。
 
