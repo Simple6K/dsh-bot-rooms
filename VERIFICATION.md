@@ -921,3 +921,18 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 「issue 修复」房间的维护者（ccb-dev）新建一张工单：`node bin/bot-rooms.mjs item-add --bot-id <自己> --room-id issue 修复 --title "<标题>"` 返回 `{ ok: true, result: { id, status: "planned", … } }`；房间的「工单」页签出现它；它随后的 `item-update --item-id <该 id>` 能改状态。
 - 同一维护者对不在的房间 / 不是成员的房间调用 → `RoomNotFound` / `NotMember`，不建单。
+
+## 问题修复 #21 · 渲染器决定记录 + 文案冒烟测试（2026-12-26）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 客户端纯函数（`tests/client-infra`） | `tests/client-infra/markdown-labels.test.ts` | `roomMarkdownLabels` 在 zh / en 下与字典逐键一致、形状是 `MarkdownText` 读的形状；`RoomMarkdown.tsx` 只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法；人消息走 `UserTextRun` / `UserMessageBubble`；`renderRich` 不在 `Stream.tsx` |
+
+本次只把文案拆成纯模块（`client/stream/markdownLabels.ts`，`RoomMarkdown.tsx` 原样重导出）并补文档（006 §8、007 §4.1 结果列、`DECISIONS.md` AB）；没有界面改动。
+
+### 待用户在真实客户端确认（既有功能，非本次改动）
+
+- 一条含代码块 / 表格 / 脚注的 bot 回复：代码卡有「复制 / 自动换行」按钮且文案是中文；脚注折叠行可展开；外链在新窗口打开。
+- 人消息仍是纯文本气泡（不渲染 Markdown）。
