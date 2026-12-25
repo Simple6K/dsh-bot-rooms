@@ -898,12 +898,12 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 范围 | 测试 | 覆盖 |
 |---|---|---|
 | 协议（`tests/protocol`） | `tests/protocol/commands-dto.test.ts`「#27」 | `turn.cancel { operationId }` 可解析；`turnOpId` 键、缺 id、空 id 拒 |
-| 组合根 / API（`tests/api`） | `tests/api/turn-cancel.test.ts`（5） | 经 API 停交付回合：abort → `cancelled` → 「已取消（cancelled by user）」系统帖（普通帖触发的回合无 notice）；停排队（reserved）回合：不发交付、无帖；`TurnNotFound`；已结算回合再停是 no-op，之后同一 id 的 `retry` 跑到 `done`。窗口二（记录已 delivered、runtime 未登记）：确定性钉住 `markDelivered` 返回前的停顿，`cancel` 后交付一登记就 abort。窗口一（`cancel` 读到 reserved、`settle` 写时已 delivered）：确定性交错两次写，记录不被覆写、改走 abort。`cancelBot` 落在窗口二：本地 settle 为 `cancelled`，交付一登记信号已中止 |
+| 组合根 / API（`tests/api`） | `tests/api/turn-cancel.test.ts`（6） | 经 API 停交付回合：abort → `cancelled` → 「已取消（cancelled by user）」系统帖（普通帖触发的回合无 notice）；停排队（reserved）回合：不发交付、无帖；`TurnNotFound`；已结算回合再停是 no-op，之后同一 id 的 `retry` 跑到 `done`。窗口二（记录已 delivered、runtime 未登记）：确定性钉住 `markDelivered` 返回前的停顿，`cancel` 后交付一登记就 abort。窗口一（`cancel` 读到 reserved、`settle` 写时已 delivered）：确定性交错两次写，记录不被覆写、改走 abort。`cancelBot` 落在窗口二：本地 settle 为 `cancelled`，交付一登记信号已中止。执行器结算前的窗口（记录仍 delivered、runtime 已删）：`cancel` 只留下 deferred，`retry` 不继承它、跑到 `done` |
 | 交接（`tests/api`） | `tests/api/turn-cancel-handoff.test.ts` | 停一个交接回合：失败帖带 `turn-cancelled` 回执（`botName` / `targetName` 是名字）、asker 收到回执回合并回复 |
 | 客户端纯函数（`tests/client-infra`） | `tests/client-infra/activity-model.test.ts`「#27」 | `stopTurnCommandOf`：reserved / delivered 出命令、终态不出；中英文案；源码钉死「停止」在 `Head` 之外作兄弟、占位行也有 |
 | 取消点清单（`tests/domain`） | `tests/domain/receipt-paths.test.ts` | 新取消点归类（`abortOrDefer` / 登记后 abort 为 relay，`cancelWhere` 的 reserved 守卫为 silent），原因字面量集合不变 |
 
-变异验证：去掉 `settle` 的 `onlyReserved` 守卫 → 窗口一用例红；去掉 `deliverThrough` 登记后的 `abort` → 窗口二用例红；`cancelWhere` 改回只 abort → `cancelBot` 用例红（均改回后全绿）。CPU 压力下（6 个自旋定时器）交接取消 5/5 走完 `turn.cancelled → receiptQueued → … → turn.done`。非真实全量 1115 / 1115。
+变异验证：去掉 `settle` 的 `onlyReserved` 守卫 → 窗口一用例红；去掉 `deliverThrough` 登记后的 `abort` → 窗口二用例红；`cancelWhere` 改回只 abort → `cancelBot` 用例红；去掉 `retry` 开头对 deferred 的清理 → 第 6 个用例红（均改回后全绿）。CPU 压力下（6 个自旋定时器）交接取消 5/5 走完 `turn.cancelled → receiptQueued → … → turn.done`。非真实全量 1116 / 1116。
 
 ### 待用户在真实客户端验证（**含界面，需真机**）
 

@@ -182,4 +182,36 @@ describe('#27 turn.cancel through the API', () => {
       await h.cleanup()
     }
   })
+
+  it('a cancel that lands after the delivery left the runtime but before the executor settled defers an abort; the retry must not inherit it', async () => {
+    const h = await createAppHarness()
+    try {
+      const app = h.app()
+      const bot = await app.facade.bots.create({ name: 'Nia' })
+      const room = await app.facade.rooms.create({ name: 'race-room-4', memberIds: [bot.id], replyMode: 'mentions' })
+      h.backend.script = async () => { throw new TurnFailed('broke on its own') }
+      // Hold the executor's settlement write: the record still reads `delivered`, the runtime entry is already gone.
+      const table = app.storage.turns
+      const realUpdate = table.update.bind(table)
+      const gate = Promise.withResolvers<void>()
+      let armed = true
+      table.update = (async (key: string, fn: (current: TurnRecord) => TurnRecord) => {
+        if (armed && table.get(key)?.state === 'delivered') { armed = false; await gate.promise }
+        return realUpdate(key, fn)
+      }) as typeof table.update
+      const posted = await app.facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Nia go', commandId: commandId() })
+      const operationId = posted.turns[0]!.operationId
+      await waitFor(() => armed, (stillArmed) => !stillArmed, 'the executor\'s settle held')
+      assert.equal(app.facade.turns.get(operationId)?.state, 'delivered')
+      await app.facade.turns.cancel(operationId)
+      assert.equal(app.facade.turns.get(operationId)?.state, 'delivered', 'nothing to abort, nothing settled: the cancel is only remembered')
+      gate.resolve()
+      await waitFor(() => app.facade.turns.get(operationId)?.state, (state) => state === 'failed', 'the executor settled failed')
+      h.backend.script = async () => 'retried fine'
+      await app.facade.turns.retry(operationId)
+      await waitFor(() => app.facade.turns.get(operationId)?.state, (state) => state === 'done', 'the retry inherited no abort')
+    } finally {
+      await h.cleanup()
+    }
+  })
 })
