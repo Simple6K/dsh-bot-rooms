@@ -664,7 +664,7 @@ handoff-eval 命令（kind：续链内联 / 启动扫描 = system；浏览器「
 | `RoomIndex` | host 内存 | posts 写入 | 每次 posts 写事件 → SSE `kind='room'`；`markRead(roomId)` 只清当前房间 | 启动扫尾部块重建 |
 | `TurnBoard` / `BotLight` | host 内存 | turns 写事件 + backend sink + dispatches | 回合 done / failed / cancelled；backend 断连 | 启动重建 |
 | `BotLight` 映射 | 同上 | 有审批 / 提问待答 → `waiting`；有 worker → `workerRunning`；槽位占用 → `thinking`；上回合 failed → `error`；否则 `idle`（优先级从左到右） | 同上 | — |
-| worker 进度 | 进度卡 `card.steps` | `dispatch.progress`（CLI）/ backend `onProgress`，都经系统命令 `card-patch` | 每卡合并 ≥ 1 s 写一次（≤ 1 次 / 秒）；系统队列满 → 阻塞投递者（背压），不丢弃；不走用户队列，不抛 `RoomQueueFull` | 按最后落盘态 |
+| worker 进度 | 进度卡 `card.steps` | `dispatch.progress`（CLI）/ backend `onProgress`，都经系统命令 `card-patch` | 每卡合并 ≥ 1 s 写一次（≤ 1 次 / 秒）；系统队列满 → 等等待位（背压，≤ 16），不丢弃；等待位也满则抛 `RoomQueueFull`（**#10 改正**：原写「不抛」；不走用户队列） | 按最后落盘态 |
 | 工单徽标 | client store（自绘） | items 表当前房间的非终态计数；由 `client/tabs` 两组件头部自行渲染（不依赖 `TabDescriptor.badge`，3.3） | items 任一 key 变化（SSE 事件）；与右栏列表同口径 | 重拉 |
 | 「将唤醒谁」提示 | client store | `domain.mentions(draft, members, mode)`，与 host 同一函数；多个 `@` 全部列出（并行，决定 10） | 每次输入 / 成员变 / 模式变 | — |
 | 房间头「回复模式」标签 | client store | `Room.replyMode` + `designatedBotId`；`removeMember` 返回 `degraded:true` 或收到该系统帖 → 头部 toast 一次「X 已不在房间，回复模式改为仅回应 @」 | rooms 事件；提示只弹一次（按系统帖 `postId` 去重），不常驻 | 重拉 |
