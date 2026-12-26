@@ -211,7 +211,10 @@ const Message = memo(function Message(props: {
       </div>
       {bot === undefined ? <UserTextRun text={post.text} /> : <RoomMarkdown text={post.text} labels={props.labels} />}
       {post.turnOpId === undefined || bot === undefined ? null : (
-        <CatchUpChip operationId={post.turnOpId} botName={bot.name} store={props.store} t={t} />
+        <div className="br-turnchips">
+          <CatchUpChip operationId={post.turnOpId} botName={bot.name} store={props.store} t={t} />
+          <SentBodyChip operationId={post.turnOpId} store={props.store} t={t} />
+        </div>
       )}
       {/* F13: the badge above stays as the record of the failure; the buttons go for a pre-clear post. */}
       {!retryable ? null : failedTurns.map((failedTurn) => (
@@ -292,6 +295,32 @@ function QuoteBlock(props: {
       <b>{props.replyTo.botId === undefined ? props.t('stream.you') : props.replyTo.name}</b>
       <span className="br-quote__excerpt">{props.replyTo.excerpt}</span>
     </button>
+  )
+}
+
+/**
+ * #1 「查看发送内容」: the full body the bot's turn was actually sent — room rules, the catch-up and the
+ * instruction exactly as `buildTurnBody` produced them at delivery (kept on the turn record, user's choice A).
+ * Read on first click through the same `readTurn` the catch-up chip uses; a turn from before the field has none.
+ */
+function SentBodyChip(props: { readonly operationId: string; readonly store: ReturnType<typeof useClientStore>; readonly t: BotRoomsTranslate }): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState<string | undefined>(undefined)
+  const toggle = (): void => {
+    setOpen((was) => !was)
+    if (text === undefined) {
+      void props.store.readTurn(props.operationId)
+        .then((turn) => { setText(turn?.body ?? '') })
+        .catch(() => { setText('') })
+    }
+  }
+  return (
+    <div className="br-catchup">
+      <button type="button" className="br-badge br-badge--catchup" data-bot-rooms-sent-body={props.operationId} title={props.t('stream.sentBodyNote')} onClick={toggle}>{props.t('stream.sentBody')}</button>
+      {open ? (
+        <pre className="br-catchup__text" data-bot-rooms-sent-body-text={props.operationId}>{text === undefined ? '…' : text === '' ? props.t('stream.sentBodyNone') : text}</pre>
+      ) : null}
+    </div>
   )
 }
 

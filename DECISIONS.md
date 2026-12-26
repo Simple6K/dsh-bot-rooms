@@ -1154,3 +1154,15 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AD-5 | 同一类缺口：asker 的回执回合**正文**（独立审查发现） | `host/turns` 组正文时三处也按 `bots` 取名：`handoff_failed` 的 `targetName` 覆盖了触发器里正确的名字、`handoff` 的 `requesterName`、`handoff_result` 的 `fromName`——目标行被删后模型看到的是「the turn you asked bot_… to take」。改为 `mailName(recorded, botId, fallback)`：邮件记下的名字优先，旧行回退 `bots`，没有邮件用调用方的回退（`handoff_failed` 回退到触发器的 `targetName`——它本就由 rooms 从邮件算出）。`MailInfo`（turns 的 deps 面）+= `fromName` / `toName` | `host/turns/index.ts` `mailName`；`handoff` / `handoff_result` / `handoff_failed` 三个组正文处 |
 | AD-6 | 既有用例 (o′) 曾把 bug 钉成预期 | `tests/handoff/handoff-receipt-edges.test.ts` (o′)「B 的行在投递前消失 → targetGone」原先断言 `targetName` 是 id；按本提案改为名字 | 同文件 |
 | AD-4 | 测试与变异 | `tests/handoff/receipt-names.test.ts`（5）：asker 在目标回合运行中被移出并删除 → 失败帖回执 `botName: 'Alice'`、`state: 'absent'`；目标回合失败后、结算写被钉住时删目标 → `targetGone` 且 `targetName: 'Dan'`；目标在自己回合里拒收再失败、asker 已删 → declined 回执两名正确，邮件与 `infoOf` 都带名字、`handoff_result` 也带。`tests/storage/domain-spec.test.ts`：旧形状的邮件行解析后两键皆无、带名字的行往返。第 2 条还断言 asker 回合正文里是「Dan」不是 id；第 3 条先删 asker 再让目标拒收，结果邮件的 `toName` 仍是从被回答那封继承来的「Eve」。变异：回执的 asker / targetName 改回只读 `bots` → 3 红 + (o′) 红；`commit` 不写名字 → 3 红 + (o′) 红；`handoff_failed` 正文改回按 `bots` → 1 红；`handoff` 正文的 `requesterName` 改回 → 第 4 条红；`handoff_result` 正文的 `fromName` 改回 → 第 5 条红；去掉结果邮件的 `?? answered?.fromName` → 1 红（均已改回）。第 4 条：asker 在目标的交接回合投递前被删，目标正文里是「Gia」不是 id。第 5 条：asker 的结果回合在目标行消失后才组正文，正文里是「Jon」不是 id。已知边界：asker 自己的行没了（成员身份仍在），它的结果回合会被投递守卫以 `bot removed` 结掉、正文根本不组——那一条路径只能经邮件看到名字（回执），正文无从展示；走门面删 asker（先移出房间）时，目标的拒收会因 asker 已非成员抛 `NotMember`，结果回合根本不产生（既有行为，独立审查指出，不在本提案范围）。已知取舍：bot 在提交后改名，回执显示提交时的名字（快照语义）；降级到旧构建时旧行可读，但旧构建对该行做读改写会把两个键抹掉（zod 剥未知键） | 左列 |
+
+## AG · #1 「查看发送内容」：正文存回合记录（2026-12-26；用户选 A；分支 `fix/1-view-sent-body`，待真机）
+
+设计 `docs/arch/014-view-sent-body.md`。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AG-1 | 方案 A：投递时的正文随 `delivered` 标记写进 `TurnRecord.body`（可选字段，ADR-3，用户批准） | 三个方案里只有「存」能一字不差：客户端重建拿不到冻结的补课快照与触发器事实；内存环重启即丢。代价：每回合 ≤ 约 30 KB（`catchUpMax` 24 000 + 规则），随回合记录与房间一起清 | `host/storage/records.ts` `TurnRecordSchema`；`docs/arch/014` §1 |
+| AG-2 | 正文在标记之前拼、与标记同一次写 | `deliverThrough`：`const turnInput = input(turn)` 先于 `markDelivered(turn, turnInput.body)`；拼不出（原帖没了）就在 `reserved` 时走崩溃路径（failed、计 attempts），不会「标记了 delivered 却没东西可投」。重试每次覆盖，记录里是最后一次投递 | `host/turns/index.ts` `deliverThrough` / `markDelivered` |
+| AG-3 | 只在点开时取 | `TurnDto` += `body?`，`turnToDto` 映射；只在 `GET /resource?kind=turn`（`readTurn`）返回，`/state` 回合板不带 | `shared/protocol/dto.ts`；`host/api/dto.ts` `turnToDto` |
+| AG-4 | 界面：与补课芯片同排的「查看发送内容」 | `SentBodyChip`：点一次取一次 `readTurn`，`<pre>` 展示；无 `body`（旧回合 / 记录已不在）显示「这一轮没有记录正文」 | `client/stream/Stream.tsx`；`client/locale.ts` |
+| AG-5 | 测试与变异 | `tests/turns/sent-body.test.ts`（2）：记录正文 == 适配器拿到的正文（含房间名与人的话）、资源返回它、失败后重试保留最后一次的正文、reserved→cancelled 无正文且 DTO 无键；`tests/storage/domain-spec.test.ts` 旧行无键、带正文往返；`tests/client-infra/sent-body-chip.test.ts` 源码钉死 + 双语文案。变异：标记时不写 `body` → 红（已改回） | 左列 |

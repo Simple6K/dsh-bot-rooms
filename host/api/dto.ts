@@ -105,6 +105,7 @@ export function turnToDto(record: TurnRecord): TurnDto {
     createdAt: record.createdAt, updatedAt: record.updatedAt,
     ...(record.error === undefined ? {} : { error: record.error }),
     ...(record.context ? { catchUp: record.context } : {}),
+    ...(record.body === undefined ? {} : { body: record.body }),
   }
 }
 

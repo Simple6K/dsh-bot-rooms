@@ -213,6 +213,8 @@ export const TurnDtoSchema = z.object({
   error: z.string().optional(),
   /** The frozen catch-up this turn was given (prototype S-CATCHUP-01); absent when empty. */
   catchUp: z.string().optional(),
+  /** #1: the full body the last attempt was delivered with (room rules + catch-up + instruction); absent on turns from before the field. Read through `GET /resource?kind=turn`, never on the `/state` board. */
+  body: z.string().optional(),
 })
 export type TurnDto = z.infer<typeof TurnDtoSchema>
 

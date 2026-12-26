@@ -245,6 +245,12 @@ export const TurnRecordSchema = z.object({
   updatedAt: ms,
   /** Failure / cancellation / unknown reason of a terminal or `unknown` turn. */
   error: z.string().optional(),
+  /**
+   * #1 (user's choice A, 2026-12-26; ADR-3, optional): the exact turn body this attempt was delivered with — room
+   * rules + catch-up + instruction, as `buildTurnBody` produced it at delivery (I4). Written once with the
+   * `delivered` mark, never rewritten; absent on rows from before the field and on turns never delivered.
+   */
+  body: z.string().optional(),
 })
 export type TurnRecord = z.infer<typeof TurnRecordSchema>
 
