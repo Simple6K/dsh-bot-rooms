@@ -1142,9 +1142,9 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AB-4 | 与 ui-primitives 的版本耦合，如实记 | 从包根导入 `@deepseek-ai/dsh-client-ui-primitives`（devDep 钉 0.3.0-rc.1）；`engines.dsh` 下限**未收窄**（仍 `>=0.2.2-rc.3 <0.4.0`）：`MarkdownText` 在下限版本是否可用没有核过，真机跑过的是 0.3.0-rc.1 及以后（V 节）。要收窄时改 `engines` 并在 README「Install」同步 | `package.json` |
 | AB-5 | 回归约束 | `tests/client-infra/markdown-labels.test.ts`（2）：zh / en 两份文案各与字典逐键 `deepEqual`、`MarkdownLabels` 形状；适配器只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法、人消息走原语、`renderRich` 不在源码里。DOM 层（代码卡、数学、外链委托）只能真机——`VERIFICATION.md`「#21」 | 左列 |
 
-## AD · #31 交接回执里被删 bot 的名字：存进邮件记录（2026-12-26，**提案分支 `fix/31-receipt-names`，待人批准存储字段后合入**）
+## AD · #31 交接回执里被删 bot 的名字：存进邮件记录（2026-12-26；存储字段由用户批准，main 821a3e0）
 
-节名按 K 节「待定」的双字母顺序。存储表结构按 CLAUDE.md 要用户明确批准——本节是提案，不是已落地。
+节名按 K 节「待定」的双字母顺序。存储表结构按 CLAUDE.md 要用户明确批准：用户 2026-12-26 批准（「31 批准」），已合入。
 
 | # | 决定 | 做法 | 依据（路径:行号） |
 |---|---|---|---|

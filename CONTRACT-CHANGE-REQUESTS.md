@@ -398,7 +398,7 @@ Applied by issue #32 · CLI `item-add` (2026-12-26; additive, registered by the 
 | `shared/protocol/routes.ts` | `CLI_VERBS` += `'item-add'` (a new local-token route, `POST /dsh-bot-rooms/cli/item-add`) | A CLI-kind bot (`ccb-dev` / `claude-code` / `cli-acp`) could only change items (`item-update`) — the create was the dsh-agent tool `bot-rooms_item_add` alone, so the issue-fix room's maintainer could not open the tickets its persona asks for | #32 |
 | `shared/protocol/cli.ts` | `CLI_REQUEST_SCHEMAS['item-add']` = `{botId, roomId (id or exact room name), title: text(itemTitleMax), description?: string ≤ itemDescriptionMax}`; the answer is the item DTO (as `item-update`'s) | The body of the verb above; the guards are the tool's (caller sits in the room → `NotMember`, then `facade.items.create`'s owner / limit / title checks). No `doneMeans` on the wire yet (`DECISIONS.md` K-2) | #32 |
 
-Proposed by issue #31 · names on the hand-off mail (2026-12-26; **proposal on branch `fix/31-receipt-names`, awaiting the user's approval of a stored field**):
+Applied by issue #31 · names on the hand-off mail (2026-12-26; stored field approved by the user, main 821a3e0):
 
 | Contract | Change | Why | Issue |
 |---|---|---|---|
