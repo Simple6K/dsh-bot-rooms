@@ -134,6 +134,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
 
   const toRoom_ = (record: RoomRecord): Room => toRoom(record)
   const nameOf = (botId: string): string => deps.bots.get(botId)?.name ?? botId
+  /** #31: a name recorded on the mail outranks the bots table; an old row without one falls back to the table, then the id. */
+  const mailNameOf = (recorded: string | undefined, botId: string): string => recorded ?? nameOf(botId)
   const botRoomKey = (botId: string, roomId: string): string => `${botId}\u0000${roomId}`
   const dropRemovedBotRoom = (roomId: string): void => {
     for (const key of [...removedBots.keys()]) if (key.endsWith(`\u0000${roomId}`)) removedBots.delete(key)
@@ -586,7 +588,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       clear: { clearSeq: table.get(turn.roomId)?.clearPoint?.seq, fromPostSeq: deps.posts.get(turn.trigger.fromPostId)?.seq },
     })
     if (outcome === undefined) {
-      return declined && mail !== undefined ? { botName: nameOf(mail.fromBotId), targetName: nameOf(mail.toBotId), state: 'declined' } : undefined
+      return declined && mail !== undefined ? { botName: mailNameOf(mail.fromName, mail.fromBotId), targetName: mailNameOf(mail.toName, mail.toBotId), state: 'declined' } : undefined
     }
     if (mail === undefined) {
       log('handoff.receiptFailed', { mailId: turn.trigger.mailId, turnOpId: turn.operationId, code: 'MailNotFound' })
@@ -603,8 +605,9 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
   async function queueHandoffReceipt(turn: HandoffTurn, mail: MailFacts, outcome: ReceiptOutcome, reason: string): Promise<Receipt> {
     const svc = services_()
     const { mailId } = turn.trigger
-    const asker = nameOf(mail.fromBotId)
-    const targetName = nameOf(mail.toBotId)
+    // #31: the mail's own names first — the asker's row may be gone by the time the target's turn ends.
+    const asker = mailNameOf(mail.fromName, mail.fromBotId)
+    const targetName = mailNameOf(mail.toName, mail.toBotId)
     const names = { botName: asker, targetName }
     const failureOf = (error: unknown): Receipt => {
       log('handoff.receiptFailed', { mailId, turnOpId: turn.operationId, code: error instanceof BotRoomsError ? error.code : error instanceof Error ? error.name : 'Error', error: String(error) })

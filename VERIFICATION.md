@@ -936,3 +936,20 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 一条含代码块 / 表格 / 脚注的 bot 回复：代码卡有「复制 / 自动换行」按钮且文案是中文；脚注折叠行可展开；外链在新窗口打开。
 - 人消息仍是纯文本气泡（不渲染 Markdown）。
+
+## 问题修复 #31 · 回执里被删 bot 的名字（2026-12-26，**提案分支 `fix/31-receipt-names`，待批准存储字段**）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 存储 schema（`tests/storage`） | `tests/storage/domain-spec.test.ts` | 2026-12-26 之前形状的邮件行解析后 `fromName` / `toName` 皆无；带名字的行往返 |
+| 组合根（`tests/handoff`） | `tests/handoff/receipt-names.test.ts`（5） | asker 在目标回合运行中被移出 + 删除 → 失败帖回执 `botName` 是 Alice 的名字、`state: absent`；目标回合失败后结算写前删目标 → `targetGone` 且 `targetName` 是 Dan 的名字，**asker 收到的回合正文也是「Dan」不是 id**；目标拒收后失败、asker 已删 → declined 回执两名正确，邮件 / 结果邮件 / `infoOf` 都带名字（结果邮件的 asker 名继承自被回答的邮件） |
+| 既有用例 | `tests/handoff/handoff-receipt-edges.test.ts` (o′) | 原先把 id 钉成预期，改为名字（AD-6） |
+
+第 4 条：asker 在目标的交接回合投递前被删 → 目标正文里是「Gia」不是 id；第 5 条：asker 的结果回合在目标行消失后才组正文，正文里是「Jon」不是 id。变异验证：回执两名改回只读 `bots` → 3 红 + (o′) 红；`commit` 不写名字 → 3 红 + (o′) 红；三处正文各改回按 `bots` 取名 → 各 1 红；去掉结果邮件的 asker 名回退 → 1 红（均改回后全绿）。
+
+### 待用户决定
+
+- **是否批准给 `mails` 表加两个可选字段**（ADR-3）。批准即合入；不批准则改走 #3 的内存表（重启即丢，D-20 的限制会扩大到回执）。
+- 合入后无需真机：只有主机改动，且只在「删 bot 后看回执」时可见。

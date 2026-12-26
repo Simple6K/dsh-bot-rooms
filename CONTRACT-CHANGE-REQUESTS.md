@@ -397,3 +397,10 @@ Applied by issue #32 · CLI `item-add` (2026-12-26; additive, registered by the 
 |---|---|---|---|
 | `shared/protocol/routes.ts` | `CLI_VERBS` += `'item-add'` (a new local-token route, `POST /dsh-bot-rooms/cli/item-add`) | A CLI-kind bot (`ccb-dev` / `claude-code` / `cli-acp`) could only change items (`item-update`) — the create was the dsh-agent tool `bot-rooms_item_add` alone, so the issue-fix room's maintainer could not open the tickets its persona asks for | #32 |
 | `shared/protocol/cli.ts` | `CLI_REQUEST_SCHEMAS['item-add']` = `{botId, roomId (id or exact room name), title: text(itemTitleMax), description?: string ≤ itemDescriptionMax}`; the answer is the item DTO (as `item-update`'s) | The body of the verb above; the guards are the tool's (caller sits in the room → `NotMember`, then `facade.items.create`'s owner / limit / title checks). No `doneMeans` on the wire yet (`DECISIONS.md` K-2) | #32 |
+
+Proposed by issue #31 · names on the hand-off mail (2026-12-26; **proposal on branch `fix/31-receipt-names`, awaiting the user's approval of a stored field**):
+
+| Contract | Change | Why | Issue |
+|---|---|---|---|
+| `host/storage/records.ts` `MailRecordSchema` (L2; ADR-3 optional fields) | += `fromName?: string`, `toName?: string` — the two bots' names at commit time; old rows carry neither and the host falls back to `bots`, then the id | A receipt is written after the target's turn ends; `bot.remove` deletes the asker's row before that, and `nameOf` fell back to the id (「已通知 bot_xxx…」). A mail is an immutable fact, so its names survive the removal and a restart | #31 |
+| `host/handoff/index.ts` `MailFacts` and `host/turns/index.ts` `MailInfo` (module surfaces, not frozen) | += `fromName: string \| undefined`, `toName: string \| undefined` | the receipt's read path: the failure post's receipt (`rooms`) and the asker's turn body (`turns`) both read them before `bots` | #31 |
