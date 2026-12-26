@@ -960,7 +960,7 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 | 范围 | 测试 | 覆盖 |
 |---|---|---|
-| 组合根（`tests/bots`） | `tests/bots/bots.test.ts`「#33」（2） | 删 bot 后：旧目录名不存在、恰有一个 `<id>.removed-<ms>`、SOUL / MEMORY 原样在里面、`bot.homeArchived` 只记这一个；没有家目录的 bot 删除时什么都不记；目录位置被普通文件占住 → 不抛、行照删；之后新建的 bot 落在自己的新目录，不进备份 |
+| bots 模块（`tests/bots`）+ 组合根（`tests/app`） | `tests/bots/bots.test.ts`「#33」（2）、`tests/app/remove-room-bot.test.ts` B5 断言 | 删 bot 后：旧目录名不存在、恰有一个 `<id>.removed-<ms>`、SOUL / MEMORY 原样在里面、`bot.homeArchived` 只记这一个；没有家目录的 bot 删除时什么都不记；目录位置被普通文件占住 → 不抛、行照删；之后新建的 bot 落在自己的新目录，不进备份 |
 
 变异验证：去掉 `home.archive` 调用 → 红（已改回）。
 

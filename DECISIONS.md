@@ -1160,5 +1160,6 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | # | 决定 | 做法 | 依据（路径:行号） |
 |---|---|---|---|
 | AF-1 | 家目录是用户数据：提交点之后把它改名为 `<id>.removed-<ms>`，不删 | `BotHomes.archive(botId)`：目录存在才 `rename` 到 `<home>.removed-<Date.now()>`，否则返回 `undefined`；`bots.remove` 在行删除（提交点）之后、`afterRemove` 之前调用，成功记 `bot.homeArchived { botId, path }`，失败只记 `bot.homeArchiveFailed`（删除已经完成，不回滚、不抛）。`bots/` 下没有任何东西会读 `.removed-*` 目录（没有 sweep） | `host/storage/home.ts` `archive`；`host/bots/index.ts` `remove` |
-| AF-2 | 为什么不是删 / 不是只改文案 | 删：误删不可逆（#33 本身）；只改文案：不解决误删。改名零依赖、可手工找回；代价是磁盘只增，README「Delete a bot」写明清扫方法 | `README.md`「Delete a bot」 |
-| AF-3 | 测试与变异 | `tests/bots/bots.test.ts`（2）：删 bot 后旧名不存在、恰有一个 `<id>.removed-*`、SOUL / MEMORY 内容完好、日志只记有家目录的那个、新建 bot 不会落进备份目录；家目录位置被普通文件占住 → 不抛、行照删、不记日志。变异：去掉 `home.archive` 调用 → 第 1 条红（已改回）。主机改动，⌘Q 后生效；真机只需「删一个 bot，`ls` 看到改名目录」 | 左列 |
+| AF-2 | 已知边界（独立审查探针） | ① 正在写的记忆条目若恰跨过改名：写失败（`MemoryWriteFailed`，排空记忆队列的调用方本就忽略失败），那一条丢——bot 已删，无人再读；旧实现是落进「它保留的家目录」，现在不再。② `importPack` 的 SOUL 与 skills 两步之间落到 `remove`：`writeSkill` 的 `mkdir recursive` 会在备份旁重建一个只含 skills 的 `<id>/` 目录（幻影目录，无人读）。③ 写到一半的 `.tmp` 可能留在备份目录里。三者都不影响删除本身，不另修 | `host/bots/index.ts` `remove` / `enqueueMemoryWrite`；`host/storage/home.ts` `writeAtomicText` |
+| AF-3 | 为什么不是删 / 不是只改文案 | 删：误删不可逆（#33 本身）；只改文案：不解决误删。改名零依赖、可手工找回；代价是磁盘只增，README「Delete a bot」写明清扫方法 | `README.md`「Delete a bot」 |
+| AF-4 | 测试与变异 | `tests/bots/bots.test.ts`（2）：删 bot 后旧名不存在、恰有一个 `<id>.removed-*`、SOUL / MEMORY 内容完好、日志只记有家目录的那个、新建 bot 不会落进备份目录；家目录位置被普通文件占住 → 不抛、行照删、不记日志。变异：去掉 `home.archive` 调用 → 第 1 条红（已改回）。主机改动，⌘Q 后生效；真机只需「删一个 bot，`ls` 看到改名目录」 | 左列 |

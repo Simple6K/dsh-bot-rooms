@@ -248,8 +248,9 @@ export function createBots(deps: BotsDeps): BotsFacade {
       } finally {
         removing.delete(botId)
       }
-      // The memory queue's bookkeeping goes with the bot; a write still in flight lands in the home
-      // directory it keeps anyway, and nothing can be queued for a bot `requireBot` no longer finds.
+      // The memory queue's bookkeeping goes with the bot, and nothing can be queued for a bot `requireBot` no
+      // longer finds. A write still in flight across the archive below fails (`MemoryWriteFailed`, its caller
+      // already ignores a failed drain) — that line is lost; the bot is gone, so nothing reads it anyway (#33).
       tails.delete(botId)
       queued.delete(botId)
       opHistory.delete(botId)
