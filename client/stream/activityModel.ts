@@ -6,6 +6,7 @@
  */
 import type { TurnActivityDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsLocaleKey, BotRoomsTranslate } from '../locale.ts'
+import type { CommandInput } from '../store/controller.ts'
 
 /** One translated run of the summary line; the component joins the parts with 「 · 」. */
 export interface SummaryPart {
@@ -86,6 +87,15 @@ const QUEUED_KEYS: Readonly<Record<NonNullable<TurnBoardEntryDto['queuedReason']
  */
 export function placeholderKeyOf(entry: Pick<TurnBoardEntryDto, 'state' | 'queuedReason'>): BotRoomsLocaleKey {
   return entry.state === 'reserved' && entry.queuedReason !== undefined ? QUEUED_KEYS[entry.queuedReason] : 'stream.thinking'
+}
+
+/**
+ * #27: the 「停止」 a running row offers. The host's `turn.cancel` aborts a delivered turn and settles a reserved
+ * one, so every row the stream lists as running is stoppable; a terminal row offers nothing. Pure, so the gate is
+ * testable without a DOM.
+ */
+export function stopTurnCommandOf(entry: Pick<TurnBoardEntryDto, 'state' | 'operationId'>): CommandInput | undefined {
+  return entry.state === 'reserved' || entry.state === 'delivered' ? { type: 'turn.cancel', operationId: entry.operationId } : undefined
 }
 
 /**

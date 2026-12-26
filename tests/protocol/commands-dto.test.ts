@@ -93,6 +93,13 @@ test('there is no human follow-up command (design 010 R1): `dispatch.followUp` i
   assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'dispatch.cancel', dispatchId: 'disp_1', reason: 'enough' }).success, true, 'the card\'s other command stays')
 })
 
+test('#27: turn.cancel names the turn by its operation id, like turn.retry; another key or no id is refused', () => {
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'turn.cancel', operationId: 'turn_1' }).success, true)
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'turn.cancel', turnOpId: 'turn_1' }).success, false, 'the sibling turn commands share one key')
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'turn.cancel' }).success, false, 'the id is required')
+  assert.equal(CommandDtoSchema.safeParse({ commandId, type: 'turn.cancel', operationId: '' }).success, false, 'an empty id')
+})
+
 test('CommandResponse carries the commandId back for the client dedup table', () => {
   const parsed = CommandResponseSchema.parse({ ok: true, commandId, result: { type: 'void' } })
   assert.equal(parsed.commandId, commandId)

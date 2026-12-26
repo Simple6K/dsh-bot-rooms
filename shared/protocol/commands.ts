@@ -111,6 +111,12 @@ export const SetDefaultWorkingDirCommandSchema = envelope('room.setDefaultWorkin
 
 export const RetryTurnCommandSchema = envelope('turn.retry', { operationId: id })
 export const RetryHandoffCommandSchema = envelope('handoff.retry', { turnOpId: id })
+/**
+ * A human stops one running turn from the stream (#27): a delivered turn is aborted through the backend (its
+ * turn-finished carries `cancelled by user`, the 「已取消」 notice and — for a hand-off — the receipt to the asker,
+ * design 009), a reserved one settles `cancelled` at once. Same id as `turn.retry`. Throws TurnNotFound.
+ */
+export const CancelTurnCommandSchema = envelope('turn.cancel', { operationId: id })
 
 /** A human creates a work item for a bot owner; the bot-side `bot-rooms_item_*` tools are the L4 mirror. */
 export const CreateItemCommandSchema = envelope('item.create', {
@@ -182,7 +188,7 @@ export const CommandDtoSchema = z.discriminatedUnion('type', [
   CreateRoomCommandSchema, PostCommandSchema, MarkReadCommandSchema, AddMemberCommandSchema,
   RemoveMemberCommandSchema, SetReplyModeCommandSchema, SetDefaultWorkingDirCommandSchema, SetMemberPermissionCommandSchema,
   RemoveRoomCommandSchema, RemoveBotCommandSchema, ClearRoomHistoryCommandSchema,
-  RetryTurnCommandSchema, RetryHandoffCommandSchema, CancelDispatchCommandSchema,
+  RetryTurnCommandSchema, RetryHandoffCommandSchema, CancelDispatchCommandSchema, CancelTurnCommandSchema,
   CreateItemCommandSchema, AnswerQuestionCommandSchema, ResendItemWakeCommandSchema, TransitionItemCommandSchema, DecideApprovalCommandSchema,
 ])
 export type CommandDto = z.infer<typeof CommandDtoSchema>

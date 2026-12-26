@@ -106,6 +106,10 @@ export function createApiService(deps: ApiServiceDeps): ApiService {
       case 'turn.retry':
         await turns.retry(command.operationId)
         return { type: 'void' }
+      case 'turn.cancel':
+        // #27: the stream's 「停止」 — the module owns the settlement and the notice, like the card's `dispatch.cancel` below.
+        await turns.cancel(command.operationId)
+        return { type: 'void' }
       case 'handoff.retry': {
         const turn = turns.get(command.turnOpId)
         if (turn === undefined) throw new BotRoomsError('TurnNotFound', command.turnOpId)

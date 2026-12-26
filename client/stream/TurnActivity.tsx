@@ -4,14 +4,17 @@
  * selector, so only this component re-renders on a push (F20); the expansion state is local, so the summary
  * starts collapsed each time it mounts. Step lines are plain text, like the worker card's. Design 011 §4.5: a fork
  * turn's head carries the 「分叉 n」 badge from `entry.fork` (host memory; gone after a restart, not special-cased).
+ * #27: a running row offers 「停止」 beside its head — a sibling of the toggle, never inside it (no button in a button).
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TurnActivityDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
+import { runCommand } from '../panel/CreateForms.tsx'
+import { useToast } from '../panel/toast.tsx'
 import { selectTurnEntry } from '../store/reducer.ts'
-import { useClientState } from '../store/react.tsx'
-import { formatDuration, forkPartOf, hasStepList, runningElapsedMs, summaryPartsOf } from './activityModel.ts'
+import { useClientState, useClientStore } from '../store/react.tsx'
+import { formatDuration, forkPartOf, hasStepList, runningElapsedMs, stopTurnCommandOf, summaryPartsOf } from './activityModel.ts'
 
 const STOPWATCH_HZ_MS = 1_000
 
@@ -36,6 +39,30 @@ function StepList(props: { readonly activity: TurnActivityDto; readonly t: BotRo
         </li>
       ))}
     </ol>
+  )
+}
+
+/**
+ * #27: the 「停止」 of a running row (the activity block's head row and the 「思考中」 placeholder alike). One command,
+ * `turn.cancel`; the host answers with the 「已取消」 notice — and, for a hand-off, the receipt to the asker (design 009)
+ * — so the button rests after one acceptance like the retry buttons do. A refusal is toasted by `runCommand`.
+ */
+export function StopTurnButton(props: { readonly operationId: string; readonly state: TurnBoardEntryDto['state']; readonly t: BotRoomsTranslate }): ReactNode {
+  const store = useClientStore()
+  const { notify } = useToast()
+  const [sent, setSent] = useState(false)
+  const command = stopTurnCommandOf({ state: props.state, operationId: props.operationId })
+  if (command === undefined) return null
+  return (
+    <button
+      type="button"
+      className="br-btn br-btn--ghost br-btn--sm br-activity__stop"
+      data-bot-rooms-stop-turn={props.operationId}
+      disabled={sent}
+      onClick={() => { void runCommand(store, notify, command, props.t, props.t('toast.turnCancelled')).then((ok) => { if (ok) setSent(true) }) }}
+    >
+      {props.t('activity.stop')}
+    </button>
   )
 }
 
@@ -84,11 +111,14 @@ export function TurnActivityRunning(props: { readonly operationId: string; reado
   const expandable = hasStepList(activity)
   return (
     <div className="br-activity br-activity--running" data-bot-rooms-activity={props.operationId}>
-      <Head expandable={expandable} open={open} operationId={props.operationId} t={props.t} onToggle={() => { setOpen((was) => !was) }}>
-        <ForkBadge entry={entry} t={props.t} />
-        <span className="br-activity__dot" aria-hidden="true">●</span>
-        <TextShimmer active>{title}</TextShimmer>
-      </Head>
+      <div className="br-activity__row">
+        <Head expandable={expandable} open={open} operationId={props.operationId} t={props.t} onToggle={() => { setOpen((was) => !was) }}>
+          <ForkBadge entry={entry} t={props.t} />
+          <span className="br-activity__dot" aria-hidden="true">●</span>
+          <TextShimmer active>{title}</TextShimmer>
+        </Head>
+        <StopTurnButton operationId={props.operationId} state={entry.state} t={props.t} />
+      </div>
       {open && expandable ? <StepList activity={activity} t={props.t} /> : null}
     </div>
   )

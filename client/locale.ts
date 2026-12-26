@@ -21,7 +21,7 @@ export type BotRoomsLocaleKey =
   | 'confirm.clearHistoryTitle' | 'confirm.clearHistoryBody' | 'confirm.clear' | 'toast.historyCleared'
   | 'settings.history' | 'settings.clearHistory' | 'members.clearHistoryHint'
   | 'stream.fold' | 'stream.foldPending' | 'stream.foldMore' | 'stream.cleared' | 'stream.clearedAt' | 'stream.collapse' | 'stream.quoteOwn'
-  | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent' | 'toast.dispatchCancelled'
+  | 'toast.botCreated' | 'toast.roomCreated' | 'toast.tooLong' | 'toast.retrySent' | 'toast.decisionSent' | 'toast.answerSent' | 'toast.dispatchCancelled' | 'toast.turnCancelled'
   | 'toast.handoffRetrySent' | 'toast.resendSent'
   | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
   | 'toast.roomDefaultSaved' | 'toast.roomDefaultCleared' | 'toast.memberRemoved' | 'toast.memberAdded'
@@ -33,7 +33,7 @@ export type BotRoomsLocaleKey =
   | 'stream.receipt.notified' | 'stream.receipt.absent' | 'stream.receipt.declined' | 'stream.receipt.failed' | 'stream.receipt.failedUnnamed' | 'stream.receipt.targetGone'
   | 'activity.working' | 'activity.step' | 'activity.seconds' | 'activity.minutesSeconds' | 'activity.hoursMinutes' | 'activity.fork'
   | 'activity.done' | 'activity.doneIn' | 'activity.toolCalls' | 'activity.failed' | 'activity.stopped'
-  | 'activity.stepsOmitted' | 'activity.stepsLabel' | 'activity.expand' | 'activity.collapse' | `activity.state.${'running' | 'done' | 'failed'}`
+  | 'activity.stepsOmitted' | 'activity.stepsLabel' | 'activity.expand' | 'activity.collapse' | 'activity.stop' | `activity.state.${'running' | 'done' | 'failed'}`
   | 'markdown.copy' | 'markdown.copied' | 'markdown.codeBlock' | 'markdown.wrap' | 'markdown.unwrap' | 'markdown.footnotes'
   | 'card.pending' | 'card.allowed' | 'card.rejected' | 'card.cancelled' | 'card.unavailable' | 'card.approvalTitle' | 'card.allow' | 'card.reject'
   | 'card.alwaysAllow' | 'card.questionTitle' | 'card.recommended' | 'card.noAnswer' | 'card.answer' | 'card.answerAll' | 'card.dismiss' | 'card.workerTitle' | 'card.cancelWorker'
@@ -145,6 +145,7 @@ export const DICTIONARY = {
     'toast.retrySent': '已重试该回合',
     'toast.decisionSent': '已提交审批决定',
     'toast.dispatchCancelled': '已取消派工',
+    'toast.turnCancelled': '已停止',
     'toast.answerSent': '已回答',
     'toast.handoffRetrySent': '已重新投递交接',
     'toast.resendSent': '已重发这条唤醒',
@@ -208,6 +209,7 @@ export const DICTIONARY = {
     'activity.stepsLabel': '步骤',
     'activity.expand': '展开步骤',
     'activity.collapse': '收起步骤',
+    'activity.stop': '停止',
     'activity.state.running': '运行中',
     'activity.state.done': '完成',
     'activity.state.failed': '失败',
@@ -432,6 +434,7 @@ export const DICTIONARY = {
     'toast.retrySent': 'Turn retry requested',
     'toast.decisionSent': 'Decision submitted',
     'toast.dispatchCancelled': 'Dispatch cancelled',
+    'toast.turnCancelled': 'Turn stopped',
     'toast.answerSent': 'Answer submitted',
     'toast.handoffRetrySent': 'Hand-off evaluation re-posted',
     'toast.resendSent': 'Wake re-sent',
@@ -495,6 +498,7 @@ export const DICTIONARY = {
     'activity.stepsLabel': 'Steps',
     'activity.expand': 'Show steps',
     'activity.collapse': 'Hide steps',
+    'activity.stop': 'Stop',
     'activity.state.running': 'Running',
     'activity.state.done': 'Done',
     'activity.state.failed': 'Failed',
