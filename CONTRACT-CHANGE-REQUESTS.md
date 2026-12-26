@@ -404,3 +404,10 @@ Applied by issue #27 · 「停止」 a running turn (2026-12-26; additive):
 |---|---|---|---|
 | `shared/protocol/commands.ts` | += `CancelTurnCommandSchema` = `envelope('turn.cancel', { operationId: id })`, a member of `CommandDtoSchema`; `host/api/service.ts` `case 'turn.cancel'` → `app.turns.cancel(command.operationId)` → `{type:'void'}`. Same key as `turn.retry`; throws `TurnNotFound` | The Facade's human cancel existed (`TurnsFacade.cancel`) but no command reached it: a bot that ran wild could only be stopped by clearing the room. Additive: old clients never send it, old hosts refuse it as an unknown command | #27 |
 | `host/facade.ts` | `TurnsFacade.settle(operationId, settlement)` → `Promise<boolean>` (was `Promise<void>`): `false` = nothing was written (already terminal, record gone, or the module's `onlyReserved` guard); every existing caller ignored the value | A human cancel that read a turn `reserved` races `markDelivered`'s write; the settlement must decline to write over a turn that became `delivered` in between, and the cancel must learn that so it aborts the live delivery instead (`DECISIONS.md` AA-3). The `SettleOptions.onlyReserved` it needs is the module's own surface, not frozen | #27 |
+
+Applied by issue #31 · names on the hand-off mail (2026-12-26; stored field approved by the user, main 821a3e0):
+
+| Contract | Change | Why | Issue |
+|---|---|---|---|
+| `host/storage/records.ts` `MailRecordSchema` (L2; ADR-3 optional fields) | += `fromName?: string`, `toName?: string` — the two bots' names at commit time; old rows carry neither and the host falls back to `bots`, then the id | A receipt is written after the target's turn ends; `bot.remove` deletes the asker's row before that, and `nameOf` fell back to the id (「已通知 bot_xxx…」). A mail is an immutable fact, so its names survive the removal and a restart | #31 |
+| `host/handoff/index.ts` `MailFacts` and `host/turns/index.ts` `MailInfo` (module surfaces, not frozen) | += `fromName: string \| undefined`, `toName: string \| undefined` | the receipt's read path: the failure post's receipt (`rooms`) and the asker's turn body (`turns`) both read them before `bots` | #31 |

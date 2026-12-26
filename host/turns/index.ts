@@ -35,6 +35,9 @@ export interface MailInfo {
   readonly toBotId: string
   readonly srcTurnOpId: string
   readonly reason: string | undefined
+  /** #31: the names as committed (`handoff.infoOf`); absent on rows from before the field. */
+  readonly fromName: string | undefined
+  readonly toName: string | undefined
 }
 
 export interface WakeInfo {
@@ -342,6 +345,9 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     pending = Math.max(0, pending - count)
   }
   const botName = (botId: string): string => deps.bots.get(botId)?.name ?? botId
+  /** #31: a name recorded on the mail outranks the bots table; no mail → the caller's fallback. */
+  const mailName = (recorded: string | undefined, botId: string | undefined, fallback: string): string =>
+    recorded ?? (botId === undefined ? fallback : botName(botId))
 
   /* ------------------------------------------------------------------ snapshots / bodies */
 
@@ -390,7 +396,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const mail = deps.mailOf(turn.trigger.mailId)
         const body = buildTurnBody({
           roomName, botName: name, original: messageOf(post), catchUp, members, fork,
-          handoff: { requesterName: mail === undefined ? name : botName(mail.fromBotId), handoffId: turn.trigger.mailId },
+          handoff: { requesterName: mailName(mail?.fromName, mail?.fromBotId, name), handoffId: turn.trigger.mailId },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp, body }
       }
@@ -399,7 +405,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const original: RoomMessage = { id: turn.trigger.mailId, roomId: turn.roomId, seq: 0, author: { kind: 'system' }, text: '', createdAt: now(), turns: [] }
         const body = buildTurnBody({
           roomName, botName: name, original, catchUp: '', members, fork,
-          handoffRejected: { fromName: mail === undefined ? name : botName(mail.fromBotId), reason: mail?.reason },
+          handoffRejected: { fromName: mailName(mail?.fromName, mail?.fromBotId, name), reason: mail?.reason },
         })
         return { operationId: turn.operationId, trigger: turn.trigger, catchUp: '', body }
       }
@@ -421,7 +427,8 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
         const body = buildTurnBody({
           roomName, botName: name, original, catchUp, members, fork,
           handoffFailed: {
-            targetName: mail === undefined ? turn.trigger.targetName : botName(mail.toBotId),
+            // #31: the mail's recorded name first — the target's row may be gone by the time the asker reads this.
+            targetName: mailName(mail?.toName, mail?.toBotId, turn.trigger.targetName),
             outcome: turn.trigger.outcome,
             error: turn.trigger.error,
             // N4: once the target was retried its ring belongs to the retry, so the failed attempt's steps are not quoted.

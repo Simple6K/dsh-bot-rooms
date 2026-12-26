@@ -268,6 +268,13 @@ export const MailRecordSchema = z.object({
   answered: z.boolean().optional(),
   /** Rejection reason carried by a `handoff_result` mail. */
   reason: z.string().optional(),
+  /**
+   * #31 (ADR-3, optional): the two bots' names at commit time. A mail is an immutable fact, and a receipt that is
+   * written after one of them was removed (`bot.remove` deletes the row before the target's turn ends) would otherwise
+   * fall back to the id. Old rows have neither; the host then reads `bots` and falls back to the id as before.
+   */
+  fromName: z.string().optional(),
+  toName: z.string().optional(),
   createdAt: ms,
 })
 export type MailRecord = z.infer<typeof MailRecordSchema>

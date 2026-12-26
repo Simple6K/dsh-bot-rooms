@@ -1154,3 +1154,25 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AB-3 | 令牌映射选全局 | `client/styles.css` 全局 `--dsw-*` 映射约 60 处，不只 Markdown 容器——007 的 F1 随第一批做完 | `client/styles.css` |
 | AB-4 | 与 ui-primitives 的版本耦合，如实记 | 从包根导入 `@deepseek-ai/dsh-client-ui-primitives`（devDep 钉 0.3.0-rc.1）；`engines.dsh` 下限**未收窄**（仍 `>=0.2.2-rc.3 <0.4.0`）：`MarkdownText` 在下限版本是否可用没有核过，真机跑过的是 0.3.0-rc.1 及以后（V 节）。要收窄时改 `engines` 并在 README「Install」同步 | `package.json` |
 | AB-5 | 回归约束 | `tests/client-infra/markdown-labels.test.ts`（2）：zh / en 两份文案各与字典逐键 `deepEqual`、`MarkdownLabels` 形状；适配器只从纯模块取文案、`MarkdownText` / `MarkdownDelegateProvider` 的接法、人消息走原语、`renderRich` 不在源码里。DOM 层（代码卡、数学、外链委托）只能真机——`VERIFICATION.md`「#21」 | 左列 |
+
+## AD · #31 交接回执里被删 bot 的名字：存进邮件记录（2026-12-26；存储字段由用户批准，main 821a3e0）
+
+节名按 K 节「待定」的双字母顺序。存储表结构按 CLAUDE.md 要用户明确批准：用户 2026-12-26 批准（「31 批准」），已合入。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AD-1 | 名字在提交时刻取最准：邮件是不可变事实，把 asker / target 的名字一并写进邮件记录 | `MailRecordSchema` += `fromName?` / `toName?`（ADR-3 只加可选字段，不改语义；旧行两键皆无）；`handoff.commit` 写 `handoff` 邮件时从 `bots` 取名（被删的 bot 没有行 → 不写该键）；`handoff.reply` 写 `handoff_result` 时同样写（asker 的名字优先沿用被回答那封邮件里记下的——此时 asker 的行可能已不在）。`MailFacts` / `infoOf` 暴露两名（模块面，非冻结） | `host/storage/records.ts` `MailRecordSchema`；`host/handoff/index.ts` `namesOf` / `commit` / `reply` / `infoOf` |
+| AD-2 | 回执取名先读邮件、再读 `bots`、最后 id | `rooms` 新增 `mailNameOf(recorded, botId) = recorded ?? nameOf(botId)`；`handoffReceiptOf` 的 declined 分支与 `queueHandoffReceipt` 的 asker / targetName 改用它；`targetGone` 判定仍看 `bots` 表（行不在即 gone），只是名字来自邮件。旧行无字段 → 与 #31 之前逐字一致 | `host/rooms/index.ts` `mailNameOf`；declined 分支与 `queueHandoffReceipt` 的 asker / targetName（三处） |
+| AD-3 | 为什么不选内存表（#3 的 `rememberRemovedBot` 扩展） | 内存表随进程丢失（D-20 已知限制），而这条路径正是「行先删、名后取」且可能跨重启（回执回合是预约的、可能排队到重启后）；邮件是事实，写一次永远成立。代价：两个字段、一次写；旧行回退无损 | `DECISIONS.md` D-20；#3 |
+| AD-5 | 同一类缺口：asker 的回执回合**正文**（独立审查发现） | `host/turns` 组正文时三处也按 `bots` 取名：`handoff_failed` 的 `targetName` 覆盖了触发器里正确的名字、`handoff` 的 `requesterName`、`handoff_result` 的 `fromName`——目标行被删后模型看到的是「the turn you asked bot_… to take」。改为 `mailName(recorded, botId, fallback)`：邮件记下的名字优先，旧行回退 `bots`，没有邮件用调用方的回退（`handoff_failed` 回退到触发器的 `targetName`——它本就由 rooms 从邮件算出）。`MailInfo`（turns 的 deps 面）+= `fromName` / `toName` | `host/turns/index.ts` `mailName`；`handoff` / `handoff_result` / `handoff_failed` 三个组正文处 |
+| AD-6 | 既有用例 (o′) 曾把 bug 钉成预期 | `tests/handoff/handoff-receipt-edges.test.ts` (o′)「B 的行在投递前消失 → targetGone」原先断言 `targetName` 是 id；按本提案改为名字 | 同文件 |
+| AD-4 | 测试与变异 | `tests/handoff/receipt-names.test.ts`（5）：asker 在目标回合运行中被移出并删除 → 失败帖回执 `botName: 'Alice'`、`state: 'absent'`；目标回合失败后、结算写被钉住时删目标 → `targetGone` 且 `targetName: 'Dan'`；目标在自己回合里拒收再失败、asker 已删 → declined 回执两名正确，邮件与 `infoOf` 都带名字、`handoff_result` 也带。`tests/storage/domain-spec.test.ts`：旧形状的邮件行解析后两键皆无、带名字的行往返。第 2 条还断言 asker 回合正文里是「Dan」不是 id；第 3 条先删 asker 再让目标拒收，结果邮件的 `toName` 仍是从被回答那封继承来的「Eve」。变异：回执的 asker / targetName 改回只读 `bots` → 3 红 + (o′) 红；`commit` 不写名字 → 3 红 + (o′) 红；`handoff_failed` 正文改回按 `bots` → 1 红；`handoff` 正文的 `requesterName` 改回 → 第 4 条红；`handoff_result` 正文的 `fromName` 改回 → 第 5 条红；去掉结果邮件的 `?? answered?.fromName` → 1 红（均已改回）。第 4 条：asker 在目标的交接回合投递前被删，目标正文里是「Gia」不是 id。第 5 条：asker 的结果回合在目标行消失后才组正文，正文里是「Jon」不是 id。已知边界：asker 自己的行没了（成员身份仍在），它的结果回合会被投递守卫以 `bot removed` 结掉、正文根本不组——那一条路径只能经邮件看到名字（回执），正文无从展示；走门面删 asker（先移出房间）时，目标的拒收会因 asker 已非成员抛 `NotMember`，结果回合根本不产生（既有行为，独立审查指出，不在本提案范围）。已知取舍：bot 在提交后改名，回执显示提交时的名字（快照语义）；降级到旧构建时旧行可读，但旧构建对该行做读改写会把两个键抹掉（zod 剥未知键） | 左列 |
+
+## AF · #33 删 bot 时家目录改名备份（2026-12-26；用户选 A）
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AF-1 | 家目录是用户数据：提交点之后把它改名为 `<id>.removed-<ms>`，不删 | `BotHomes.archive(botId)`：目录存在才 `rename` 到 `<home>.removed-<Date.now()>`，否则返回 `undefined`；`bots.remove` 在行删除（提交点）之后、`afterRemove` 之前调用，成功记 `bot.homeArchived { botId, path }`，失败只记 `bot.homeArchiveFailed`（删除已经完成，不回滚、不抛）。`bots/` 下没有任何东西会读 `.removed-*` 目录（没有 sweep） | `host/storage/home.ts` `archive`；`host/bots/index.ts` `remove` |
+| AF-2 | 已知边界（独立审查探针） | ① 正在写的记忆条目若恰跨过改名：写失败（`MemoryWriteFailed`，排空记忆队列的调用方本就忽略失败），那一条丢——bot 已删，无人再读；旧实现是落进「它保留的家目录」，现在不再。② `importPack` 的 SOUL 与 skills 两步之间落到 `remove`：`writeSkill` 的 `mkdir recursive` 会在备份旁重建一个只含 skills 的 `<id>/` 目录（幻影目录，无人读）。③ 写到一半的 `.tmp` 可能留在备份目录里。三者都不影响删除本身，不另修 | `host/bots/index.ts` `remove` / `enqueueMemoryWrite`；`host/storage/home.ts` `writeAtomicText` |
+| AF-3 | 为什么不是删 / 不是只改文案 | 删：误删不可逆（#33 本身）；只改文案：不解决误删。改名零依赖、可手工找回；代价是磁盘只增，README「Delete a bot」写明清扫方法 | `README.md`「Delete a bot」 |
+| AF-4 | 测试与变异 | `tests/bots/bots.test.ts`（2）：删 bot 后旧名不存在、恰有一个 `<id>.removed-*`、SOUL / MEMORY 内容完好、日志只记有家目录的那个、新建 bot 不会落进备份目录；家目录位置被普通文件占住 → 不抛、行照删、不记日志。变异：去掉 `home.archive` 调用 → 第 1 条红（已改回）。主机改动，⌘Q 后生效；真机只需「删一个 bot，`ls` 看到改名目录」 | 左列 |

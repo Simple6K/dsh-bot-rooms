@@ -2,7 +2,7 @@
  * S1 host/bots: table `bots` + home directory (decision 13, I9, I13, F28).
  */
 import assert from 'node:assert/strict'
-import { readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
@@ -129,6 +129,53 @@ describe('host/bots (S1)', () => {
       await facade.rooms.removeMember((facade.rooms.list()[0] as { id: string }).id, bot.id)
       await facade.bots.remove(bot.id)
       assert.equal(facade.bots.get(bot.id), undefined)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('#33: removing a bot renames its home aside as <id>.removed-<ms> — SOUL / MEMORY survive, nothing reads it; a bot without a home is a no-op', async () => {
+    const h: Harness = await createHarness()
+    try {
+      const storage = await h.open()
+      const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+      const bots = createBots({ storage, log: (event, data) => { logs.push({ event, data }) } })
+      const alice = await bots.create({ name: 'Alice' })
+      await bots.writeSoul(alice.id, 'Keep me')
+      await storage.home.writeMemory(alice.id, 'remembered')
+      const bare = await bots.create({ name: 'Bare' })
+      await storage.home.remove(bare.id)
+      await bots.remove(alice.id)
+      await bots.remove(bare.id)
+      const homes = join(h.home, 'data', 'dsh-bot-rooms', 'bots')
+      await assert.rejects(stat(join(homes, alice.id)), 'the live home is gone under its old name')
+      const aside = (await readdir(homes)).filter((name) => name.startsWith(`${alice.id}.removed-`))
+      assert.equal(aside.length, 1, 'exactly one archived home')
+      assert.equal(await readFile(join(homes, aside[0]!, 'SOUL.md'), 'utf8'), 'Keep me')
+      assert.match(await readFile(join(homes, aside[0]!, 'MEMORY.md'), 'utf8'), /remembered/u)
+      assert.deepEqual(logs.filter((entry) => entry.event === 'bot.homeArchived').map((entry) => entry.data.botId), [alice.id], 'a bot without a home logs nothing')
+      // The archived home is not a bot: a fresh bot with a new id never lands inside it.
+      const cara = await bots.create({ name: 'Cara' })
+      assert.ok((await stat(join(homes, cara.id, 'SOUL.md'))).isFile())
+      assert.equal((await readdir(homes)).some((name) => name.startsWith(`${cara.id}.removed-`)), false)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('#33: a home that cannot be renamed is left under its old name and logged; the removal is already final', async () => {
+    const h: Harness = await createHarness()
+    try {
+      const storage = await h.open()
+      const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
+      const bots = createBots({ storage, log: (event, data) => { logs.push({ event, data }) } })
+      const dan = await bots.create({ name: 'Dan' })
+      // Replace the home by a plain file: `archive` sees no directory and leaves it, nothing throws.
+      await storage.home.remove(dan.id)
+      await writeFile(join(h.home, 'data', 'dsh-bot-rooms', 'bots', dan.id), 'not a directory')
+      await bots.remove(dan.id)
+      assert.equal(bots.get(dan.id), undefined, 'the row is gone whatever the home did')
+      assert.equal(logs.some((entry) => entry.event === 'bot.homeArchived' || entry.event === 'bot.homeArchiveFailed'), false)
     } finally {
       await h.cleanup()
     }

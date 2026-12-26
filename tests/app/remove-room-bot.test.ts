@@ -6,8 +6,8 @@
  * left behind.
  */
 import assert from 'node:assert/strict'
-import { stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir, stat } from 'node:fs/promises'
+import { join, basename, dirname } from 'node:path'
 import { describe, it } from 'node:test'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
@@ -331,8 +331,10 @@ describe('bots.remove (design 002 S5)', () => {
       assert.equal(replies.length, 1)
       assert.equal(replies[0]!.author.kind === 'bot' ? replies[0]!.author.name : undefined, 'Alice')
       assert.equal(replies[0]!.text, `reply of ${alice}`)
-      // B5: the home directory stays.
-      assert.ok((await stat(join(homeDir, 'SOUL.md'))).isFile())
+      // B5: the home directory stays — renamed aside as <id>.removed-<ms> since #33, its SOUL intact.
+      const archived = (await readdir(dirname(homeDir))).filter((name) => name.startsWith(`${basename(homeDir)}.removed-`))
+      assert.equal(archived.length, 1, 'exactly one archived home')
+      assert.ok((await stat(join(dirname(homeDir), archived[0]!, 'SOUL.md'))).isFile())
       await assert.rejects(facade.bots.remove(alice), code('BotNotFound'))
       await assert.rejects(facade.bots.remove('bot_nobody'), code('BotNotFound'))
       // The room and the other bot are untouched.

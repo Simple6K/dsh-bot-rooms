@@ -900,7 +900,7 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 ### 待用户确认
 
 - 在任一 bot 会话（工程师 / 审查者 / 维护者）里**不加 `env -u`** 直接跑非真实全量：全绿，不再出现「this token is bound to bot_…」那一红。
-- `tests/real/`（真实 ccb-dev / ws）经同一替身拉起，改后子进程 env 与生产 seam 一致（凭据名 + `DSH_*` 清掉）；本轮未跑，建议用户跑一次 `node --test tests/real/`。
+- `tests/real/`（真实 ccb-dev / ws）经同一替身拉起，改后子进程 env 与生产 seam 一致（凭据名 + `DSH_*` 清掉）。用户同意后已跑（2026-12-26，main 821a3e0）：`node --test tests/real` → 7 条，5 过、0 败、2 跳过（ws：本机未登录 / 无可用模型）；真实 ccb-dev 的回合、续会话、人设、提问往返与 worker 全过。
 
 ## 问题修复 #32 · 随包 CLI 加 `item-add`（2026-12-26）
 
@@ -960,3 +960,34 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 一条含代码块 / 表格 / 脚注的 bot 回复：代码卡有「复制 / 自动换行」按钮且文案是中文；脚注折叠行可展开；外链在新窗口打开。
 - 人消息仍是纯文本气泡（不渲染 Markdown）。
+
+## 问题修复 #31 · 回执里被删 bot 的名字（2026-12-26，main 821a3e0；存储字段已由用户批准）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 存储 schema（`tests/storage`） | `tests/storage/domain-spec.test.ts` | 2026-12-26 之前形状的邮件行解析后 `fromName` / `toName` 皆无；带名字的行往返 |
+| 组合根（`tests/handoff`） | `tests/handoff/receipt-names.test.ts`（5） | asker 在目标回合运行中被移出 + 删除 → 失败帖回执 `botName` 是 Alice 的名字、`state: absent`；目标回合失败后结算写前删目标 → `targetGone` 且 `targetName` 是 Dan 的名字，**asker 收到的回合正文也是「Dan」不是 id**；目标拒收后失败、asker 已删 → declined 回执两名正确，邮件 / 结果邮件 / `infoOf` 都带名字（结果邮件的 asker 名继承自被回答的邮件） |
+| 既有用例 | `tests/handoff/handoff-receipt-edges.test.ts` (o′) | 原先把 id 钉成预期，改为名字（AD-6） |
+
+第 4 条：asker 在目标的交接回合投递前被删 → 目标正文里是「Gia」不是 id；第 5 条：asker 的结果回合在目标行消失后才组正文，正文里是「Jon」不是 id。变异验证：回执两名改回只读 `bots` → 3 红 + (o′) 红；`commit` 不写名字 → 3 红 + (o′) 红；三处正文各改回按 `bots` 取名 → 各 1 红；去掉结果邮件的 asker 名回退 → 1 红（均改回后全绿）。
+
+### 用户决定（2026-12-26）
+
+- 批准给 `mails` 表加两个可选字段（ADR-3），已合入。无需真机：只有主机改动，且只在「删 bot 后看回执」时可见。
+- 合入后：typecheck 0、build 过、非真实全量 1114/1114。
+
+## 问题修复 #33 · 删 bot 时家目录改名备份（2026-12-26，用户选 A）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| bots 模块（`tests/bots`）+ 组合根（`tests/app`） | `tests/bots/bots.test.ts`「#33」（2）、`tests/app/remove-room-bot.test.ts` B5 断言 | 删 bot 后：旧目录名不存在、恰有一个 `<id>.removed-<ms>`、SOUL / MEMORY 原样在里面、`bot.homeArchived` 只记这一个；没有家目录的 bot 删除时什么都不记；目录位置被普通文件占住 → 不抛、行照删；之后新建的 bot 落在自己的新目录，不进备份 |
+
+变异验证：去掉 `home.archive` 调用 → 红（已改回）。
+
+### 待用户在真实客户端确认（主机改动，⌘Q 重开后）
+
+- 删一个不在房间里的 bot → 终端 `ls $DSH_HOME/data/dsh-bot-rooms/bots/` 看到 `<它的 id>.removed-<数字>`，里面的 `SOUL.md` 还在。
