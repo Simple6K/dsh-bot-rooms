@@ -900,7 +900,7 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 ### 待用户确认
 
 - 在任一 bot 会话（工程师 / 审查者 / 维护者）里**不加 `env -u`** 直接跑非真实全量：全绿，不再出现「this token is bound to bot_…」那一红。
-- `tests/real/`（真实 ccb-dev / ws）经同一替身拉起，改后子进程 env 与生产 seam 一致（凭据名 + `DSH_*` 清掉）；本轮未跑，建议用户跑一次 `node --test tests/real/`。
+- `tests/real/`（真实 ccb-dev / ws）经同一替身拉起，改后子进程 env 与生产 seam 一致（凭据名 + `DSH_*` 清掉）。用户同意后已跑（2026-12-26，main 821a3e0）：`node --test tests/real` → 7 条，5 过、0 败、2 跳过（ws：本机未登录 / 无可用模型）；真实 ccb-dev 的回合、续会话、人设、提问往返与 worker 全过。
 
 ## 问题修复 #32 · 随包 CLI 加 `item-add`（2026-12-26）
 
