@@ -129,6 +129,24 @@ export class BotHomes {
   }
 
   /**
+   * #33 (user's choice A, 2026-12-26): a removed bot's home is user data (SOUL / MEMORY / skills), so it is
+   * renamed aside rather than deleted — `<id>.removed-<ms>` beside the live homes, where nothing reads it. A bot
+   * that never got a home (no SOUL / memory / skill was written) has nothing to rename. Resolves the new path, or
+   * `undefined` when there was no directory.
+   */
+  async archive(botId: string): Promise<string | undefined> {
+    const dir = this.dir(botId)
+    try {
+      if (!(await stat(dir)).isDirectory()) return undefined
+    } catch {
+      return undefined
+    }
+    const archived = `${dir}.removed-${Date.now()}`
+    await rename(dir, archived)
+    return archived
+  }
+
+  /**
    * Reads a text file; a missing file is empty. A file that is not valid UTF-8, or a directory
    * where the file should be, is moved to `<name>.corrupt-<ms>` and reads as empty from then on
    * (the next write recreates it) — the documented "损坏文件恢复".

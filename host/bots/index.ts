@@ -29,6 +29,7 @@ export interface BotsDeps {
    * the delete, so a late turn notice can still name a removed bot (D-20).
    */
   readonly afterRemove?: ((botId: string, name: string) => Promise<void>) | undefined
+  readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
   readonly now?: (() => number) | undefined
   readonly retry?: RetryOptions | undefined
   readonly onEvent?: ((event: 'bot.saved' | 'memory.write' | 'skills.imported', botId: string) => void) | undefined
@@ -236,7 +237,6 @@ export function createBots(deps: BotsDeps): BotsFacade {
         // B2: the commit point. The guard runs once more on the write chain, right before the delete: a
         // membership whose write was already queued when the read above ran has landed by then (the
         // chain is FIFO), and that removal refuses here instead of leaving the bot in `memberIds`.
-        // The home directory stays: SOUL / MEMORY / skills are user data (no backup in v1 — known limitation, #33).
         await withStorageRetry(async () => {
           await table.update(botId, (current) => {
             const rooms = deps.inAnyRoom?.(botId) ?? []
@@ -248,11 +248,20 @@ export function createBots(deps: BotsDeps): BotsFacade {
       } finally {
         removing.delete(botId)
       }
-      // The memory queue's bookkeeping goes with the bot; a write still in flight lands in the home
-      // directory it keeps anyway, and nothing can be queued for a bot `requireBot` no longer finds.
+      // The memory queue's bookkeeping goes with the bot, and nothing can be queued for a bot `requireBot` no
+      // longer finds. A write still in flight across the archive below fails (`MemoryWriteFailed`, its caller
+      // already ignores a failed drain) — that line is lost; the bot is gone, so nothing reads it anyway (#33).
       tails.delete(botId)
       queued.delete(botId)
       opHistory.delete(botId)
+      // #33: the home is user data — after the commit point it is renamed aside (`<id>.removed-<ms>`), never
+      // deleted; a failed rename leaves it under the old name and is logged, the removal itself is already final.
+      try {
+        const archived = await home.archive(botId)
+        if (archived !== undefined) deps.log?.('bot.homeArchived', { botId, path: archived })
+      } catch (error) {
+        deps.log?.('bot.homeArchiveFailed', { botId, reason: error instanceof Error ? error.message : String(error) })
+      }
       await deps.afterRemove?.(botId, bot.name)
     },
     readSoul: (botId) => home.readSoul(botId),
