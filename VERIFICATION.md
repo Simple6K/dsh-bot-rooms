@@ -960,7 +960,7 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 | 范围 | 测试 | 覆盖 |
 |---|---|---|
-| 组合根（`tests/turns`） | `tests/turns/sent-body.test.ts`（2） | 记录里的正文与适配器拿到的逐字相等、含房间名与人的话；`GET /resource?kind=turn` 返回它；失败后重试，记录里是最后一次投递的正文；没到适配器的回合（reserved → cancelled）无正文、DTO 无键 |
+| 组合根（`tests/turns`） | `tests/turns/sent-body.test.ts`（2） | 记录里的正文与适配器拿到的逐字相等、含房间名与人的话；`GET /resource?kind=turn` 返回它；失败后重试，记录里是重试那次的正文（逐字等于适配器第二次拿到的，且与失败那次的不同）；没到适配器的回合（reserved → cancelled）无正文、DTO 无键 |
 | 存储 schema（`tests/storage`） | `tests/storage/domain-spec.test.ts` | 字段之前的回合行解析后无 `body` 键；带正文的行往返 |
 | 客户端源码钉死（`tests/client-infra`） | `tests/client-infra/sent-body-chip.test.ts` | 芯片与补课芯片同排、只在带回合的 bot 回复下；正文来自 `readTurn`、点一次取一次；无正文时的文案；三个键中英齐全；行容器样式 |
 

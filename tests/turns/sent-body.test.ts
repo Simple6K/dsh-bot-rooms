@@ -40,10 +40,12 @@ describe('#1 the sent body stays on the turn record', () => {
     await waitFor(() => facade.turns.get(failedId)?.state, (state) => state === 'failed', 'failed')
     const failedBody = app.turns.recordOf(failedId)?.body
     assert.match(failedBody ?? '', /@Wren again/u, 'the failed attempt recorded its body too')
-    harness.backend.script = async (_botId, input) => `retried: ${input.body.includes('again') ? 'yes' : 'no'}`
+    harness.backend.script = async (_botId, input) => { bodies.push(input.body); return 'retried' }
     await facade.turns.retry(failedId)
     await waitFor(() => facade.turns.get(failedId)?.state, (state) => state === 'done', 'the retry done')
-    assert.match(app.turns.recordOf(failedId)?.body ?? '', /@Wren again/u, 'the retry kept a body of its own')
+    assert.equal(bodies.length, 2, 'the first turn, then the retry (the failed attempt\'s script threw before recording)')
+    assert.equal(app.turns.recordOf(failedId)?.body, bodies[1], 'the record holds the retry\'s body — the last attempt that was delivered')
+    assert.notEqual(app.turns.recordOf(failedId)?.body, failedBody, 'the retry built its own body (the catch-up moved on), and it replaced the failed attempt\'s')
   })
 
   it('a turn that never reached the adapter has no body (reserved → cancelled); a record from before the field maps to no key', async () => {
