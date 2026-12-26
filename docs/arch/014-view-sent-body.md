@@ -47,6 +47,6 @@ deliverThrough(turn)
 |---|---|---|
 | SB-1 | 记录里的正文 = 适配器实际拿到的正文 | `tests/turns/sent-body.test.ts`（逐字相等、含房间名与人的话） |
 | SB-2 | 没投递就没正文 | 同上：reserved → cancelled 的回合无 `body`，DTO 无键 |
-| SB-3 | 重试后是最后一次的正文 | 同上 |
+| SB-3 | 重试后是最后一次**投递出去**的尝试的正文（与失败那次的不同） | 同上 |
 | SB-4 | 旧行照常解析、无键 | `tests/storage/domain-spec.test.ts` |
 | SB-5 | 入口只在带回合的 bot 回复下、与补课芯片同排、点一次取一次 | `tests/client-infra/sent-body-chip.test.ts`（源码钉死 + 双语文案） |
