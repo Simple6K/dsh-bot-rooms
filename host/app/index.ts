@@ -138,6 +138,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     storage,
     retry,
     now,
+    log,
     onEvent: (event, botId) => { log(event, { botId }); options.onBotEvent?.(event, botId) },
     // B1: the names, for the BotInRoom message the client shows.
     inAnyRoom: (botId) => storage.rooms.list().filter((room) => room.memberIds.includes(botId)).map((room) => room.name),

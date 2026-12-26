@@ -953,3 +953,17 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 批准给 `mails` 表加两个可选字段（ADR-3），已合入。无需真机：只有主机改动，且只在「删 bot 后看回执」时可见。
 - 合入后：typecheck 0、build 过、非真实全量 1114/1114。
+
+## 问题修复 #33 · 删 bot 时家目录改名备份（2026-12-26，用户选 A）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| bots 模块（`tests/bots`）+ 组合根（`tests/app`） | `tests/bots/bots.test.ts`「#33」（2）、`tests/app/remove-room-bot.test.ts` B5 断言 | 删 bot 后：旧目录名不存在、恰有一个 `<id>.removed-<ms>`、SOUL / MEMORY 原样在里面、`bot.homeArchived` 只记这一个；没有家目录的 bot 删除时什么都不记；目录位置被普通文件占住 → 不抛、行照删；之后新建的 bot 落在自己的新目录，不进备份 |
+
+变异验证：去掉 `home.archive` 调用 → 红（已改回）。
+
+### 待用户在真实客户端确认（主机改动，⌘Q 重开后）
+
+- 删一个不在房间里的 bot → 终端 `ls $DSH_HOME/data/dsh-bot-rooms/bots/` 看到 `<它的 id>.removed-<数字>`，里面的 `SOUL.md` 还在。
