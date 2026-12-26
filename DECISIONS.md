@@ -1130,7 +1130,7 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | K-4 | 测试与变异 | `tests/protocol/cli-verbs.test.ts`「#32」：body 形状、标题 / 描述上下界、缺房间 / 缺 botId 拒、未知键剥掉、路由注册。`tests/cli-acp/cli-routes.test.ts`：「#32」经组合根——按 id 与按名各建一条（序号按房间递增）、字段与存储一致、只有 `made` 事件；非成员 `NotMember`、未知房间 `RoomNotFound`、别人的令牌 `unauthorized`、空 / 全空白 / 超长标题 `invalidRequest`，拒绝不留痕；bin 端到端按房间名建单 + 非成员 `NotMember`、缺 `--title` 退出 2、`--help` 列出。`tests/backends/cli-prompt.test.ts`：`item-add` 行在 `item-update` 前。两处契约锁定随契约更新：`tests/protocol/routes-errors.test.ts` 的 `CLI_VERBS` 清单 +1，`tests/scaffold/host-entry.test.ts` 的「无 Facade 时注册的 CLI 路由数」改为对照 `CLI_VERBS.length`（清单本身由前者锁死）。变异：去掉 `NotMember` 守卫 → dispatcher 与 bin 两例红；bin `VERBS` 去掉 `item-add` → bin 例红（均已改回）。非真实全量 **1107/1107** | 左列 |
 | 待定 | 单字母节名用尽 | T 之后 U–Z 全占，本节回绕取 K；K 之后再无一字母可用。自 #27 起暂按双字母 `AA`、`AB`… 顺序（下一节即 `## AA`），CLAUDE.md 文档约定 3 待补一句——由人最终裁定 | `CLAUDE.md` 文档约定 3；#15 |
 
-## AA · #27 「停止 bot 回合」：`turn.cancel` 命令 + 运行行的「停止」+ 取消竞态（2026-12-26）
+## AA · #27 「停止 bot 回合」：`turn.cancel` 命令 + 运行行的「停止」+ 取消竞态（2026-12-26；用户 2026-12-27 真机点头，main 3529dfd）
 
 节名取 AA：单字母已全部用尽（K 节「待定」），暂按双字母顺序；由人最终裁定。
 

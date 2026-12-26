@@ -936,7 +936,9 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 变异验证：去掉 `settle` 的 `onlyReserved` 守卫 → 窗口一用例红；去掉 `deliverThrough` 登记后的 `abort` → 窗口二用例红；`cancelWhere` 改回只 abort → `cancelBot` 用例红；去掉 `retry` 开头对 deferred 的清理 → 第 6 个用例红（均改回后全绿）。CPU 压力下（6 个自旋定时器）交接取消 5/5 走完 `turn.cancelled → receiptQueued → … → turn.done`。非真实全量 1116 / 1116。
 
-### 待用户在真实客户端验证（**含界面，需真机**）
+### 用户验收结果（2026-12-27，网页版 dsh，用户回「27 可以」）
+
+构建的是合入 main 之后的分支（含 #33）；用户 ⌘Q 重开后按下面清单看过，点头合入（main 3529dfd，1125/1125）。清单保留作回归参照。
 
 主机改了 `host/api/service.ts`、`host/turns/index.ts`、`host/rooms/index.ts`、`host/facade.ts`，需 ⌘Q 完全退出再打开；再 ⌘R 加载新客户端（`client/stream/TurnActivity.tsx`、`Stream.tsx`、`activityModel.ts`、`locale.ts`、`styles.css`）。
 
