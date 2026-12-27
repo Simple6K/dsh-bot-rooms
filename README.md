@@ -143,6 +143,7 @@ dsh's Desktop README asks to fully quit the application before any `dsh plugin -
 - `overview/index.html` — 图解全貌：5 张图（全景 / 此刻 / 一次回合 / 内部结构 / 路线图），2026-12-21 15:12 的快照；`overview/README.md` 是索引。
 - `verification/`, `docs/verification/` — acceptance screenshots and raw logs; kept private, not in this repository (the text record in `VERIFICATION.md` names what each one showed).
 
+- `docs/research/` — the research notes (005–007: workspace-team integration, message rendering, conversation-feature parity); designs stay in `docs/arch/`.
 - `DECISIONS.md` — every decision with its dsh / better-sidebar evidence line (`path:line`).
 - `VERIFICATION.md` — what was verified, how, and the open real-machine checks.
 - `CONTRACT-CHANGE-REQUESTS.md` — requests to change a frozen contract (append-only).

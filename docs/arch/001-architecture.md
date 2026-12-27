@@ -6,7 +6,7 @@
 > 输入：`01/…` + 5 份取证 map。两者矛盾时以 map 为准。
 > 产品决定已锁定（见 A1.1），本文不再讨论其取舍，只讨论「怎么落」。
 > 2026-12-08 增补：用户拍板决定 10–13（多 @ 并行 / 指定成员移出降级 / 工作目录以 Orca 为准 / 家目录路径），Q10 / Q12 / Q13 / Q14 关闭。
-> **2026-12-26 现状索引（#9 / #10 / #11）**：本文是 2026-12-08 的架构时点。此后被设计 002（删除房间 / bot）、003（每 (bot, 房间) 一个会话、房间目录、「设置」页签）、004（清空）、005–007（工作区集成 / 渲染 / 对话功能）、008（回合活动、空闲超时）、009（失败回执）、010（续活）、011（分叉回合、每会话工作副本）扩展或取代——**现状以这些设计与 `CLAUDE.md`「领域不变量与高风险约束」为准**；下文凡有「已被 00N 取代 / 修订」注记处以注记为准，`路径:行号` 均为 12-08 时点。字段一名：本文的「房间默认路径」= 003 / 004 的「房间工作目录 / 房间目录」（同一个 `Room.defaultWorkingDir`）；本文的「成员」tab = 003 起的「设置」页签。后续设计新增概念的术语见附录 C。
+> **2026-12-26 现状索引（#9 / #10 / #11）**：本文是 2026-12-08 的架构时点。此后被设计 002（删除房间 / bot）、003（每 (bot, 房间) 一个会话、房间目录、「设置」页签）、004（清空）、005–007（调研：工作区集成 / 渲染 / 对话功能，现位于 `docs/research/`）、008（回合活动、空闲超时）、009（失败回执）、010（续活）、011（分叉回合、每会话工作副本）扩展或取代——**现状以这些设计与 `CLAUDE.md`「领域不变量与高风险约束」为准**；下文凡有「已被 00N 取代 / 修订」注记处以注记为准，`路径:行号` 均为 12-08 时点。字段一名：本文的「房间默认路径」= 003 / 004 的「房间工作目录 / 房间目录」（同一个 `Room.defaultWorkingDir`）；本文的「成员」tab = 003 起的「设置」页签。后续设计新增概念的术语见附录 C。
 
 ---
 
@@ -1116,7 +1116,7 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | 002 删除房间 / bot | 提交点在前、启动清孤儿 | `cancelRoom` / `cancelBot`（先取消回合）、`purgeOrphans`（各表的孤儿清扫，recover 第 0 步）、`forgetBot`（关会话 + 删 `backends` 行）、`disposeBot`（适配器端口：杀进程 / 销毁 agent / 吊销 token，never throws）、`BotInRoom` |
 | 003 房间目录 / 每房间一会话 | 会话键、容量、遗忘 | `SessionKey` = (bot, 房间)；`sessions.maxOpen`（LRU 容量）与容量等待；`forgetSession` / `forgetRoom`（关会话、删行内条目）；`disposeRoom`（适配器端口）；房间目录 = `Room.defaultWorkingDir`；「设置」页签（原「成员」）；派工仓库目录树 |
 | 004 清空 | 清空点、遗忘代数、折叠 | `clearHistory` / `clearPoint`（折叠不删）；`refuseRetryBeforeClear`（清空前触发的回合不可重试）；**遗忘代数**（`forgotten: Map<SessionKey, 代数>`，迟到 open 到达即关）；**折叠区**（`seq <= clearPoint.seq` 的帖默认折叠，展开记号在 store）；`collapseClear` |
-| 005–007 集成 / 渲染 / 对话功能 | 渲染与引用 | `RoomMarkdown`（dsh ui-primitives 渲染）、引用 `replyTo`（引用 = 隐式 @；`ReplyRef.botId` 可选——引用自己的消息不唤醒） |
+| 005–007（调研，`docs/research/`）集成 / 渲染 / 对话功能 | 渲染与引用 | `RoomMarkdown`（dsh ui-primitives 渲染）、引用 `replyTo`（引用 = 隐式 @；`ReplyRef.botId` 可选——引用自己的消息不唤醒） |
 | 008 回合活动 / 空闲超时 | 活动环 | 活动环 `activity`（host 内存、每回合、冻结于终态）；`onActivity`（sink）；空闲超时是**静默**预算，`turns.maxWallMs` 是天花板 |
 | 009 失败回执 | 回执 | `Receipt` / `turn-failed` / `turn-cancelled` / `worker-failed` 通知；`RECEIPT_CANCEL_REASONS`；直接派发者得到一个 `handoff_failed` 触发的回合 |
 | 010 续活 | 续活链 | `followUpOf`（一轮指向上一轮）、同一 worktree / 分支的下一轮、`prev-round`、`workers.followUpRoundsMax` |

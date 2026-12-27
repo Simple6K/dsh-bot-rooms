@@ -1,4 +1,6 @@
-# 设计 007 · dsh 会话窗口功能盘点与房间复用清单
+# 调研 007 · dsh 会话窗口功能盘点与房间复用清单
+
+> 位置：`docs/research/`（2026-12-27 自 `docs/arch/` 挪来，#25 用户决定）。编号 005–007 是它们曾占用的设计编号，挪走后设计编号也**不复用**（下一个设计从 008 起，已有 008–014）。
 
 > 状态：**第一批已实现**（2026-12-17，ab9f8d0；G1 只做了一半）。逐项结果见 §4.1 的「结果」列（#21，2026-12-26）；渲染器决定记 `DECISIONS.md` AB。调研时运行时版本 0.3.0-rc.2。
 > 路径缩写：`D/` = `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/`；`B/` = `/Users/<user>/Desktop/个人/机器人聚集地/dsh-bot-rooms/`；`P` = `D/dsh-client-ui-primitives/src/client`；`CH` = `D/dsh-client-ui-chat/src/client`；`CV` = `D/dsh-client-ui-conversation/src/client`。所有行号以 2026-12-16 的文件为准。

@@ -1,4 +1,6 @@
-# 设计 006 · 房间消息渲染：复用 dsh 的 Markdown 渲染器（调研）
+# 调研 006 · 房间消息渲染：复用 dsh 的 Markdown 渲染器
+
+> 位置：`docs/research/`（2026-12-27 自 `docs/arch/` 挪来，#25 用户决定）。编号 005–007 是它们曾占用的设计编号，挪走后设计编号也**不复用**（下一个设计从 008 起，已有 008–014）。
 
 > 状态：**第一批已实现**（2026-12-17，ab9f8d0：bot 正文经 dsh `MarkdownText` + `MarkdownDelegateProvider` 渲染，房间文案在 `client/stream/markdownLabels.ts`；**人消息也改走 dsh 原语**）。调研时运行时版本 0.3.0-rc.2。实现与本调研的出入逐条记在 §8「实现记录」（#21，2026-12-26）；决定记 `DECISIONS.md` AB。
 > 本文的 `dsh/...` 均指安装目录 `/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/...`；`bot-rooms/...` 指本仓库。行号以 2026-12-16 为准。
