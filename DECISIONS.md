@@ -742,7 +742,7 @@ Q 补（2026-12-18，验收设计 004 时用户反馈「终止失败的没办法
 | W-7 | 房间目录中途改动：turns 发现缓存会话的 cwd 变了就重开；stream-json 本来每回合新进程；cli-acp 重启进程并重载会话；dsh-agent 不能带 cwd 续会话 → 新建（上下文丢一次） | 设计 003 F3 |
 | W-8 | `removeMember` 之后关该 (bot, 房间) 的会话并删行内条目；删房间后对每个成员做同样的事；启动清孤儿多一步「backend sessions」 | 设计 003 N6 / N7 |
 | W-9 | 界面：「成员」页签改名「设置」，分「工作目录」「成员」两段；目录选择器是 dsh 自带的 `uiWorkspace.pickDirectory`，守卫式 `ctx.get`（与 `revealPath` 同法），没有该服务时按钮不渲染；选中后先填进输入框，「设为默认」才落盘。Bot 设置的目录加「选择目录…」= 追加一行 | 不加依赖；两步保存让路径在落盘前可见 |
-| W-10 | 新建房间表单不加目录字段（砍掉，见设计 003 §9）；`shell.useRoomDefault` 文案键删除（改为 `members.followRoom`） | — |
+| W-10 | 新建房间表单不加目录字段（砍掉，见设计 003 §9；**#5 已加回，见 AC 节**）；`shell.useRoomDefault` 文案键删除（改为 `members.followRoom`） | — |
 
 测试：`tests/turns/working-dir.test.ts`（N1 / F3）、`tests/turns/session-cap.test.ts`（R0）、`tests/turns/remove-room-bot.test.ts`（并行、同房间排队改口径）、`tests/app/room-sessions.test.ts`（N6 / N7）、`tests/dispatch/dispatch.test.ts`（N4）、`tests/tools/bot-tools.test.ts`（N5）、三个适配器各一条「两房间两会话、按房间关闭」（dsh-agent / cli-acp / stream-json）、`tests/storage/domain-spec.test.ts`（`sessions[]`）、`tests/client-infra/directory-picker.test.ts`。
 
@@ -1188,3 +1188,14 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AG-3 | 只在点开时取 | `TurnDto` += `body?`，`turnToDto` 映射；只在 `GET /resource?kind=turn`（`readTurn`）返回，`/state` 回合板不带 | `shared/protocol/dto.ts`；`host/api/dto.ts` `turnToDto` |
 | AG-4 | 界面：与补课芯片同排的「查看发送内容」 | `SentBodyChip`：点一次取一次 `readTurn`，`<pre>` 展示；无 `body`（旧回合 / 记录已不在）显示「这一轮没有记录正文」 | `client/stream/Stream.tsx`；`client/locale.ts` |
 | AG-5 | 测试与变异 | `tests/turns/sent-body.test.ts`（2）：记录正文 == 适配器拿到的正文（含房间名与人的话）、资源返回它、失败后重试，记录里是重试那次的正文（与失败那次的逐字不同）、reserved→cancelled 无正文且 DTO 无键；`tests/storage/domain-spec.test.ts` 旧行无键、带正文往返；`tests/client-infra/sent-body-chip.test.ts` 源码钉死 + 双语文案。变异：标记时不写 `body` → 红（已改回） | 左列 |
+
+## AC · #5 新建房间时直接设置工作目录（2026-12-26；用户 2026-12-27 真机点头，main）
+
+节名按 K 节「待定」的双字母顺序。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AC-1 | 不改协议：走 `room.create` 既有的 `defaultWorkingDir` | `NewRoomForm` 加 `workingDir` 状态与一行「工作目录（可选）」：手填输入框 + 「选择目录…」按钮；只在非空时带 `defaultWorkingDir`（trim 后），创建成功后随表单一起重置 | `shared/protocol/commands.ts` `CreateRoomCommandSchema`；`client/panel/CreateForms.tsx` `NewRoomForm` |
+| AC-2 | 选择器复用 dsh 的，与「设置」页签同一个 | `NewRoomForm` 多收一个 `ctx`（`Pick<Context, 'get'>`，可选），`hasDirectoryPicker(ctx)` 为真才出按钮；`pickDirectory(ctx)` 失败 toast `toast.pickDirectoryFailed`；路径先落输入框，「创建」才是发送那一步（与「设置」里「先填后设为默认」同一口径）。`LeftRail` 从 `ShellBody` 转发 `ctx` | `client/tabs/registration.ts`；`client/tabs/MembersTab.tsx`；`client/shell/Shell.tsx` |
+| AC-3 | 文案 | `form.workingDir`：zh「工作目录（可选；成员 bot 在这里干活）」/ en「Working directory (optional; the member bots work here)」；按钮与失败 toast 复用既有键 | `client/locale.ts` |
+| AC-4 | 测试与变异 | `tests/client-infra/room-form-directory.test.ts`（2）：`room.create` 带 / 不带 `defaultWorkingDir` 都可解析（协议本就允许）；源码钉死——表单收 `ctx`、`hasDirectoryPicker` 守卫、`pickDirectory(props.ctx)`、字段与按钮标记、只在非空时带且 trim、创建后重置、`Shell` 把 `ctx` 传到 `LeftRail` 与表单、三种文案键在中英字典里都有。变异：去掉发送里的 `defaultWorkingDir` → 红（已改回）。真机：`VERIFICATION.md`「#5」 | 左列 |

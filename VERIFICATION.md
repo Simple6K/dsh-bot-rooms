@@ -1015,3 +1015,27 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 任意一条 bot 回复下方，「补课」芯片旁多了「查看发送内容」；点开是一段等宽文本：开头是房间规则，中间是补课的历史（若有），最后是你那一轮说的话（引用回复能看到被引全文）。
 - 再点一次收起；再点开不重新取。
 - 字段加入之前的旧回合点开显示「这一轮没有记录正文」。
+
+## 问题修复 #5 · 新建房间时可以直接设置工作目录（2026-12-26）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 协议（`tests/protocol`） | `tests/client-infra/room-form-directory.test.ts` 第 1 条 | `room.create` 不带 / 带 `defaultWorkingDir` / 带空串都可解析（本就不改协议；空串是线上合法值，表单不发送它） |
+| 客户端源码钉死（`tests/client-infra`） | `tests/client-infra/room-form-directory.test.ts` 第 2 条 | 表单收 `ctx`、按钮受 `hasDirectoryPicker` 守卫、`pickDirectory(props.ctx)`、`data-bot-rooms-room-directory` 字段与 `data-bot-rooms-pick-directory` 按钮、只在非空时带且 trim、创建后重置、`Shell` → `LeftRail` → 表单的 `ctx` 传递、文案键齐全 |
+
+变异验证：去掉 `room.create` 发送里的 `defaultWorkingDir` → 红（已改回）。非真实全量以合入时记录为准。
+
+### 用户验收结果（2026-12-27，网页版 dsh，用户回「5 可以」）
+
+按下面清单看过，点头合入（main，1132/1132 的合并构建）。清单保留作回归参照。
+
+### 清单
+
+只有客户端改动（`client/panel/CreateForms.tsx`、`client/shell/Shell.tsx`、`client/locale.ts`），⌘R 刷新页面即可。
+
+- 左栏「新建房间」展开表单：成员列表下方多一行「工作目录（可选；成员 bot 在这里干活）」，输入框 + 「选择目录…」按钮（网页 profile 没有选择器服务时只有输入框）。
+- 点「选择目录…」→ 系统 dialog → 选中后路径落进输入框（此时还没发送）；点「创建」→ 房间出现，进「设置」页签看到该目录就是工作目录；在房间里 @ 一个 bot 让它报 `pwd`，是该目录。
+- 手填一个相对路径或留空：留空 → 与以前一样；相对路径 → 主机按既有规则拒绝并 toast（与「设置」里一致）。
+- 创建成功后再展开表单：目录输入框已清空。

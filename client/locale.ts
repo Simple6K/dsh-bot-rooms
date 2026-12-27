@@ -25,7 +25,7 @@ export type BotRoomsLocaleKey =
   | 'toast.handoffRetrySent' | 'toast.resendSent'
   | 'toast.botSaved' | 'toast.soulSaved' | 'toast.memorySaved' | 'toast.skillSaved' | 'toast.revealFailed'
   | 'toast.roomDefaultSaved' | 'toast.roomDefaultCleared' | 'toast.memberRemoved' | 'toast.memberAdded'
-  | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.pickDesignated'
+  | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.workingDir' | 'form.pickDesignated'
   | 'form.needName' | 'form.needMembers'
   | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.sentBody' | 'stream.sentBodyNote' | 'stream.sentBodyNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'stream.queuedNoFork' | 'stream.queuedLinesFull' | 'stream.queuedTrunkBusy'
@@ -167,6 +167,7 @@ export const DICTIONARY = {
     'form.create': '创建',
     'form.cancel': '取消',
     'form.roomName': '房间名',
+    'form.workingDir': '工作目录（可选；成员 bot 在这里干活）',
     'form.members': '成员（可多选）',
     'form.pickDesignated': '请手选「指定成员」：没人被 @ 时由谁回',
     'form.needName': '请填写房间名',
@@ -459,6 +460,7 @@ export const DICTIONARY = {
     'form.create': 'Create',
     'form.cancel': 'Cancel',
     'form.roomName': 'Room name',
+    'form.workingDir': 'Working directory (optional; the member bots work here)',
     'form.members': 'Members (pick any)',
     'form.pickDesignated': 'Pick the designated member: who answers when nobody is @-mentioned',
     'form.needName': 'Enter a room name',

@@ -4,6 +4,7 @@
  * 7). Both post one command through the store and surface refusals as toasts.
  */
 import { useState, type FormEvent, type ReactNode } from 'react'
+import type { Context } from '@deepseek-ai/cordis'
 import type { RoomSummaryDto } from '../../shared/protocol/dto.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
@@ -12,6 +13,7 @@ import { AgentFields } from './AgentFields.tsx'
 import { agentRefOf, BUILTIN_AGENT, type AgentDraft } from './agentDraft.ts'
 import { refusalText } from './refusal.ts'
 import { useToast } from './toast.tsx'
+import { hasDirectoryPicker, pickDirectory } from '../tabs/registration.ts'
 
 /**
  * One command through the store (F22: a failed command is dropped, never retried). A refusal toast
@@ -65,8 +67,14 @@ export function NewBotForm(props: { readonly t: BotRoomsTranslate; readonly onDo
   )
 }
 
-export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onDone?: (roomId: string) => void }): ReactNode {
+/**
+ * #5: the room's working directory can be chosen here instead of in 「设置」 afterwards — typed, or picked with dsh's
+ * own directory picker (the same one 「设置」 uses; absent in a web profile → no button). It rides `room.create`'s
+ * existing `defaultWorkingDir`; nothing new on the wire.
+ */
+export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly ctx?: Pick<Context, 'get'> | undefined; readonly onDone?: (roomId: string) => void }): ReactNode {
   const [name, setName] = useState('')
+  const [workingDir, setWorkingDir] = useState('')
   const [members, setMembers] = useState<readonly string[]>([])
   const [mode, setMode] = useState<RoomSummaryDto['replyMode']>('mentions')
   const [designated, setDesignated] = useState<string | undefined>(undefined)
@@ -74,6 +82,17 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
   const bots = useClientState((state) => state.bots)
   const store = useClientStore()
   const { notify } = useToast()
+  const canPick = props.ctx !== undefined && hasDirectoryPicker(props.ctx)
+  // The picked path lands in the input; 「创建」 is still the step that sends it.
+  const chooseDirectory = async (): Promise<void> => {
+    if (props.ctx === undefined) return
+    const picked = await pickDirectory(props.ctx)
+    if (picked === undefined) {
+      notify(props.t('toast.pickDirectoryFailed'), 'error')
+      return
+    }
+    if (picked !== null) setWorkingDir(picked)
+  }
   const toggle = (botId: string): void => {
     const next = members.includes(botId) ? members.filter((id) => id !== botId) : [...members, botId]
     if (next.length > LIMITS.membersPerRoomMax) return
@@ -88,7 +107,7 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
       return
     }
     try {
-      const response = await store.send({ type: 'room.create', name: name.trim(), memberIds: [...members], replyMode: mode, designatedBotId: designated })
+      const response = await store.send({ type: 'room.create', name: name.trim(), memberIds: [...members], replyMode: mode, designatedBotId: designated, ...(workingDir.trim() === '' ? {} : { defaultWorkingDir: workingDir.trim() }) })
       const roomId = response.result.type === 'room' ? response.result.id : undefined
       if (response.result.type === 'room' && response.result.degraded === undefined && roomId !== undefined) {
         notify(props.t('toast.roomCreated', { name: name.trim() }), 'success')
@@ -96,6 +115,7 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
         props.onDone?.(roomId)
       }
       setName('')
+      setWorkingDir('')
       setMembers([])
       setMode('mentions')
       setDesignated(undefined)
@@ -142,6 +162,11 @@ export function NewRoomForm(props: { readonly t: BotRoomsTranslate; readonly onD
           {members.map((botId) => <option key={botId} value={botId}>{bots.find((bot) => bot.id === botId)?.name ?? botId}</option>)}
         </select>
       ) : null}
+      <div className="br-form__label">{props.t('form.workingDir')}</div>
+      <div className="br-form__row" data-bot-rooms-room-directory="">
+        <input className="br-input" value={workingDir} placeholder="/absolute/path" onChange={(event) => { setWorkingDir(event.target.value) }} />
+        {canPick ? <button type="button" className="br-btn br-btn--sm" data-bot-rooms-pick-directory="" onClick={() => { void chooseDirectory() }}>{props.t('settings.pickDirectory')}</button> : null}
+      </div>
       {/* Decision 7: the first unmet requirement shows as an orange reason before the click, not as a toast after it. */}
       {refusal !== undefined ? <div className="br-hint br-hint--warn" data-bot-rooms-form-reason={refusal.key}>{props.t(refusal.key)}</div> : null}
       <div className="br-form__row">
