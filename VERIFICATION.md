@@ -878,7 +878,9 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 变异验证：`noticeRetryableOf` 忽略 `triggerSeq` → `tests/client-infra/notice-action.test.ts` 新用例红；`postToDto` 不写 `triggerSeq` → `tests/api/notice-anchor.test.ts` 两例红（均改回后全绿）。
 
-### 待用户在真实客户端验证（**含界面，需真机**）
+### 用户验收结果（2026-12-27，网页版 dsh，用户回「2 可以」）
+
+按下面清单看过，点头关闭（代码早已在 main cc22ca4）。清单保留作回归参照。
 
 先 ⌘Q 完全退出应用再打开（后台改了 `host/turns`、`host/api/dto.ts`、`host/api/service.ts`），再 ⌘R 刷新页面加载新客户端（`client/stream/Stream.tsx`、`client/stream/noticeAction.ts`）。
 
