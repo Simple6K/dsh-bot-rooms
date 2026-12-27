@@ -994,7 +994,7 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 - 删一个不在房间里的 bot → 终端 `ls $DSH_HOME/data/dsh-bot-rooms/bots/` 看到 `<它的 id>.removed-<数字>`，里面的 `SOUL.md` 还在。
 
-## 问题修复 #1 · 「查看发送内容」（2026-12-26，用户选 A；分支 `fix/1-view-sent-body`，**含界面，待真机**）
+## 问题修复 #1 · 「查看发送内容」（2026-12-26，用户选 A；2026-12-27 真机点头，main a8cc1ac）
 
 ### 自动化覆盖了什么
 
@@ -1006,7 +1006,9 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 变异验证：标记 `delivered` 时不写 `body` → 红（已改回）。
 
-### 待用户在真实客户端验证（**含界面，需真机**）
+### 用户验收结果（2026-12-27，网页版 dsh，用户回「1 可以」）
+
+按下面清单看过，点头合入（main a8cc1ac，1128/1128）。清单保留作回归参照。
 
 主机改了 `host/turns/index.ts`、`host/api/dto.ts`、`host/storage/records.ts`，需 ⌘Q 重开；再 ⌘R。
 
