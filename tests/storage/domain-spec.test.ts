@@ -107,6 +107,9 @@ test('turn, mail, item, dispatch, allowlist, command and backend records validat
   })
   assert.equal(turn.context, undefined)
   assert.equal(TurnRecordSchema.safeParse({ ...turn, trigger: { kind: 'email' } }).success, false)
+  // #1 (ADR-3): a row from before the sent body carries no key; a delivered row with one round-trips byte for byte.
+  assert.equal('body' in turn, false)
+  assert.equal(TurnRecordSchema.parse({ ...turn, state: 'delivered', body: 'You are …' }).body, 'You are …')
   const mail = MailRecordSchema.parse({ id: 'm1', type: 'handoff', state: 'sent', roomId: 'r1', fromBotId: 'a', toBotId: 'b', srcTurnOpId: 't', createdAt: 1 })
   // #31 (ADR-3): rows from before the names carry neither key; a row with them round-trips.
   assert.equal('fromName' in mail, false)

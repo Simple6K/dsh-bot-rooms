@@ -1098,13 +1098,15 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
    * (`cancelRoom` / `cancelBot`): the cancel already gave the reservation and the slot back, so the
    * turn must not run — and must not release a second time.
    */
-  async function markDelivered(turn: Turn): Promise<boolean> {
+  async function markDelivered(turn: Turn, body: string): Promise<boolean> {
     const at = now()
     let marked = false
+    // #1: the body this attempt is delivered with is kept on the record in the same write (a retry overwrites it
+    // with its own — 「查看发送内容」 shows what the last attempt was sent).
     await withStorageRetry(() => table.update(turnKey(turn.operationId), (record) => {
       if (record.state !== 'reserved') return record
       marked = true
-      return { ...record, state: 'delivered', attempts: record.attempts + 1, lastAttemptAt: at, updatedAt: at }
+      return { ...record, state: 'delivered', attempts: record.attempts + 1, lastAttemptAt: at, updatedAt: at, body }
     }), retry)
     if (!marked) {
       log('turn.deliverSkipped', { operationId: turn.operationId, botId: turn.botId, state: recordOf(turn.operationId)?.state })
@@ -1179,7 +1181,10 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
    * and the turn is terminal or gone (a turn still `delivered` keeps its line until the executor settles it).
    */
   async function deliverThrough(turn: Turn, session: BackendSession, release: () => void): Promise<void> {
-    if (!(await markDelivered(turn))) return
+    // Built before the mark: a body that cannot be built (a gone post, an InternalError) fails the attempt while it is
+    // still `reserved` (the crash path settles it), instead of marking it delivered with nothing to deliver.
+    const turnInput = input(turn)
+    if (!(await markDelivered(turn, turnInput.body))) return
     const controller = new AbortController()
     const deliveredAt = now()
     runtime.set(turn.operationId, { controller, deliveredAt, lastActivityAt: deliveredAt, pausedMs: 0, pausedSince: undefined, timer: undefined })
@@ -1189,7 +1194,7 @@ export function createTurns(deps: TurnsDeps): TurnsModule {
     if (record !== undefined) arm(turn.operationId, record)
     let settlement: TurnSettlement
     try {
-      const result = await session.deliver(input(turn), controller.signal)
+      const result = await session.deliver(turnInput, controller.signal)
       settlement = { kind: 'done', text: cutTailAtCodeUnits(result.text) }
     } catch (error) {
       if (error instanceof TurnCancelled || controller.signal.aborted) {

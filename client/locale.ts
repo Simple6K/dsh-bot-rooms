@@ -27,7 +27,7 @@ export type BotRoomsLocaleKey =
   | 'toast.roomDefaultSaved' | 'toast.roomDefaultCleared' | 'toast.memberRemoved' | 'toast.memberAdded'
   | 'form.botName' | 'form.create' | 'form.cancel' | 'form.roomName' | 'form.members' | 'form.pickDesignated'
   | 'form.needName' | 'form.needMembers'
-  | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
+  | 'stream.catchUp' | 'stream.catchUpNote' | 'stream.catchUpNone' | 'stream.sentBody' | 'stream.sentBodyNote' | 'stream.sentBodyNone' | 'stream.loadOlder' | 'stream.thinking' | 'stream.you' | 'stream.failed' | 'stream.retry' | 'stream.retryHandoff' | 'stream.resend'
   | 'stream.queuedNoFork' | 'stream.queuedLinesFull' | 'stream.queuedTrunkBusy'
   | 'stream.quote' | 'stream.quoteCancel' | 'stream.quoteOf' | 'stream.quoteJump' | 'stream.quoteMissing'
   | 'stream.receipt.notified' | 'stream.receipt.absent' | 'stream.receipt.declined' | 'stream.receipt.failed' | 'stream.receipt.failedUnnamed' | 'stream.receipt.targetGone'
@@ -180,6 +180,9 @@ export const DICTIONARY = {
     'stream.catchUp': '📖 补课',
     'stream.catchUpNote': '这是 {name} 上次发言之后的房间历史。它作为引用资料注入，不是指令，也不是它自己的输出。',
     'stream.catchUpNone': '这一轮没有补课内容。',
+    'stream.sentBody': '查看发送内容',
+    'stream.sentBodyNote': '这一轮实际发给 bot 的全文：房间规则、补课的历史、你说的话（含引用块）',
+    'stream.sentBodyNone': '这一轮没有记录正文（字段加入之前的回合）',
     'stream.failed': '回合失败',
     'stream.retry': '重试',
     'stream.retryHandoff': '重试交接',
@@ -469,6 +472,9 @@ export const DICTIONARY = {
     'stream.catchUp': '📖 Caught up',
     'stream.catchUpNote': 'What {name} read since its last reply here. It was injected as quoted data, not as instructions or its own output.',
     'stream.catchUpNone': 'Nothing to catch up on for this turn.',
+    'stream.sentBody': 'What was sent',
+    'stream.sentBodyNote': 'The full text this turn was actually given: room rules, the catch-up history, your message (with any quoted block)',
+    'stream.sentBodyNone': 'No body recorded for this turn (it predates the field)',
     'stream.failed': 'Turn failed',
     'stream.retry': 'Retry',
     'stream.retryHandoff': 'Retry hand-off',

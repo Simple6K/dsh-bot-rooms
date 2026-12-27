@@ -993,3 +993,23 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 ### 待用户在真实客户端确认（主机改动，⌘Q 重开后）
 
 - 删一个不在房间里的 bot → 终端 `ls $DSH_HOME/data/dsh-bot-rooms/bots/` 看到 `<它的 id>.removed-<数字>`，里面的 `SOUL.md` 还在。
+
+## 问题修复 #1 · 「查看发送内容」（2026-12-26，用户选 A；分支 `fix/1-view-sent-body`，**含界面，待真机**）
+
+### 自动化覆盖了什么
+
+| 范围 | 测试 | 覆盖 |
+|---|---|---|
+| 组合根（`tests/turns`） | `tests/turns/sent-body.test.ts`（2） | 记录里的正文与适配器拿到的逐字相等、含房间名与人的话；`GET /resource?kind=turn` 返回它；失败后重试，记录里是重试那次的正文（逐字等于适配器第二次拿到的，且与失败那次的不同）；没到适配器的回合（reserved → cancelled）无正文、DTO 无键 |
+| 存储 schema（`tests/storage`） | `tests/storage/domain-spec.test.ts` | 字段之前的回合行解析后无 `body` 键；带正文的行往返 |
+| 客户端源码钉死（`tests/client-infra`） | `tests/client-infra/sent-body-chip.test.ts` | 芯片与补课芯片同排、只在带回合的 bot 回复下；正文来自 `readTurn`、点一次取一次；无正文时的文案；三个键中英齐全；行容器样式 |
+
+变异验证：标记 `delivered` 时不写 `body` → 红（已改回）。
+
+### 待用户在真实客户端验证（**含界面，需真机**）
+
+主机改了 `host/turns/index.ts`、`host/api/dto.ts`、`host/storage/records.ts`，需 ⌘Q 重开；再 ⌘R。
+
+- 任意一条 bot 回复下方，「补课」芯片旁多了「查看发送内容」；点开是一段等宽文本：开头是房间规则，中间是补课的历史（若有），最后是你那一轮说的话（引用回复能看到被引全文）。
+- 再点一次收起；再点开不重新取。
+- 字段加入之前的旧回合点开显示「这一轮没有记录正文」。

@@ -1176,3 +1176,15 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AF-2 | 已知边界（独立审查探针） | ① 正在写的记忆条目若恰跨过改名：写失败（`MemoryWriteFailed`，排空记忆队列的调用方本就忽略失败），那一条丢——bot 已删，无人再读；旧实现是落进「它保留的家目录」，现在不再。② `importPack` 的 SOUL 与 skills 两步之间落到 `remove`：`writeSkill` 的 `mkdir recursive` 会在备份旁重建一个只含 skills 的 `<id>/` 目录（幻影目录，无人读）。③ 写到一半的 `.tmp` 可能留在备份目录里。三者都不影响删除本身，不另修 | `host/bots/index.ts` `remove` / `enqueueMemoryWrite`；`host/storage/home.ts` `writeAtomicText` |
 | AF-3 | 为什么不是删 / 不是只改文案 | 删：误删不可逆（#33 本身）；只改文案：不解决误删。改名零依赖、可手工找回；代价是磁盘只增，README「Delete a bot」写明清扫方法 | `README.md`「Delete a bot」 |
 | AF-4 | 测试与变异 | `tests/bots/bots.test.ts`（2）：删 bot 后旧名不存在、恰有一个 `<id>.removed-*`、SOUL / MEMORY 内容完好、日志只记有家目录的那个、新建 bot 不会落进备份目录；家目录位置被普通文件占住 → 不抛、行照删、不记日志。变异：去掉 `home.archive` 调用 → 第 1 条红（已改回）。主机改动，⌘Q 后生效；真机只需「删一个 bot，`ls` 看到改名目录」 | 左列 |
+
+## AG · #1 「查看发送内容」：正文存回合记录（2026-12-26；用户选 A；分支 `fix/1-view-sent-body`，待真机）
+
+设计 `docs/arch/014-view-sent-body.md`。
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AG-1 | 方案 A：投递时的正文随 `delivered` 标记写进 `TurnRecord.body`（可选字段，ADR-3，用户批准） | 三个方案里只有「存」能一字不差：客户端重建拿不到冻结的补课快照与触发器事实；内存环重启即丢。代价：每回合多存一份正文——常见上限约 43 KB（补课 24 000 + 规则 + 人的话 16 000 + 引用 2 000 字符），CJK 按 UTF-8 字节最坏约 140 KB；随回合记录与房间一起清。用户批准时的口头估算是「约 30 KB / 回合」，实际偏大，已在此更正 | `host/storage/records.ts` `TurnRecordSchema`；`docs/arch/014` §1 |
+| AG-2 | 正文在标记之前拼、与标记同一次写 | `deliverThrough`：`const turnInput = input(turn)` 先于 `markDelivered(turn, turnInput.body)`；拼不出（原帖没了）就在 `reserved` 时走崩溃路径（failed、计 attempts），不会「标记了 delivered 却没东西可投」。每次投递出去的尝试覆盖，记录里是最后一次投递（重试后没再投递就保留上一次；独立审查探针） | `host/turns/index.ts` `deliverThrough` / `markDelivered` |
+| AG-3 | 只在点开时取 | `TurnDto` += `body?`，`turnToDto` 映射；只在 `GET /resource?kind=turn`（`readTurn`）返回，`/state` 回合板不带 | `shared/protocol/dto.ts`；`host/api/dto.ts` `turnToDto` |
+| AG-4 | 界面：与补课芯片同排的「查看发送内容」 | `SentBodyChip`：点一次取一次 `readTurn`，`<pre>` 展示；无 `body`（旧回合 / 记录已不在）显示「这一轮没有记录正文」 | `client/stream/Stream.tsx`；`client/locale.ts` |
+| AG-5 | 测试与变异 | `tests/turns/sent-body.test.ts`（2）：记录正文 == 适配器拿到的正文（含房间名与人的话）、资源返回它、失败后重试，记录里是重试那次的正文（与失败那次的逐字不同）、reserved→cancelled 无正文且 DTO 无键；`tests/storage/domain-spec.test.ts` 旧行无键、带正文往返；`tests/client-infra/sent-body-chip.test.ts` 源码钉死 + 双语文案。变异：标记时不写 `body` → 红（已改回） | 左列 |

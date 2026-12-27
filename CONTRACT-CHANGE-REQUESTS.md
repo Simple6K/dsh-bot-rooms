@@ -411,3 +411,10 @@ Applied by issue #31 · names on the hand-off mail (2026-12-26; stored field app
 |---|---|---|---|
 | `host/storage/records.ts` `MailRecordSchema` (L2; ADR-3 optional fields) | += `fromName?: string`, `toName?: string` — the two bots' names at commit time; old rows carry neither and the host falls back to `bots`, then the id | A receipt is written after the target's turn ends; `bot.remove` deletes the asker's row before that, and `nameOf` fell back to the id (「已通知 bot_xxx…」). A mail is an immutable fact, so its names survive the removal and a restart | #31 |
 | `host/handoff/index.ts` `MailFacts` and `host/turns/index.ts` `MailInfo` (module surfaces, not frozen) | += `fromName: string \| undefined`, `toName: string \| undefined` | the receipt's read path: the failure post's receipt (`rooms`) and the asker's turn body (`turns`) both read them before `bots` | #31 |
+
+Applied by issue #1 · the sent body on the turn record (2026-12-26; additive; the stored field was the user's choice A):
+
+| Contract | Change | Why | Issue |
+|---|---|---|---|
+| `host/storage/records.ts` `TurnRecordSchema` (L2; ADR-3 optional field) | += `body?: string` — the body the last attempt was delivered with, written in the same update as the `delivered` mark; absent on rows from before the field and on turns never delivered | 「查看发送内容」: the body is built at delivery and never kept, so a person debugging an odd answer could not see what the bot was actually sent | #1 |
+| `shared/protocol/dto.ts` `TurnDtoSchema` (L0) | += `body?: string` — returned by `GET /resource?kind=turn` only; the `/state` turn board (`TurnBoardEntryDto`) does not carry it | same | #1 |
