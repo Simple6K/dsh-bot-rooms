@@ -1065,3 +1065,24 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 拖动中用另一根手指点一下屏幕 / 弹出系统对话框：拖拽结束后不再「粘手」（下一次触摸不会继续拖）。
 - 紧贴两条分隔线的控件仍点得到：左栏「新建房间 / 新建 Bot」小按钮的右缘、右栏第一个页签的左缘（粗指针下命中带各伸出 14 px，审查在无头仿真里量到部分遮挡）。
 - 鼠标 / 触控板行为不变。
+
+## dsh 0.4.0-rc.1 · 兼容审计与迁移（2026-12-28；**真机待用户 ⌘Q 后验**）
+
+### 做了什么
+
+| 范围 | 结果 |
+|---|---|
+| 范围评估 | dsh 用 `satisfies(runtime, range, { includePrerelease: true })`：`0.4.0-rc.1` 满足旧的 `<0.4.0`，插件与 better-sidebar 0.34.1 在 0.4 应用上**能加载**，但此前没在 0.4 上验过 |
+| 类型层 | 全部 `@deepseek-ai/*` 换 0.4.0-rc.1（cordis 4.3.0、schemastery 3.21.0）后 typecheck 只报一处：`create` 的 `meta` 不再有 `isSeeded` |
+| 运行层 | `ctx.agents.create()` 拒绝任何 seed——dsh-agent 分叉在 0.4 上会失败（可重试、回合排队）。已迁移到 `sessionData.create` + `createFromData`（`DECISIONS.md` AI） |
+| 逐包审计（我们调用的面） | webserver：不变。user-approval：瀑布不变，新增 `agent/paused` / `resumed` 事件。dsh-agent：handle 方法与 `agent/error` 不变；`agent/request-error` → `request-finish`、`registry.register` 删除、`workspace/session-stop` 载荷改——插件都不用。客户端原语：只有加法。locale / renderer / theme：无代码变化。存储栈：未升版 |
+| 自动化 | typecheck 0、build 过、非真实全量 1132/1132（对 0.4 包）；`tests/backends/dsh-agent-fork.test.ts` 5 条含 0.3 注册表的降级路径 |
+
+### 待用户在真实客户端验证（**主机改动，⌘Q 重开后**）
+
+应用已是 0.4.0-rc.1；`lib/` 是本分支的构建。
+
+- 插件照常加载：左栏「机器人房间」在，房间 / bot / 帖子都在（证明 0.4 运行时上新范围 `<0.5.0` 与依赖都对）。
+- 一个 ccb-dev bot 回合一轮、一个 dsh-agent bot 回合一轮：都正常回答（dsh-agent 走的是 `create` / `resume` 的空会话路径，未改）。
+- **分叉**：dsh-agent bot 的首轮回答完后，立刻连发两条 @ 它——第二条应带「分叉 1」徽标并行回答，而不是排队（这是本次迁移的路径；若显示「排队中（后端不支持分叉）」说明运行时的 `ctx.sessionData` 没读到，告诉我日志里的 `backend.*` 行）。
+- `DSH_BOT_ROOMS_DEBUG=1` 启动时日志里没有 `AGENT_INVALID_OPTIONS`。

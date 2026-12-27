@@ -169,7 +169,9 @@ describe('a hand-off receipt turn through host/turns (design 009 S2)', () => {
       const target = nextEndedOf(again, c, new Set())!
       const receipt = await reserve(again, receiptOf(again, target), c.alice, false)
       await again.app().facade.turns.retry(target.operationId)
-      await waitFor(() => again.app().turns.recordOf(target.operationId)?.attempts, (attempts) => attempts === 2, 'the retry failed too')
+      // `attempts` becomes 2 when the retry is DELIVERED, not when it fails: wait for both, or the receipt can be
+      // built while the retry still runs and read 「queued or running」 instead of 「failed too」 (a load-dependent flake).
+      await waitFor(() => { const state = again.app().turns.get(target.operationId)?.state; return again.app().turns.recordOf(target.operationId)?.attempts === 2 && (state === 'failed' || state === 'cancelled') }, (ended) => ended, 'the retry ended without finishing (a retried-then-cancelled target reads as failed)')
       await again.app().turns.pushFifo([receipt])
       await waitFor(() => receiptDeliveries(again, c.alice).length, (count) => count === 1, 'the receipt delivered')
       const body = receiptDeliveries(again, c.alice)[0]!.input.body
