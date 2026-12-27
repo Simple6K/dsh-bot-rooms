@@ -724,7 +724,7 @@ Q 补（2026-12-18，验收设计 004 时用户反馈「终止失败的没办法
 
 **砍掉 / 未做**
 
-- 触屏拖拽没有专门验证（`touch-action: none` 已设）。
+- 触屏拖拽没有专门验证（`touch-action: none` 已设）。→ #6（2026-12-26，AE 节）在代码层补了丢失捕获的收尾与粗指针命中区；用户 2026-12-27 触屏真机点头。
 - 没做拖动中显示宽度数值、折叠动画、窄面板自动折叠（dsh 侧栏在 1024px 以下那样）。
 
 ## W · 房间工作目录优先 + 每个房间一个会话 + 「设置」页签（2026-12-15，设计 003）
@@ -1199,3 +1199,12 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AC-2 | 选择器复用 dsh 的，与「设置」页签同一个 | `NewRoomForm` 多收一个 `ctx`（`Pick<Context, 'get'>`，可选），`hasDirectoryPicker(ctx)` 为真才出按钮；`pickDirectory(ctx)` 失败 toast `toast.pickDirectoryFailed`；路径先落输入框，「创建」才是发送那一步（与「设置」里「先填后设为默认」同一口径）。`LeftRail` 从 `ShellBody` 转发 `ctx` | `client/tabs/registration.ts`；`client/tabs/MembersTab.tsx`；`client/shell/Shell.tsx` |
 | AC-3 | 文案 | `form.workingDir`：zh「工作目录（可选；成员 bot 在这里干活）」/ en「Working directory (optional; the member bots work here)」；按钮与失败 toast 复用既有键 | `client/locale.ts` |
 | AC-4 | 测试与变异 | `tests/client-infra/room-form-directory.test.ts`（2）：`room.create` 带 / 不带 `defaultWorkingDir` 都可解析（协议本就允许）；源码钉死——表单收 `ctx`、`hasDirectoryPicker` 守卫、`pickDirectory(props.ctx)`、字段与按钮标记、只在非空时带且 trim、创建后重置、`Shell` 把 `ctx` 传到 `LeftRail` 与表单、三种文案键在中英字典里都有。变异：去掉发送里的 `defaultWorkingDir` → 红（已改回）。真机：`VERIFICATION.md`「#5」 | 左列 |
+
+## AE · #6 分隔条的触屏拖拽：代码层能做的两处（2026-12-26；用户 2026-12-27 触屏真机点头，main）
+
+| # | 决定 | 做法 | 依据（路径:行号） |
+|---|---|---|---|
+| AE-1 | 拖拽本来就是 Pointer Events 单一路径，触屏不需要另一套事件 | 核对：`onPointerDown` 里 `setPointerCapture`、`button !== 0` 早退（触屏 / 笔的主触点 `button` 为 0，能进）；`.br-handle { touch-action: none }` 让浏览器不把手势拿去做滚动 / 缩放；`onPointerUp` / `onPointerCancel` 都收尾。没有 `onMouse*` / `onTouch*` 的重复路径 | `client/shell/Shell.tsx` `onPointerDown` 等；`client/styles.css` `.br-handle` |
+| AE-2 | 补一处收尾：丢失捕获也结束拖拽 | 加 `onLostPointerCapture={onPointerEnd}`——浏览器收回捕获（弹窗、第二根手指、系统手势）时，没有它 `drag` 状态与 `br--dragging` 的光标 / 禁选会一直挂到下一次在把手上的 pointerup | `client/shell/Shell.tsx` 把手的 JSX |
+| AE-3 | 触屏命中区加宽 | 6 px 的把手对手指太窄：`@media (pointer: coarse) { .br-handle { width: 28px; margin: 0 -14px } .br-handle::after { left: 13px } }`——命中区 28 px，画出来的线仍是 2 px 居中；鼠标 / 触控板不变。代价（独立审查在无头 Chrome 触摸仿真里量过）：带子向两侧各伸出 14 px、`z-index: 5`，紧贴边界的元素会被部分遮住——左栏「新建」小按钮的右缘约 7 px、右栏第一个页签文字的左缘约 2 px；6 px 时就各有 3 px，这里是 4 倍。待真机点一下确认不碍事，碍事就收窄到 20 px | `client/styles.css` |
+| AE-4 | 测试与边界 | `tests/client-infra/touch-handle.test.ts`（2，源码钉死）：捕获 / 释放、五个 pointer 属性都在、没有 mouse / touch 的重复处理器、`button !== 0`；`touch-action: none`、coarse 媒体查询、拖拽态样式。变异：去掉 `onLostPointerCapture` → 红（已改回）。**本分支只能在代码层保证这些**；真机触屏（拖动两条分隔线、折叠 / 展开）仍待人在触屏设备上验，用户触屏验过（2026-12-27） | 左列 |

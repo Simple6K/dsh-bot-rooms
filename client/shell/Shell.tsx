@@ -347,6 +347,9 @@ function SplitHandle(props: {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerEnd}
       onPointerCancel={onPointerEnd}
+      // #6: the browser may take a captured pointer back (an alert, a second touch, a system gesture); without
+      // this the drag state and the `br--dragging` cursor would stay on until the next pointerup over the handle.
+      onLostPointerCapture={onPointerEnd}
       onDoubleClick={props.onReset}
       onKeyDown={onKeyDown}
     />
