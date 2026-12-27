@@ -1145,7 +1145,7 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 
 ## AB · Markdown 渲染器的实现决定（2026-12-26 补记；实现于 2026-12-17，ab9f8d0）
 
-设计 006 / 007 是调研，第一批落地时没有记决定；#21 补记。节名按 K 节「待定」的双字母顺序；`AA` 已被 #27 取走（在分支 `fix/27-turn-cancel` 上，待真机后合入），本节顺延为 AB。
+调研 006 / 007（`docs/research/`）是调研，第一批落地时没有记决定；#21 补记。节名按 K 节「待定」的双字母顺序；`AA` 已被 #27 取走（在分支 `fix/27-turn-cancel` 上，待真机后合入），本节顺延为 AB。
 
 | # | 决定 | 做法 | 依据（路径:行号） |
 |---|---|---|---|
@@ -1208,3 +1208,11 @@ Z-2 补（2026-12-21，设计 008 K11）：等名额的上限**不再读 `turnRu
 | AE-2 | 补一处收尾：丢失捕获也结束拖拽 | 加 `onLostPointerCapture={onPointerEnd}`——浏览器收回捕获（弹窗、第二根手指、系统手势）时，没有它 `drag` 状态与 `br--dragging` 的光标 / 禁选会一直挂到下一次在把手上的 pointerup | `client/shell/Shell.tsx` 把手的 JSX |
 | AE-3 | 触屏命中区加宽 | 6 px 的把手对手指太窄：`@media (pointer: coarse) { .br-handle { width: 28px; margin: 0 -14px } .br-handle::after { left: 13px } }`——命中区 28 px，画出来的线仍是 2 px 居中；鼠标 / 触控板不变。代价（独立审查在无头 Chrome 触摸仿真里量过）：带子向两侧各伸出 14 px、`z-index: 5`，紧贴边界的元素会被部分遮住——左栏「新建」小按钮的右缘约 7 px、右栏第一个页签文字的左缘约 2 px；6 px 时就各有 3 px，这里是 4 倍。待真机点一下确认不碍事，碍事就收窄到 20 px | `client/styles.css` |
 | AE-4 | 测试与边界 | `tests/client-infra/touch-handle.test.ts`（2，源码钉死）：捕获 / 释放、五个 pointer 属性都在、没有 mouse / touch 的重复处理器、`button !== 0`；`touch-action: none`、coarse 媒体查询、拖拽态样式。变异：去掉 `onLostPointerCapture` → 红（已改回）。**本分支只能在代码层保证这些**；真机触屏（拖动两条分隔线、折叠 / 展开）仍待人在触屏设备上验，用户触屏验过（2026-12-27） | 左列 |
+
+## AH · #25 调研文档挪到 `docs/research/`（2026-12-27；用户决定「调研文档挪走」）
+
+| # | 决定 | 做法 | 依据 |
+|---|---|---|---|
+| AH-1 | 调研与设计分目录：调研放 `docs/research/NNN-标题.md`，设计放 `docs/arch/NNN-标题.md` | `git mv` 005 / 006 / 007 三篇到 `docs/research/`，文件名不变（引用稳定）；标题「设计 00N」改「调研 00N」，文首加位置说明；001 页首索引与附录 C、AB 节、审计报告的路径随之改。CLAUDE.md 文档约定 1–2 补调研目录一句 | `docs/research/`；`CLAUDE.md` 文档约定 |
+| AH-2 | 编号不复用的原则不因挪动而破例 | 005–007 曾是设计编号；挪走后设计编号**也不复用**（下一个设计从 015 起，008–014 已用）。调研自己的编号独立继续（008 起） | `CLAUDE.md` 文档约定 2 |
+| AH-3 | #25 剩余一项：超 500 行的两个文件 | 用户未表态，暂按「记债不豁免」搁置（不另开 issue，#25 保持 open 只为这一项） | `host/turns/index.ts`、`host/backends/claude-stream-json/index.ts` |

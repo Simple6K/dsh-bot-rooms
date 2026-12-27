@@ -1,4 +1,6 @@
-# 设计 005 · 本地 Workspace Team 接入调研
+# 调研 005 · 本地 Workspace Team 接入调研
+
+> 位置：`docs/research/`（2026-12-27 自 `docs/arch/` 挪来，#25 用户决定）。编号 005–007 是它们曾占用的设计编号，挪走后设计编号也**不复用**（下一个设计从 008 起，已有 008–014）。
 
 > 状态：**调研完成，未实现**（2026-12-16）。取证来自本机安装包与运行态；行号以 2026-12-16 的文件为准。
 > 结论先行：**Workspace Team 有可用的「内嵌 agent CLI」**（`workspace-team-agent`，即 Codex CLI 0.148.0），**但客户端本体的本地服务不对外公开**（全部要每次启动的 capability / bearer token）。bot-rooms 应把它当作一个新的**外部 CLI kind** 接入，推荐走 `workspace-team-agent app-server --listen stdio://` 的 JSON-RPC 子进程；**不要**直连正在运行的客户端端口。
