@@ -1,8 +1,10 @@
 /**
- * Design 011 §4.2 ③, the dsh-agent column: a fork is a seeded child of the trunk's agent session — `registry.create` with the trunk's
- * event prefix as `seed` (`buildForkSeed`, `dsh-session`), `meta.parentSession` / `isSeeded` and `inheritedEventCount = boundary + 1`,
- * and NO `parentSource`: the plugin cannot read `persistedEventCount`, and a prefix the parent has not persisted yet is refused by the
- * persistence backend (`session-data/src/data.ts:216`); the child's log is stored whole instead (分歧十). The boundary is the host's own
+ * Design 011 §4.2 ③, the dsh-agent column: a fork is a seeded child of the trunk's agent session — the trunk's event prefix as `seed`
+ * (`buildForkSeed`, `dsh-session`), `parentSession` / `isSeeded` in the child's header and `inheritedEventCount = boundary + 1`, and NO
+ * `parentSource`: the plugin cannot read `persistedEventCount`, and a prefix the parent has not persisted yet is refused by the
+ * persistence backend; the child's log is stored whole instead (分歧十). dsh 0.4 (`DECISIONS.md` AI): the child is `sessionData.create(header,
+ * { seed, inheritedEventCount })` and the agent `registry.createFromData(data, { setup })` — `registry.create` only starts an empty Session
+ * now and refuses a seed. The boundary is the host's own
  * default (`session-controller` `latestCompletedPrefixBoundary`, `commands.ts:74-84`): the latest completed turn, never the one in
  * progress (L21) — a trunk whose first turn is still running has none, and `forkReady` says so before any fork is attempted.
  *
@@ -11,7 +13,7 @@
  * `deliver` returns, or when it is cancelled before one (F1 / 分歧九); `disposeRoom` / `disposeBot` end it with its trunk (L8).
  */
 import { randomUUID } from 'node:crypto'
-import { buildForkSeed, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { buildForkSeed, buildSessionHeader, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { AgentCancelCause, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -21,12 +23,14 @@ import {
 } from '../../ports.ts'
 import type { Log } from '../process.ts'
 import { sessionKey } from '../session-key.ts'
-import { hasCompletedTurn, type AgentRegistryLike } from './shared.ts'
+import { hasCompletedTurn, type AgentRegistryLike, type SessionDataRegistryLike } from './shared.ts'
 import type { AgentSetupLike, Live } from './index.ts'
 
-/** What `index.ts` hands over: its registry accessor, the live table, the scope composer and the turn runner (the trunk's own). */
+/** What `index.ts` hands over: its registry accessors, the live table, the scope composer and the turn runner (the trunk's own). */
 export interface ForkDeps {
   readonly registry: () => AgentRegistryLike
+  /** dsh 0.4: `ctx.sessionData`, which stores the fork's header and seed before `createFromData`. */
+  readonly sessionData: () => SessionDataRegistryLike
   readonly live: Map<string, Live>
   readonly scopeOf: (botId: string, roomId: string | undefined, soul: string) => { readonly setup: AgentSetupLike; setState(state: Live): void }
   readonly runTurn: (state: Live, sink: BackendSink, botId: string, turn: TurnInput, signal: AbortSignal) => Promise<TurnOutput>
@@ -78,16 +82,24 @@ export async function openForkAgent(deps: ForkDeps, trunk: Live, input: BotBacke
   }
   const soul = await deps.readSoul(botId)
   const scope = deps.scopeOf(botId, input.roomId, soul)
+  // dsh 0.4: a 0.3 registry (no `createFromData`) still takes the seed in `create`; retryable, so the turn queues behind the trunk meanwhile.
+  if (registry.createFromData === undefined) throw new BackendOpenError('protocol', true, 'the agent registry cannot start a seeded session (dsh < 0.4): forking is unavailable')
+  const childId = brandString<SessionId>(`bot-rooms-fork-${botId}-${input.roomId ?? 'noroom'}-${randomUUID()}`)
+  let data
+  try {
+    data = await deps.sessionData().create(
+      buildSessionHeader(childId, { ...(trunk.cwd === undefined ? {} : { cwd: trunk.cwd }), parentSession: parent.id, isSeeded: true }),
+      { seed: buildForkSeed(events, boundaryEvent.seq), inheritedEventCount: SessionLogOffset(at + 1) },
+    )
+  } catch (error) {
+    throw new BackendOpenError('config', true, `forking session ${parent.id} failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
   let handle: AgentHandle
   try {
-    handle = await registry.create({
-      sessionId: brandString<SessionId>(`bot-rooms-fork-${botId}-${input.roomId ?? 'noroom'}-${randomUUID()}`),
-      meta: { ...(trunk.cwd === undefined ? {} : { cwd: trunk.cwd }), parentSession: parent.id, isSeeded: true },
-      seed: buildForkSeed(events, boundaryEvent.seq),
-      inheritedEventCount: SessionLogOffset(at + 1),
-      setup: scope.setup,
-    })
+    handle = await registry.createFromData(data, { setup: scope.setup })
   } catch (error) {
+    // The registry closes data it rejected only on its own startup path; a refusal before that leaves the stored child to us.
+    await data.close().catch(() => undefined)
     throw new BackendOpenError('config', true, `forking session ${parent.id} failed: ${error instanceof Error ? error.message : String(error)}`)
   }
   const state: Live = { botId, handle, cwd: trunk.cwd, sink, turnOpId, output: '', lastMemory: trunk.lastMemory }

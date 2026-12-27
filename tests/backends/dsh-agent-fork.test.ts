@@ -1,7 +1,8 @@
 /**
  * dsh-agent backend, design 011 S3 (the dsh-agent column): `canFork` is the trunk's `turnBoundaryOf` verdict (L21: no completed turn →
- * false, nothing is created); a fork is `registry.create` with `meta.parentSession` / `isSeeded`, `inheritedEventCount = boundary + 1` and
- * the real `buildForkSeed` output over the trunk's log up to its latest completed turn (never the one in progress), and NO `parentSource`;
+ * false, nothing is created); a fork (dsh 0.4, `DECISIONS.md` AI) is `sessionData.create(childHeader, { seed, inheritedEventCount })` with
+ * `parentSession` / `isSeeded` in the header, `inheritedEventCount = boundary + 1`, the real `buildForkSeed` output over the trunk's log up
+ * to its latest completed turn (never the one in progress), NO `parentSource`, then `registry.createFromData(data, { setup })`;
  * the fork's id is never reported (N4), its reply lands on its own turn, its agent is disposed when the turn ends or when it is cancelled
  * before one (L9), and `disposeRoom` ends it with its trunk (L8).
  */
@@ -48,10 +49,12 @@ interface Harness {
   readonly logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }>
   readonly handles: FakeHandle[]
   readonly creates: Array<Record<string, unknown>>
+  readonly dataCreates: Array<{ readonly header: { readonly id: string; readonly cwd?: string; readonly parentSession?: string; readonly isSeeded: boolean }; readonly options: Record<string, unknown>; readonly data: { closed: number } }>
   readonly boundaries: Map<string, Record<string, unknown>>
   readonly listeners: Map<string, Array<(...args: unknown[]) => unknown>>
   readonly ctx: unknown
   withBoundaryOf: boolean
+  legacyRegistry: boolean
 }
 
 function harness(): Harness {
@@ -90,16 +93,34 @@ function harness(): Harness {
   }
   const resume = async (): Promise<never> => { throw new Error('not used') }
   // Two registries over one table: the one that can report turn boundaries, and a host whose cannot (design 011 L2: final refusal).
+  // dsh 0.4: the fork's data is stored first, then the agent starts on it; `createFromData` records what it was handed.
+  const dataCreates: Harness['dataCreates'] = []
+  const createFromData = async (data: { header: { id: string } }, options: { setup?: (ctx: typeof agentCtx, agent: FakeHandle['agent']) => void }) => {
+    assert.ok(dataCreates.some((entry) => entry.data === (data as unknown)), 'createFromData is handed what sessionData.create returned')
+    const handle = makeHandle(data.header.id)
+    boundaries.set(data.header.id, NOTHING)
+    await options.setup?.(agentCtx, handle.agent)
+    return handle
+  }
+  const sessionData = {
+    create: async (header: { id: string }, options: Record<string, unknown>) => {
+      const data = { header, closed: 0, close: async () => { data.closed += 1 } }
+      dataCreates.push({ header: header as never, options, data })
+      return data
+    },
+  }
   const registryWith = {
     turnBoundaryOf: (session: { readonly id: string }) => boundaries.get(session.id) ?? NOTHING,
-    create, resume,
+    create, resume, createFromData,
   }
-  const registryWithout = { create, resume }
+  const registryWithout = { create, resume, createFromData }
+  // A dsh 0.3 registry: no `createFromData` (its `create` took the seed) — the fork path must refuse retryably.
+  const registryLegacy = { create, resume, turnBoundaryOf: registryWith.turnBoundaryOf }
   const state: Harness = {
-    logs, handles, creates, boundaries, listeners, withBoundaryOf: true,
+    logs, handles, creates, dataCreates, boundaries, listeners, withBoundaryOf: true, legacyRegistry: false,
     ctx: {
       on: (name: string, listener: (...args: unknown[]) => unknown) => { listeners.set(name, [...(listeners.get(name) ?? []), listener]); return () => undefined },
-      get: (name: string) => (name === 'agents' ? (state.withBoundaryOf ? registryWith : registryWithout) : undefined) as unknown,
+      get: (name: string) => (name === 'agents' ? (state.legacyRegistry ? registryLegacy : state.withBoundaryOf ? registryWith : registryWithout) : name === 'sessionData' ? sessionData : undefined) as unknown,
     },
   }
   return state
@@ -154,7 +175,7 @@ describe('dsh-agent backend · forks (design 011 S3)', () => {
     }
   })
 
-  it('a fork: registry.create with parentSession / isSeeded / inheritedEventCount = boundary + 1 and the real buildForkSeed over the completed prefix, no parentSource, the trunk cwd; the id is never reported; the reply is the fork turn\'s; the agent is disposed after the turn', async () => {
+  it('a fork: sessionData.create with parentSession / isSeeded / inheritedEventCount = boundary + 1 and the real buildForkSeed over the completed prefix, no parentSource, the trunk cwd, then createFromData; the id is never reported; the reply is the fork turn\'s; the agent is disposed after the turn', async () => {
     const h = harness()
     const sessions: string[] = []
     const backend = createDshAgentBackend({ ctx: h.ctx as never, readSoul: async () => 'You are Ada.', readMemory: async () => '', knownSession: () => undefined, onSession: (_botId, _roomId, id) => { sessions.push(id) }, log: (event, data) => { h.logs.push({ event, data }) } })
@@ -165,20 +186,24 @@ describe('dsh-agent backend · forks (design 011 S3)', () => {
       const forkSink: BackendSink = { onStatus: () => undefined, onApproval: async () => 'unavailable', onProgress: async () => undefined }
       const fork = await backend.open({ bot: botOf('bot_1'), roomId: 'room_1', cwd: '/repos/alpha', fork: { turnOpId: 'op_fork' } }, forkSink)
 
-      assert.equal(h.creates.length, 2, 'one create for the fork (the first was the trunk\'s)')
-      const create = h.creates[1] as { sessionId: string; meta: Record<string, unknown>; inheritedEventCount: number; seed: SessionEvent[]; parentSource?: unknown }
-      assert.equal(create.meta.cwd, '/repos/alpha', 'N5: the fork runs on the trunk cwd')
-      assert.equal(create.meta.parentSession, trunk.agent.session.id)
-      assert.equal(create.meta.isSeeded, true)
-      assert.equal(create.inheritedEventCount, 4, 'boundary (seq 3, the first turn/end) + 1')
-      assert.equal('parentSource' in create, false, 'no parentSource: the plugin cannot read persistedEventCount (分歧十)')
-      assert.match(create.sessionId, /^bot-rooms-fork-bot_1-room_1-/u)
-      assert.notEqual(create.sessionId, trunk.agent.session.id)
+      assert.equal(h.creates.length, 1, 'the agent registry saw one plain create (the trunk\'s); the fork went through createFromData')
+      assert.equal(h.dataCreates.length, 1, 'one stored child for the fork')
+      const create = h.dataCreates[0]!
+      assert.equal(create.header.cwd, '/repos/alpha', 'N5: the fork runs on the trunk cwd')
+      assert.equal(create.header.parentSession, trunk.agent.session.id)
+      assert.equal(create.header.isSeeded, true)
+      assert.equal(create.options.inheritedEventCount, 4, 'boundary (seq 3, the first turn/end) + 1')
+      assert.equal('parentSource' in create.options, false, 'no parentSource: the plugin cannot read persistedEventCount (分歧十)')
+      assert.match(create.header.id, /^bot-rooms-fork-bot_1-room_1-/u)
+      assert.notEqual(create.header.id, trunk.agent.session.id)
+      assert.equal(h.handles[1]?.agent.session.id, create.header.id, 'createFromData started the agent on the stored child')
+      assert.equal(create.data.closed, 0, 'the stored child is the agent\'s now; nobody closed it')
       // The real `buildForkSeed`: the prefix through the boundary, then the inherited marker — no closers for a balanced prefix.
-      assert.deepEqual(create.seed.map((entry) => entry.seq), [0, 1, 2, 3, 4])
-      assert.deepEqual(create.seed.slice(0, 4).map((entry) => entry.type), ['turn/start', 'step/start', 'step/end', 'turn/end'])
-      assert.equal(create.seed[4]?.type, 'session/end-seed')
-      assert.deepEqual(create.seed[4]?.data, { inherited: true })
+      const seed = create.options.seed as SessionEvent[]
+      assert.deepEqual(seed.map((entry) => entry.seq), [0, 1, 2, 3, 4])
+      assert.deepEqual(seed.slice(0, 4).map((entry) => entry.type), ['turn/start', 'step/start', 'step/end', 'turn/end'])
+      assert.equal(seed[4]?.type, 'session/end-seed')
+      assert.deepEqual(seed[4]?.data, { inherited: true })
       assert.deepEqual(sessions, [trunk.agent.session.id], 'N4: the fork id is never reported through onSession')
       assert.ok(h.logs.some((entry) => entry.event === 'backend.fork' && entry.data.turnOpId === 'op_fork' && entry.data.boundary === 3))
       const forkHandle = h.handles[1] as FakeHandle
@@ -211,6 +236,17 @@ describe('dsh-agent backend · forks (design 011 S3)', () => {
         return true
       })
       assert.equal(h.creates.length, 1, 'nothing was created for a refused fork')
+      assert.equal(h.dataCreates.length, 0, 'nothing was stored for a refused fork')
+      // A dsh 0.3 registry (no createFromData): retryable refusal, nothing stored — the turn queues behind the trunk meanwhile.
+      h.legacyRegistry = true
+      h.boundaries.set((h.handles[0] as FakeHandle).agent.session.id, OPEN_SECOND)
+      await assert.rejects(backend.open({ bot: botOf('bot_1'), roomId: 'room_1', cwd: '/repos/alpha', fork: { turnOpId: 'op_fork' } }, sink), (error: unknown) => {
+        assert.ok(error instanceof BackendOpenError && error.retryable === true)
+        assert.match(error.message, /cannot start a seeded session/u)
+        return true
+      })
+      assert.equal(h.dataCreates.length, 0)
+      h.legacyRegistry = false
       h.withBoundaryOf = false
       await assert.rejects(backend.open({ bot: botOf('bot_1'), roomId: 'room_1', cwd: '/repos/alpha', fork: { turnOpId: 'op_fork' } }, sink), (error: unknown) => {
         assert.ok(error instanceof BackendOpenError && error.retryable === false)

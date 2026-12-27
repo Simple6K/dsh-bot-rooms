@@ -5,12 +5,19 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle, TurnBoundaryProjection } from '@deepseek-ai/dsh-agent'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader } from '@deepseek-ai/dsh-session'
+import type { SessionData, SessionDataCreateOptions } from '@deepseek-ai/dsh-session-data'
 
 /** `ctx.agents` as used here (`packages/core/agent/src/index.ts:455,474`). */
 export interface AgentRegistryLike {
   create(options: Parameters<Context['agents']['create']>[0]): Promise<AgentHandle>
   resume(options: Parameters<Context['agents']['resume']>[0]): Promise<AgentHandle>
+  /**
+   * dsh 0.4 (2026-12-28, `DECISIONS.md` AI): `create` starts an empty Session only and refuses a seed; a seeded child — our fork —
+   * is data the `sessionData` service stores first (`SessionDataRegistryLike`), then handed here. Absent on a 0.3 registry, which
+   * still takes the seed in `create` (the fork path then refuses retryably: the host predates the migration).
+   */
+  createFromData?(data: SessionData, options: Parameters<Context['agents']['createFromData']>[1]): Promise<AgentHandle>
   /**
    * Design 011 分歧十 / L21: the turn and step positions of a live Session (`AgentRegistry.turnBoundaryOf`) — what says whether the trunk
    * has a completed turn to fork from. Optional so a registry double without it still serves the trunk path (it then never forks).
@@ -59,4 +66,9 @@ export function isNoModelSelection(failure: AgentFailure): boolean {
 /** Failures a route pick can cure: no credential on the default route, or no selection at all. */
 export function needsRoutePick(failure: AgentFailure): boolean {
   return isMissingCredential(failure) || isNoModelSelection(failure)
+}
+
+/** `ctx.sessionData` as the fork path uses it (dsh 0.4): it stores the child's header and seed; `create` without `parentSource` stores the child's log whole (分歧十 kept). */
+export interface SessionDataRegistryLike {
+  create(header: SessionHeader, options: SessionDataCreateOptions): Promise<SessionData>
 }
