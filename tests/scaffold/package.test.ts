@@ -50,10 +50,11 @@ test('engines pin the dsh range and the Node floor', () => {
 test('better-sidebar is declared as the hard-dependency peer', () => {
   // Two alternatives because node-semver only lets a prerelease satisfy a comparator with the same
   // `major.minor.patch` that itself carries a tag: 0.33.x (dsh rc.5) and 0.34.0-alpha.x (dsh alpha).
-  // 0.34.1 (dsh 0.3.0-rc.x) needs no second alternative; 0.35.x is untested and stays out.
-  assert.equal(pkg.peerDependencies['dsh-better-sidebar'], '>=0.33.0 <0.35 || >=0.34.0-0 <0.35')
-  // 0.36.0 is the newest; every published version still declares `dsh <0.4.0`, and the dsh 0.4.0-rc.1 app loads 0.34.1 (prereleases included).
-  assert.equal(pkg.devDependencies['dsh-better-sidebar'], '0.34.1', 'typecheck against the build the real dsh 0.3.0-rc.1 / 0.4.0-rc.1 loads')
+  // 0.34.1 (dsh 0.3.0-rc.x) needs no second alternative; 0.35.x / 0.36.0 are untested and stay out.
+  // The third alternative is the dsh 0.4 line's own build: 0.37.0 (2026-12-27) declares `dsh >=0.4.0-rc.1 <0.5.0`.
+  assert.equal(pkg.peerDependencies['dsh-better-sidebar'], '>=0.33.0 <0.35 || >=0.34.0-0 <0.35 || >=0.37.0 <0.5.0')
+  // Typecheck against the build the dsh 0.4.0-rc.1 app pairs with; 0.34.1 (dsh 0.3.x) still loads there through includePrerelease.
+  assert.equal(pkg.devDependencies['dsh-better-sidebar'], '0.37.0', 'typecheck against the build the real dsh 0.4.0-rc.1 loads')
   assert.ok('@deepseek-ai/cordis' in pkg.peerDependencies, 'cordis is both a peer and a dev dependency')
 })
 

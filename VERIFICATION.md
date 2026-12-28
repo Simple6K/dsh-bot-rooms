@@ -1072,8 +1072,8 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 | 范围 | 结果 |
 |---|---|
-| 范围评估 | dsh 用 `satisfies(runtime, range, { includePrerelease: true })`：`0.4.0-rc.1` 满足旧的 `<0.4.0`，插件与 better-sidebar 0.34.1 在 0.4 应用上**能加载**，但此前没在 0.4 上验过 |
-| 类型层 | 全部 `@deepseek-ai/*` 换 0.4.0-rc.1（cordis 4.3.0、schemastery 3.21.0）后 typecheck 只报一处：`create` 的 `meta` 不再有 `isSeeded` |
+| 范围评估 | dsh 用 `satisfies(runtime, range, { includePrerelease: true })`：`0.4.0-rc.1` 满足旧的 `<0.4.0`，插件与 better-sidebar 0.34.1 在 0.4 应用上**能加载**，但此前没在 0.4 上验过。better-sidebar 0.37.0（2026-12-27，`dsh >=0.4.0-rc.1 <0.5.0`）是 0.4 线自己的版本：开发依赖与 peer 范围已加进它（AI-3），client 半区对它 typecheck 0 错误 |
+| 类型层 | 全部 `@deepseek-ai/*` 换 0.4.0-rc.1（cordis 4.3.0、schemastery 3.21.0）与 better-sidebar 0.37.0 后 typecheck 只报一处：`create` 的 `meta` 不再有 `isSeeded` |
 | 运行层 | `ctx.agents.create()` 拒绝任何 seed——dsh-agent 分叉在 0.4 上会失败（可重试、回合排队）。已迁移到 `sessionData.create` + `createFromData`（`DECISIONS.md` AI） |
 | 逐包审计（我们调用的面） | webserver：不变。user-approval：瀑布不变，新增 `agent/paused` / `resumed` 事件。dsh-agent：handle 方法与 `agent/error` 不变；`agent/request-error` → `request-finish`、`registry.register` 删除、`workspace/session-stop` 载荷改——插件都不用。客户端原语：只有加法。locale / renderer / theme：无代码变化。存储栈：未升版 |
 | 自动化 | typecheck 0、build 过、非真实全量 1132/1132（对 0.4 包）；`tests/backends/dsh-agent-fork.test.ts` 5 条含 0.3 注册表的降级路径 |
@@ -1082,7 +1082,8 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 
 应用已是 0.4.0-rc.1；`lib/` 是本分支的构建。
 
-- 插件照常加载：左栏「机器人房间」在，房间 / bot / 帖子都在（证明 0.4 运行时上新范围 `<0.5.0` 与依赖都对）。
+- 先看桌面 profile 的 `dsh-better-sidebar` 版本（`~/.dsh/profiles/desktop/package.json`）：换成 0.37.0 后再验；若仍是 0.34.1 也能加载，记下这一点。
+- 插件照常加载：左栏「机器人房间」在，房间 / bot / 帖子都在，右栏「Bot 工单」「成员」两个 tab 都在（证明 0.4 运行时上新范围 `<0.5.0`、依赖与 better-sidebar 0.37.0 的 `registerTab` 都对）。
 - 一个 ccb-dev bot 回合一轮、一个 dsh-agent bot 回合一轮：都正常回答（dsh-agent 走的是 `create` / `resume` 的空会话路径，未改）。
 - **分叉**：dsh-agent bot 的首轮回答完后，立刻连发两条 @ 它——第二条应带「分叉 1」徽标并行回答，而不是排队（这是本次迁移的路径；若显示「排队中（后端不支持分叉）」说明运行时的 `ctx.sessionData` 没读到，告诉我日志里的 `backend.*` 行）。
 - `DSH_BOT_ROOMS_DEBUG=1` 启动时日志里没有 `AGENT_INVALID_OPTIONS`。

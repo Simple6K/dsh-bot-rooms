@@ -73,8 +73,8 @@ importers:
         specifier: ~19.3.2
         version: 19.3.3
       dsh-better-sidebar:
-        specifier: 0.34.1
-        version: 0.34.1(7eb40db6c05892b8c205ad95f1a39b82)
+        specifier: 0.37.0
+        version: 0.37.0(7eb40db6c05892b8c205ad95f1a39b82)
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -814,28 +814,28 @@ packages:
     resolution: {integrity: sha512-2sJGJTaXIIaR1w4iJSNoN0hnMY7Gpc/n8D4qSCJw8QqFWXf7cuAgnEHxBpweaVcPevC2l3KpjYCx3NypQQgaJg==}
     engines: {node: '>= 0.8', npm: 1.2.8000 || >= 1.4.16}
 
-  dsh-better-sidebar@0.34.1:
-    resolution: {integrity: sha512-4GUxzJPODZSE90sA3CU3CjwzZYNMwbNI65408pe8l0tOv7eu+L10FQ+N1uQNyWI5nhK7RjBjfVnRDjOIesy74w==}
-    engines: {dsh: '>=0.3.0-rc.1 <0.4.0', node: '>=20'}
+  dsh-better-sidebar@0.37.0:
+    resolution: {integrity: sha512-075mhJt7zeXyOoms9l2d2UDyhLfHEs9SQ1VceZkiX7rCHEFm/kNqoorRXJkxOqkelliyGpFHai5yt2tqN5fR3w==}
+    engines: {dsh: '>=0.4.0-rc.1 <0.5.0', node: ^24.22.3 || >=26.13.1}
     peerDependencies:
-      '@deepseek-ai/cordis': ^4.2.0
-      '@deepseek-ai/dsh-agent': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-client-locale': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-client-ui-conversation': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-client-ui-input-trigger': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-client-ui-primitives': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-client-ui-settings': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-client-ui-sidebar-right': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-client-ui-slots': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-host-webserver': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-llm': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-session': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-settings': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-subagent': ^0.3.0-rc.1
-      '@deepseek-ai/dsh-tools': ^0.3.0-rc.1
-      '@deepseek-ai/schemastery': '>=3.20.0 <4'
-      react: ^18.2.0
-      react-dom: ^18.2.0
+      '@deepseek-ai/cordis': ^4.3.0
+      '@deepseek-ai/dsh-agent': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-client-locale': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-client-ui-conversation': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-client-ui-input-trigger': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-client-ui-primitives': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-client-ui-settings': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-client-ui-sidebar-right': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-client-ui-slots': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-host-webserver': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-llm': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-session': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-settings': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-subagent': ^0.4.0-rc.1
+      '@deepseek-ai/dsh-tools': ^0.4.0-rc.1
+      '@deepseek-ai/schemastery': '>=3.21.0 <4'
+      react: ^18.2.0 || ^19.0.0
+      react-dom: ^18.2.0 || ^19.0.0
     peerDependenciesMeta:
       '@deepseek-ai/dsh-client-ui-sidebar-right':
         optional: true
@@ -1734,7 +1734,7 @@ snapshots:
 
   destroy@1.2.0: {}
 
-  dsh-better-sidebar@0.34.1(7eb40db6c05892b8c205ad95f1a39b82):
+  dsh-better-sidebar@0.37.0(7eb40db6c05892b8c205ad95f1a39b82):
     dependencies:
       '@deepseek-ai/cordis': 4.3.0(@deepseek-ai/cordis-plugin-include@1.2.0)(@deepseek-ai/cordis-plugin-loader@1.2.0)
       '@deepseek-ai/dsh-agent': 0.4.0-rc.1(c4e07e30eb1d8f897e16bf28b07035cb)
