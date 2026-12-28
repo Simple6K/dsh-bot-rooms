@@ -9,7 +9,7 @@ import { UNIT_NAME_RE, defineStorageDomain, storageTable } from '../../host/stor
 import {
   AllowlistRecordSchema, BackendRecordSchema, BotRecordSchema, CommandRecordSchema, DispatchRecordSchema, ItemRecordSchema,
   MailRecordSchema, PostChunkRecordSchema, RoomRecordSchema, TurnRecordSchema, assertSafeKey, chunkKey, parseChunkKey, toBot, toDispatch, toPost,
-  toRoom, toTurn, turnKey,
+  toRoom, toTurn, turnKey, turnOperationIdOf,
 } from '../../host/storage/records.ts'
 import { STORAGE_DOMAIN_NAME, STORAGE_TABLES, botRoomsSpec } from '../../host/storage/spec.ts'
 import { z } from 'zod'
@@ -264,6 +264,9 @@ test('record keys are path segments: chunk keys round-trip, operation ids lose t
   assert.equal(parseChunkKey('nocolon'), undefined)
   assert.equal(turnKey('turn:p1:b1'), 'turn__p1__b1')
   assert.equal(turnKey('turn:mail:m1'), 'turn__mail__m1')
+  assert.equal(turnOperationIdOf('turn__p1__b1'), 'turn:p1:b1', 'the inverse, for the storage change that leaves the layer (#36)')
+  assert.equal(turnOperationIdOf('turn__mail__m1'), 'turn:mail:m1')
+  assert.equal(turnOperationIdOf('bot_1'), 'bot_1', 'not a turns key: unchanged')
   assert.throws(() => assertSafeKey('turns', 'turn:p1:b1'), /path-safe/)
   assert.equal(assertSafeKey('turns', 'turn__p1__b1'), 'turn__p1__b1')
 })

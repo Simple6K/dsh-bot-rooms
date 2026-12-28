@@ -1065,3 +1065,41 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 拖动中用另一根手指点一下屏幕 / 弹出系统对话框：拖拽结束后不再「粘手」（下一次触摸不会继续拖）。
 - 紧贴两条分隔线的控件仍点得到：左栏「新建房间 / 新建 Bot」小按钮的右缘、右栏第一个页签的左缘（粗指针下命中带各伸出 14 px，审查在无头仿真里量到部分遮挡）。
 - 鼠标 / 触控板行为不变。
+
+## dsh 0.4.0-rc.1 · 兼容审计与迁移（2026-12-28；**真机待用户 ⌘Q 后验**）
+
+### 做了什么
+
+| 范围 | 结果 |
+|---|---|
+| 范围评估 | dsh 用 `satisfies(runtime, range, { includePrerelease: true })`：`0.4.0-rc.1` 满足旧的 `<0.4.0`，插件与 better-sidebar 0.34.1 在 0.4 应用上**能加载**，但此前没在 0.4 上验过。better-sidebar 0.37.0（2026-12-27，`dsh >=0.4.0-rc.1 <0.5.0`）是 0.4 线自己的版本：开发依赖与 peer 范围已加进它（AI-3），client 半区对它 typecheck 0 错误 |
+| 类型层 | 全部 `@deepseek-ai/*` 换 0.4.0-rc.1（cordis 4.3.0、schemastery 3.21.0）与 better-sidebar 0.37.0 后 typecheck 只报一处：`create` 的 `meta` 不再有 `isSeeded` |
+| 运行层 | `ctx.agents.create()` 拒绝任何 seed——dsh-agent 分叉在 0.4 上会失败（可重试、回合排队）。已迁移到 `sessionData.create` + `createFromData`（`DECISIONS.md` AI） |
+| 逐包审计（我们调用的面） | webserver：不变。user-approval：瀑布不变，新增 `agent/paused` / `resumed` 事件。dsh-agent：handle 方法与 `agent/error` 不变；`agent/request-error` → `request-finish`、`registry.register` 删除、`workspace/session-stop` 载荷改——插件都不用。客户端原语：只有加法。locale / renderer / theme：无代码变化。存储栈：未升版 |
+| 自动化 | typecheck 0、build 过、非真实全量 1132/1132（对 0.4 包）；`tests/backends/dsh-agent-fork.test.ts` 5 条含 0.3 注册表的降级路径 |
+
+### 待用户在真实客户端验证（**主机改动，⌘Q 重开后**）
+
+应用已是 0.4.0-rc.1；`lib/` 是本分支的构建。
+
+- 先看桌面 profile 的 `dsh-better-sidebar` 版本（`~/.dsh/profiles/desktop/package.json`）：换成 0.37.0 后再验；若仍是 0.34.1 也能加载，记下这一点。
+- 插件照常加载：左栏「机器人房间」在，房间 / bot / 帖子都在，右栏「Bot 工单」「成员」两个 tab 都在（证明 0.4 运行时上新范围 `<0.5.0`、依赖与 better-sidebar 0.37.0 的 `registerTab` 都对）。
+- 一个 ccb-dev bot 回合一轮、一个 dsh-agent bot 回合一轮：都正常回答（dsh-agent 走的是 `create` / `resume` 的空会话路径，未改）。
+- **分叉**：dsh-agent bot 的首轮回答完后，立刻连发两条 @ 它——第二条应带「分叉 1」徽标并行回答，而不是排队（这是本次迁移的路径；若显示「排队中（后端不支持分叉）」说明运行时的 `ctx.sessionData` 没读到，告诉我日志里的 `backend.*` 行）。
+- `DSH_BOT_ROOMS_DEBUG=1` 启动时日志里没有 `AGENT_INVALID_OPTIONS`。
+
+### 真机结果（2026-12-28，桌面 0.4.0-rc.1，网页端经 ego lite 驱动；房间「机器人的迭代优化」）
+
+| 项 | 结果 |
+|---|---|
+| 加载 | ✅ 「机器人房间」在左栏全局面板；右栏「Bot 工单」「设置」两个 tab 在——桌面 profile 的 better-sidebar 仍是 **0.34.1**，在 0.4 上靠 includePrerelease 加载 |
+| ccb-dev 一轮 / dsh-agent 一轮 | ✅ 各一次正常回答（6 s / 2 s） |
+| 分叉（第一轮，`forkReady` 修复前） | ❌ SSE 看板：第二条 @ `reserved q=trunk-busy` 直到主线 done，再作为主线投递（不带 `fork`）；根因见 `DECISIONS.md` AJ |
+| 分叉（第二轮，`forkReady` 修复后，⌘Q） | ✅ 主线 `sleep 20` 运行中第二条 @ 在 1 s 内 `delivered fork=1`，与主线并行（主线 +23 s done，分叉 +20 s done），两条回复都落地；看板推送到 `done` 都带 `fork: 1` |
+| 「分叉 1」徽标 | ❌→ 修复：看板有 `fork`、页面没有徽标——回合回填重建条目时丢掉（#35，AJ-3）；`trunk-busy` 的行同样显示「思考中」而非「排队中」。复验见下 |
+| 同一回合无限回填 | ❌→ 修复：`resource?kind=turn&id=turn__…` 上百次（#36，AJ-4）。复验见下 |
+| `AGENT_INVALID_OPTIONS` | 未开 `DSH_BOT_ROOMS_DEBUG=1`，日志不可得；分叉路径（唯一会触发它的地方）已实跑成功 |
+
+复验（#35 / #36 修复后，⌘Q，同一房间同一方法）：SSE 的 turn 变更事件 id 两种形式都已是 `turn:帖:bot`；主线 `sleep 18` 运行中第二条 @ 0.1 s 内 `delivered fork=1`；页面上运行中的分叉行与完成摘要都带「分叉 1」（`[data-bot-rooms-fork]` = `["分叉 1"]`）；两回合合计 `resource?kind=turn` 回填 8 次（每回合每次存储写入 1 次，按解码后的 id），不再有同 id 上百次的重复。「排队中」文案这次没撞到（分叉即时发生），由 `tests/client-infra/store-reducer.test.ts` 的回填断言覆盖。
+
+分支上的自动化（修复后）：typecheck 0；非真实全量 1131/1132 ×2，红的是 `tests/backends/claude-stream-json-fork.test.ts` 的计时器计数用例（单跑 3/3 绿；浏览器与 dsh 同时在跑时的负载所致，文件不在本分支 diff 内）。

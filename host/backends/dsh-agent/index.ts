@@ -44,7 +44,7 @@ import {
 import { sessionKey } from '../session-key.ts'
 import { activityEventsOf, reportActivity } from './activity.ts'
 import type { AgentFailure, AgentRegistryLike, EventSource } from './shared.ts'
-import { hasCompletedTurn, needsRoutePick } from './shared.ts'
+import { hasCompletedTurn, needsRoutePick, type SessionDataRegistryLike } from './shared.ts'
 import { openForkAgent } from './fork.ts'
 import { openWorkerAgent, type WorkerEntry } from './worker.ts'
 
@@ -169,6 +169,12 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
     const registry = ctx.get('agents') as AgentRegistryLike | undefined
     if (registry === undefined) throw new BackendOpenError('no-factory', false, 'ctx.agents is not available (load an agent-loop plugin)')
     return registry
+  }
+  /** dsh 0.4: the fork's seeded child is stored by `ctx.sessionData` before the agent starts on it (`./fork.ts`). */
+  const sessionDataRegistry = (): SessionDataRegistryLike => {
+    const service = ctx.get('sessionData') as SessionDataRegistryLike | undefined
+    if (service === undefined) throw new BackendOpenError('no-factory', false, 'ctx.sessionData is not available (load a session-data plugin)')
+    return service
   }
 
   /**
@@ -376,7 +382,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
         if (trunk === undefined) throw new BackendOpenError('config', false, `bot ${botId} has no live agent session in room ${input.roomId ?? '(none)'} to fork`)
         // L20: a fork runs on the trunk's cwd (N5) — the seed is the trunk's transcript, the directory belongs to it.
         if (input.cwd !== undefined && input.cwd !== trunk.cwd) throw new BackendOpenError('config', false, `a fork of bot ${botId} must run on the trunk session's cwd ${String(trunk.cwd)}, not ${input.cwd}`)
-        return await openForkAgent({ registry: agentRegistry, live, scopeOf, runTurn, log, readSoul: (id) => options.readSoul(id) }, trunk, input, sink, input.fork.turnOpId)
+        return await openForkAgent({ registry: agentRegistry, sessionData: sessionDataRegistry, live, scopeOf, runTurn, log, readSoul: (id) => options.readSoul(id) }, trunk, input, sink, input.fork.turnOpId)
       }
       const state = await openSession(botId, input, sink)
       return {
@@ -404,8 +410,11 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       const state = live.get(sessionKey(botId, roomId))
       if (state === undefined) return false
       try {
-        const boundaryOf = agentRegistry().turnBoundaryOf
-        return boundaryOf !== undefined && hasCompletedTurn(boundaryOf(state.handle.agent.session))
+        // A prototype method of the real registry (`this.turnBoundaryProjectionHandle`): unbound it throws, and the
+        // real-machine trunk then always read `trunk-busy` (first dsh 0.4 real-machine fork check, 2026-12-28).
+        const registry = agentRegistry()
+        const boundaryOf = registry.turnBoundaryOf
+        return boundaryOf !== undefined && hasCompletedTurn(boundaryOf.call(registry, state.handle.agent.session))
       } catch (error) {
         log('backend.forkReadyFailed', { botId, roomId, reason: String(error) })
         return false

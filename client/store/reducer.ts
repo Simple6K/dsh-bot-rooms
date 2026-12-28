@@ -297,7 +297,11 @@ function boardEntryOf(turn: TurnDto, previous: TurnBoardEntryDto | undefined): T
     state: turn.state,
     ...(turn.trigger.kind === 'post' ? { postId: turn.trigger.postId } : {}),
     since: turn.updatedAt,
+    // Design 011 N3 / F7: `fork` and `queuedReason` live in the board memory only (never on a TurnDto), like the ring —
+    // a refetch that dropped them lost the 「分叉 n」 badge and turned a queued row into 「思考中」 (#35).
     ...(previous?.activity === undefined ? {} : { activity: previous.activity }),
+    ...(previous?.fork === undefined ? {} : { fork: previous.fork }),
+    ...(previous?.queuedReason === undefined ? {} : { queuedReason: previous.queuedReason }),
   }
 }
 

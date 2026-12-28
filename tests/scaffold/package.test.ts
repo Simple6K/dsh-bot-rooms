@@ -39,8 +39,9 @@ test('manifest declares the web client half with a ./client export', () => {
 
 test('engines pin the dsh range and the Node floor', () => {
   // dsh checks this range alone, with prereleases included (`app-boot/src/plugin-compatibility.ts`). It covers
-  // 0.2.3-alpha.4 and the 0.3 line (0.3.0-rc.1 and 0.3.0 itself): both were run on a real dsh with this plugin.
-  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.3 <0.4.0')
+  // 0.2.3-alpha.4, the 0.3 line (0.3.0-rc.1 and 0.3.0 itself) and the 0.4 line (0.4.0-rc.1, 2026-12-28: typecheck and the
+  // suite against its packages; the real-machine check is `VERIFICATION.md`「dsh 0.4.0-rc.1」).
+  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.3 <0.5.0')
   assert.equal(pkg.engines.node, '>=24.22.3')
   // dsh only reads the dsh-* peers when engines.dsh is absent; they say the same thing so the two cannot drift apart.
   for (const name of ['@deepseek-ai/dsh-brand', '@deepseek-ai/dsh-host-webserver', '@deepseek-ai/dsh-llm']) assert.equal(pkg.peerDependencies[name], pkg.engines.dsh, name)
@@ -49,11 +50,38 @@ test('engines pin the dsh range and the Node floor', () => {
 test('better-sidebar is declared as the hard-dependency peer', () => {
   // Two alternatives because node-semver only lets a prerelease satisfy a comparator with the same
   // `major.minor.patch` that itself carries a tag: 0.33.x (dsh rc.5) and 0.34.0-alpha.x (dsh alpha).
-  // 0.34.1 (dsh 0.3.0-rc.x) needs no second alternative; 0.35.x is untested and stays out.
-  assert.equal(pkg.peerDependencies['dsh-better-sidebar'], '>=0.33.0 <0.35 || >=0.34.0-0 <0.35')
-  assert.equal(pkg.devDependencies['dsh-better-sidebar'], '0.34.1', 'typecheck against the build the real dsh 0.3.0-rc.1 loads')
+  // 0.34.1 (dsh 0.3.0-rc.x) needs no second alternative; 0.35.x / 0.36.0 are untested and stay out.
+  // The third alternative is the dsh 0.4 line's own build: 0.37.0 (2026-12-27) declares `dsh >=0.4.0-rc.1 <0.5.0`.
+  // Its ceiling is the sidebar's own line (`<0.38`), not dsh's: a range is on the sidebar's version, where 0.37 > 0.5.
+  const range = '>=0.33.0 <0.35 || >=0.34.0-0 <0.35 || >=0.37.0 <0.38'
+  assert.equal(pkg.peerDependencies['dsh-better-sidebar'], range)
+  assert.ok(inRange('0.33.0', range) && inRange('0.34.0-alpha.4', range) && inRange('0.34.1', range) && inRange('0.37.0', range), 'every paired build is admitted')
+  assert.ok(!inRange('0.35.1', range) && !inRange('0.36.0', range) && !inRange('0.38.0', range), 'untested lines stay out')
+  // Typecheck against the build the dsh 0.4.0-rc.1 app pairs with; 0.34.1 (dsh 0.3.x) still loads there through includePrerelease.
+  assert.equal(pkg.devDependencies['dsh-better-sidebar'], '0.37.0', 'typecheck against the build the real dsh 0.4.0-rc.1 loads')
+  assert.ok(inRange(pkg.devDependencies['dsh-better-sidebar']!, range), 'the pinned dev dependency satisfies the peer range')
   assert.ok('@deepseek-ai/cordis' in pkg.peerDependencies, 'cordis is both a peer and a dev dependency')
 })
+
+/** `>=a <b || >=c <d` over the numeric dotted part only (every bound here is a plain release); an alternative whose floor is not below its ceiling admits nothing. */
+function inRange(version: string, range: string): boolean {
+  const tuples = (value: string): number[] => value.split('-')[0]!.split('.').map(Number)
+  const compare = (a: number[], b: number[]): number => {
+    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+      const difference = (a[index] ?? 0) - (b[index] ?? 0)
+      if (difference !== 0) return difference
+    }
+    return 0
+  }
+  const actual = tuples(version)
+  return range.split(' || ').some((alternative) => {
+    const bounds = /^>=(\S+) <(\S+)$/u.exec(alternative.trim())
+    assert.ok(bounds, `alternative "${alternative}" is not a >=floor <ceiling pair`)
+    const floor = tuples(bounds[1]!), ceiling = tuples(bounds[2]!)
+    assert.ok(compare(floor, ceiling) < 0, `alternative "${alternative}" admits nothing: its floor is not below its ceiling`)
+    return compare(actual, floor) >= 0 && compare(actual, ceiling) < 0
+  })
+}
 
 test('the bundle layer inserts one root row under the bare package name', () => {
   assert.match(patch, /- insert:\n\s+- id: bot-rooms\n\s+name: dsh-bot-rooms\n/u)
