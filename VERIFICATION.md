@@ -1087,3 +1087,17 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 一个 ccb-dev bot 回合一轮、一个 dsh-agent bot 回合一轮：都正常回答（dsh-agent 走的是 `create` / `resume` 的空会话路径，未改）。
 - **分叉**：dsh-agent bot 的首轮回答完后，立刻连发两条 @ 它——第二条应带「分叉 1」徽标并行回答，而不是排队（这是本次迁移的路径；若显示「排队中（后端不支持分叉）」说明运行时的 `ctx.sessionData` 没读到，告诉我日志里的 `backend.*` 行）。
 - `DSH_BOT_ROOMS_DEBUG=1` 启动时日志里没有 `AGENT_INVALID_OPTIONS`。
+
+### 真机结果（2026-12-28，桌面 0.4.0-rc.1，网页端经 ego lite 驱动；房间「机器人的迭代优化」）
+
+| 项 | 结果 |
+|---|---|
+| 加载 | ✅ 「机器人房间」在左栏全局面板；右栏「Bot 工单」「设置」两个 tab 在——桌面 profile 的 better-sidebar 仍是 **0.34.1**，在 0.4 上靠 includePrerelease 加载 |
+| ccb-dev 一轮 / dsh-agent 一轮 | ✅ 各一次正常回答（6 s / 2 s） |
+| 分叉（第一轮，`forkReady` 修复前） | ❌ SSE 看板：第二条 @ `reserved q=trunk-busy` 直到主线 done，再作为主线投递（不带 `fork`）；根因见 `DECISIONS.md` AJ |
+| 分叉（第二轮，`forkReady` 修复后，⌘Q） | ✅ 主线 `sleep 20` 运行中第二条 @ 在 1 s 内 `delivered fork=1`，与主线并行（主线 +23 s done，分叉 +20 s done），两条回复都落地；看板推送到 `done` 都带 `fork: 1` |
+| 「分叉 1」徽标 | ❌ 看板有 `fork`、页面没有徽标：回合回填重建条目时丢掉（#35）；`trunk-busy` 的行同样显示「思考中」而非「排队中」 |
+| 同一回合无限回填 | ❌ `resource?kind=turn&id=turn__…` 上百次（#36） |
+| `AGENT_INVALID_OPTIONS` | 未开 `DSH_BOT_ROOMS_DEBUG=1`，日志不可得；分叉路径（唯一会触发它的地方）已实跑成功 |
+
+分支上的自动化（修复后）：typecheck 0；非真实全量 1131/1132 ×2，红的是 `tests/backends/claude-stream-json-fork.test.ts` 的计时器计数用例（单跑 3/3 绿；浏览器与 dsh 同时在跑时的负载所致，文件不在本分支 diff 内）。
