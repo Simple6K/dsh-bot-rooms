@@ -1,6 +1,6 @@
 /**
  * The backend selector of a bot (decision 4 「bot 只绑 agent」 — never a model): one option per agent
- * kind (`AGENT_KIND_LIST`), in a fixed order — the built-in dsh agent loop, Claude Code, CCB Dev,
+ * kind (`AGENT_KIND_LIST`), in a fixed order — the built-in dsh agent loop, Codex, Claude Code, CCB Dev,
  * an ACP CLI. An external kind shows a start command (pre-filled with that kind's default by
  * `agentDraftOfKind`) plus one argument per line. Controlled: the create form and the editor own the
  * draft (`agentDraft.ts`), this only edits it.
@@ -8,7 +8,7 @@
 import type { ReactNode } from 'react'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
-import { agentDraftOfKind, agentRefOf, AGENT_KIND_LIST, isAgentKind, isExternalAgentKind, type AgentDraft } from './agentDraft.ts'
+import { agentDraftOfKind, agentRefOf, AGENT_KIND_LIST, CHATGPT_MAC_CODEX, isAgentKind, isExternalAgentKind, type AgentDraft } from './agentDraft.ts'
 
 export function AgentFields(props: { readonly draft: AgentDraft; readonly onChange: (next: AgentDraft) => void; readonly t: BotRoomsTranslate }): ReactNode {
   const { draft } = props
@@ -37,6 +37,11 @@ export function AgentFields(props: { readonly draft: AgentDraft; readonly onChan
             data-bot-rooms-agent-command=""
             onChange={(event) => { props.onChange({ ...draft, command: event.target.value }) }}
           />
+          {draft.kind === 'codex' ? (
+            <button type="button" className="br-btn br-btn--sm" onClick={() => props.onChange({
+              ...draft, command: CHATGPT_MAC_CODEX,
+            })}>{props.t('editor.codexMac')}</button>
+          ) : null}
           <textarea
             className="br-input br-input--sm"
             rows={2}

@@ -199,3 +199,12 @@ describe('JsonRpcConnection', () => {
     client.close()
   })
 })
+
+it('a malformed RPC error settles its request even after removal from pending', async () => {
+  const { client, fromPeer } = pair()
+  const result = client.request('initialize', {})
+  fromPeer.write(JSON.stringify({ jsonrpc: '2.0', id: 1, error: 'bad' }) + '\n')
+  await assert.rejects(result, /malformed error response/)
+  assert.equal(client.pendingCount, 0)
+  client.close()
+})

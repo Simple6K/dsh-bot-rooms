@@ -1,7 +1,7 @@
 /**
  * Backend registry for the composition root: which adapter serves which `AgentRef.kind`, plus the
  * shared `GitWorktree` and the home-skills mount. `dsh-agent` serves `kind:'dsh-agent'`; `cli-acp`
- * (S7) serves `kind:'cli-acp'`; `backends/claude-stream-json` serves both `kind:'claude-code'` and
+ * (S7) serves `kind:'cli-acp'`; Codex uses app-server over stdio; `backends/claude-stream-json` serves both `kind:'claude-code'` and
  * `kind:'ccb-dev'` (it reads the kind off the bot — two kinds, one protocol). An external backend
  * whose switch is off gives no backend: turns fail with `BackendUnavailable` (the bot DTO carries
  * `backendUnavailable` for the UI). Workers run on the bot's own adapter: the external backends
@@ -20,6 +20,7 @@ import { dataPath } from '../storage/dsh-home.ts'
 import type { SkillFile } from '../storage/home.ts'
 import { createClaudeStreamJsonBackend, type ClaudeStreamJsonLimits, type PromptRequestInfo } from './claude-stream-json/index.ts'
 import { createCliAcpBackend, type CliAcpLimits, type EnvSource, type Log as CliAcpLog, type SpawnLike } from './cli-acp/index.ts'
+import { createCodexBackend, type CodexOptions } from './codex/index.ts'
 import { createDshAgentBackend, type DshAgentBackendOptions } from './dsh-agent/index.ts'
 import { createGitWorktree } from './git/index.ts'
 import { causeOf, type SpawnIdentity } from './process.ts'
@@ -104,6 +105,7 @@ export interface BackendsOptions extends Omit<DshAgentBackendOptions, 'ctx' | 'l
   readonly ctx: Context
   readonly log?: Log | undefined
   readonly worktree?: Parameters<typeof createGitWorktree>[0] | undefined
+  readonly codex?: Pick<CodexOptions, 'knownSession' | 'onSession' | 'dispatch'> | undefined
   readonly cliAcp?: CliAcpOptions | undefined
   readonly claudeStreamJson?: ClaudeStreamJsonOptions | undefined
   /** Home skills mount (`backends/skills-home`); absent → the dsh-agent adapter mounts nothing. */
@@ -154,6 +156,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
   const cliEnabled = options.cliAcp?.enabled !== false
   const streamJsonEnabled = options.claudeStreamJson?.enabled !== false
   let hasPending: (botId: string, roomId?: string | undefined) => boolean = () => false
+  let codex: ReturnType<typeof createCodexBackend> | undefined
   let cliAcp: ReturnType<typeof createCliAcpBackend> | undefined
   let streamJson: ReturnType<typeof createClaudeStreamJsonBackend> | undefined
   const skills: SkillsHome | undefined = options.skillsHome === undefined
@@ -212,7 +215,16 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
       return dshAgent
     }
     // One branch per kind: a new kind must be routed here on purpose, never fall through to another backend.
-    if (kind === 'cli-acp') {
+    if (kind === 'codex') {
+      if (cliEnabled) {
+        codex ??= createCodexBackend({
+          ...options.codex, spawn: options.cliAcp?.spawn, fallbackCwd: options.cliAcp?.fallbackCwd ?? defaultFallbackCwd,
+          readSoul: options.readSoul, readMemory: options.readMemory, isAllowed: options.isAllowed,
+          workerRunMaxMs: options.workerRunMaxMs, log,
+        })
+        return codex
+      }
+    } else if (kind === 'cli-acp') {
       if (cliEnabled) return cliAcpBackend()
     } else if (kind === 'claude-code' || kind === 'ccb-dev') {
       if (streamJsonEnabled) return streamJsonBackend()
@@ -244,6 +256,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     async dispose() {
       const failures: unknown[] = []
       await (dshAgent as (BotBackend & Partial<DisposableBackend>) | undefined)?.dispose?.().catch((error: unknown) => { failures.push(error) })
+      await codex?.dispose().catch((error: unknown) => { failures.push(error) })
       await cliAcp?.dispose().catch((error: unknown) => { failures.push(error) })
       await (streamJson as (BotBackend & Partial<DisposableBackend>) | undefined)?.dispose?.().catch((error: unknown) => { failures.push(error) })
       if (failures.length === 1) throw failures[0]
@@ -251,7 +264,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     },
     async forgetBot(botId) {
       // Only a built adapter can own anything of the bot's; the kinds are routed per bot, so the one(s) that never served it hold nothing and are no-ops.
-      for (const adapter of [dshAgent, cliAcp, streamJson]) {
+      for (const adapter of [dshAgent, cliAcp, streamJson, codex]) {
         if (adapter?.disposeBot === undefined) continue
         try {
           await adapter.disposeBot(botId)
@@ -269,7 +282,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     },
     async disposeRoom(botId, roomId) {
       // The same rule as `forgetBot`: only a built adapter can hold the session; a throwing adapter does not stop the others.
-      for (const adapter of [dshAgent, cliAcp, streamJson]) {
+      for (const adapter of [dshAgent, cliAcp, streamJson, codex]) {
         if (adapter?.disposeRoom === undefined) continue
         try {
           await adapter.disposeRoom(botId, roomId)
@@ -286,7 +299,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     },
     async disposeRoomOfKind(kind, botId, roomId) {
       // Only the adapter built for that kind can hold the session; one never built holds nothing.
-      const adapter = kind === 'dsh-agent' ? dshAgent : kind === 'cli-acp' ? cliAcp : kind === 'claude-code' || kind === 'ccb-dev' ? streamJson : undefined
+      const adapter = kind === 'dsh-agent' ? dshAgent : kind === 'codex' ? codex : kind === 'cli-acp' ? cliAcp : kind === 'claude-code' || kind === 'ccb-dev' ? streamJson : undefined
       if (adapter?.disposeRoom === undefined) return
       try {
         await adapter.disposeRoom(botId, roomId)

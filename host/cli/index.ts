@@ -173,6 +173,13 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
       }
       return bodyDispatchId
     }
+    // An adapter passing the bound room id must not be redirected by another room named like that id.
+    const requestedRoom = (id: string): Room => {
+      if (identity?.roomId !== id) return roomOf(facade.rooms, id)
+      const room = facade.rooms.get(id)
+      if (!room) throw new BotRoomsError('RoomNotFound', id)
+      return room
+    }
     switch (request.type) {
       case 'progress':
         await facade.dispatch.progress(asWorker(request.dispatchId), { at: now(), text: request.text, ...(request.state === undefined ? {} : { state: request.state }) })
@@ -217,7 +224,7 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         // The same guards as `bot-rooms_item_add` (`host/tools` `resolveRoom` + `facade.items.create`): the caller sits in the
         // room, then the Facade's own owner / limit / title checks. Like `item-update`, a worker's token is the bot's here.
         const botId = asBot(request.botId)
-        const room = roomOf(facade.rooms, request.roomId)
+        const room = requestedRoom(request.roomId)
         if (!room.memberIds.includes(botId)) throw new BotRoomsError('NotMember', room.id)
         const item = await facade.items.create({
           roomId: room.id, ownerBotId: botId, title: request.title,
@@ -231,7 +238,7 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         // A worker does not dispatch workers: its token is bound to a dispatch and is refused here, before any Facade call.
         if (identity?.dispatchId !== undefined) throw new BotRoomsError('unauthorized', 'a worker token cannot start a dispatch')
         const botId = asBot(request.botId)
-        const roomId = roomOf(facade.rooms, request.roomId).id
+        const roomId = requestedRoom(request.roomId).id
         const started = await facade.dispatch.start(botId, {
           roomId, ...(request.repo === undefined ? {} : { repo: request.repo }), task: request.task, ...(request.itemId === undefined ? {} : { itemId: request.itemId }),
         })

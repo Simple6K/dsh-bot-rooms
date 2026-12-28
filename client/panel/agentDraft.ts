@@ -1,6 +1,6 @@
 /**
  * A bot's backend binding as the forms edit it (decision 4 「bot 只绑 agent」 — no model, no
- * template): the built-in dsh agent loop, or one of the external CLI kinds (`cli-acp`, `claude-code`,
+ * template): the built-in dsh agent loop, or one of the external CLI kinds (`codex`, `cli-acp`, `claude-code`,
  * `ccb-dev`: a start command plus one argument per line). Pure draft ↔ wire mapping; `AgentFields.tsx`
  * renders it. The kinds differ only by table row (`AGENT_KINDS` / `AGENT_DEFAULT_COMMANDS`), never by
  * a branch on one kind's name.
@@ -18,10 +18,10 @@ export interface AgentDraft {
 export const BUILTIN_AGENT: AgentDraft = Object.freeze({ kind: 'dsh-agent', command: '', argsText: '' })
 
 /**
- * The selector's order (product decision): DSH 自带, Claude Code, CCB Dev, ACP CLI. A kind added to
+ * The selector's order (product decision): DSH 自带, Codex, Claude Code, CCB Dev, ACP CLI. A kind added to
  * the enum without a row here turns `SelectorListsEveryAgentKind` into `never`.
  */
-const SELECTOR_ORDER = ['dsh-agent', 'claude-code', 'ccb-dev', 'cli-acp'] as const
+const SELECTOR_ORDER = ['dsh-agent', 'codex', 'claude-code', 'ccb-dev', 'cli-acp'] as const
 export type SelectorListsEveryAgentKind = [Exclude<AgentKind, (typeof SELECTOR_ORDER)[number]>] extends [never] ? true : never
 export const AGENT_KIND_LIST: readonly AgentKind[] = Object.freeze([...SELECTOR_ORDER])
 
@@ -39,7 +39,8 @@ export function isAgentKind(value: string): value is AgentKind {
 }
 
 /** The defaults the selector pre-fills; a command equal to one of them is "not typed by hand". */
-const PREFILLED_COMMANDS: readonly string[] = Object.values(AGENT_DEFAULT_COMMANDS).filter((command) => command !== '')
+export const CHATGPT_MAC_CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'
+const PREFILLED_COMMANDS: readonly string[] = [...Object.values(AGENT_DEFAULT_COMMANDS), CHATGPT_MAC_CODEX].filter(command => command !== '')
 
 /** Whether `command` is nothing, or another kind's pre-filled default: only then does a newly picked kind pre-fill its own default. */
 function isPristineCommand(command: string, kind: ExternalAgentKind): boolean {
@@ -53,7 +54,7 @@ export function agentDraftOfKind(kind: AgentRefDto['kind'], current: AgentDraft 
   return {
     kind,
     command: isPristineCommand(current.command, kind) ? AGENT_DEFAULT_COMMANDS[kind] : current.command,
-    argsText: current.argsText,
+    argsText: (kind === 'codex') !== (current.kind === 'codex') ? '' : current.argsText,
   }
 }
 

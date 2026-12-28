@@ -62,7 +62,7 @@ export const PEER_MAIL_TYPES = ['handoff', 'handoff_result'] as const
 export type PeerMailType = (typeof PEER_MAIL_TYPES)[number]
 
 /** Agent kinds that run as a local child process (one spawn spec: command + args); each is its own row everywhere. */
-export const EXTERNAL_AGENT_KINDS = ['cli-acp', 'claude-code', 'ccb-dev'] as const
+export const EXTERNAL_AGENT_KINDS = ['cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const
 export type ExternalAgentKind = (typeof EXTERNAL_AGENT_KINDS)[number]
 
 /** Claude Code–family kinds (stream-json protocol): one backend serves both, `kind` is only a parameter. */
@@ -98,11 +98,12 @@ export type AgentKind = (typeof AGENT_KINDS)[number]
 /** Default start command of an external kind; the editor pre-fills it and a person may override it. */
 export const AGENT_DEFAULT_COMMANDS: Readonly<Record<ExternalAgentKind, string>> = Object.freeze({
   'cli-acp': '',
+  codex: 'codex',
   'claude-code': 'claude',
   'ccb-dev': 'ccb-dev',
 })
 
-export const BACKEND_KINDS = ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev'] as const
+export const BACKEND_KINDS = ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const
 export type BackendKind = (typeof BACKEND_KINDS)[number]
 
 /** dsh's closed four-value outcome (dsh/docs/subsystems/approval.md:21). */

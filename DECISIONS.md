@@ -1240,3 +1240,10 @@ dsh 0.4 真机上 dsh-agent 主线忙时第二条 @ 一直 `trunk-busy` 排队�
 | AJ-3 | #35：回合回填保留 `fork` / `queuedReason` | `client/store/reducer.ts` `boardEntryOf` 用 `TurnDto` 重建看板条目时，与活动环同列地从旧条目带过这两个只在内存看板里的键；没有就不带键。变异：去掉带过 → `store-reducer` 红 | `client/store/reducer.ts`；`tests/client-infra/store-reducer.test.ts` |
 | AJ-4 | #36：turns 的存储变更事件带 operationId 而不是存储键 | `resourceOf` 原样发 `change.key`，turns 的键是 `turnKey(operationId)`（`turn__帖__bot`），客户端按它标脏、按回填回来的 `turn:帖:bot` 清脏，永不相等 → 每次刷脏都再回填。根因是 L2 的键泄漏到 L0 事件，所以在边界处解：`turnOperationIdOf`（`records.ts`，`turnKey` 的逆）在 `resourceOf` 里对 turns 解码；其它表的键就是资源 id，不动。既有测试用的是不真实的 `turn:p1:b1` 键所以没抓到，现改用真实键形 | `host/api/subscribe.ts`；`host/storage/records.ts`；`tests/client-infra/subscribe.test.ts`、`tests/storage/domain-spec.test.ts` |
 
+
+## AK · Codex 作为独立房间后端（2026-12-28）
+
+- AK-1　沿用现有的外部 Bot 绑定和会话记录。每轮启动所选可执行文件的 app-server，按 Bot 和房间恢复线程。启动参数只接收模型选项，审批模式与沙箱由适配器指定。详见 [设计 015](docs/arch/015-codex.md)。
+- AK-2　Codex 的动态工具由现有 CLI 请求 schema 生成。身份由宿主填入，直接走 dispatcher，避免在子进程中传递房间访问令牌。选择题的解析和大小限制与 stream-json 共用。
+- AK-3　桌面应用自带的启动脚本和 PATH 可能指向不同版本。用户可以显式选择路径，握手后通过 account/read 检查所选 CLI 是否需要登录。无需 OpenAI 账号的本地提供方可以直接使用。
+- AK-4　独立复核（2026-12-28，合入前）修了三处：① `forkReady` 按 L21 只在「线程有 rollout」时为真——本进程 `thread/start` 的新线程要等一轮完成，否则真 CLI 对 `thread/fork` 答 `no rollout found`、被拒后回队头作为主线跑，白白起一个进程；上一进程记录的线程 id 乐观视为可分叉（被拒仍由 N11 兜底）。② `thread/resume` 失败的回落匹配补上 CLI 对非 UUID id 的 `invalid session id` 措辞。③ `host/cli` 的 `requestedRoom`（绑定房间的身份按 id 取房间，不再被同名房间截走）补了测试：单独一条用例，不放进 #32——同名房间会改变后续**未绑定**按名查找的落点。变异：① 去掉 `completed` → 红；② 去掉新措辞 → 红。 | `host/backends/codex/index.ts`、`client.ts`；`tests/backends/codex.test.ts`；`tests/cli-acp/cli-routes.test.ts` |

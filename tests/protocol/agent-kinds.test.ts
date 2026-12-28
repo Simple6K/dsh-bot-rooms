@@ -12,9 +12,9 @@ import { AGENT_DEFAULT_COMMANDS, AGENT_KINDS, BACKEND_KINDS, CLAUDE_STREAM_JSON_
 const commandId = 'cmd-0123456789'
 const bot = { id: 'b1', name: 'Ada', avatarColor: '#123456', homeDir: '/data/dsh-bot-rooms/bots/b1/', workingDirs: [], paused: false }
 
-test('the kinds: four agent kinds, three external ones sharing { kind, command, args }, two of them stream-json; every backend kind is an agent kind', () => {
-  assert.deepEqual([...AGENT_KINDS], ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev'])
-  assert.deepEqual([...EXTERNAL_AGENT_KINDS], ['cli-acp', 'claude-code', 'ccb-dev'])
+test('the kinds: five agent kinds, four external ones sharing { kind, command, args }, two of them stream-json; every backend kind is an agent kind', () => {
+  assert.deepEqual([...AGENT_KINDS], ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex'])
+  assert.deepEqual([...EXTERNAL_AGENT_KINDS], ['cli-acp', 'claude-code', 'ccb-dev', 'codex'])
   assert.deepEqual([...CLAUDE_STREAM_JSON_KINDS], ['claude-code', 'ccb-dev'])
   assert.deepEqual([...BACKEND_KINDS].sort(), [...AGENT_KINDS].sort())
   assert.equal(new Set(AGENT_KINDS).size, AGENT_KINDS.length, 'no duplicate kind')
@@ -41,7 +41,7 @@ test('AgentRefDto rejects an unknown kind, a blank command, non-string args, and
   }
   // `min(1)` is the wire rule; a whitespace-only command is refused by the Facade (`host/bots`, trimmed there).
   assert.equal(AgentRefDtoSchema.safeParse({ kind: 'ccb-dev', command: '   ' }).success, true)
-  assert.equal(AgentRefDtoSchema.safeParse({ kind: 'codex', command: 'codex' }).success, false, 'codex is not a kind of this build')
+  assert.equal(AgentRefDtoSchema.safeParse({ kind: 'unknown-cli', command: 'codex' }).success, false, 'unknown kind')
   assert.equal(AgentRefDtoSchema.safeParse({ kind: 'claude' }).success, false)
   assert.equal(AgentRefDtoSchema.safeParse({ kind: 'claude-code' }).success, false, 'the kind alone is not a binding')
   assert.deepEqual(AgentRefDtoSchema.parse({ kind: 'dsh-agent', command: 'x', args: ['y'] }), { kind: 'dsh-agent' }, 'unknown keys of the built-in kind are dropped')
@@ -49,6 +49,7 @@ test('AgentRefDto rejects an unknown kind, a blank command, non-string args, and
 
 test('bot.create / bot.update carry each kind unchanged; the DTO reports the stored kind', () => {
   const refs = [
+    { kind: 'codex', command: 'codex', args: [] },
     { kind: 'dsh-agent' }, { kind: 'cli-acp', command: 'ws', args: ['acp'] },
     { kind: 'claude-code', command: 'claude', args: [] }, { kind: 'ccb-dev', command: 'ccb-dev', args: ['--model', 'x'] },
   ] as const

@@ -4,6 +4,7 @@
  * `LIMITS.memoryQueueMax` with `(botId, opKey)` idempotency (F28). Room membership is queried
  * through a callback so this module never imports `host/rooms` (3.2 edge table).
  */
+import { codexModel } from '../../shared/domain/codex.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
@@ -63,11 +64,14 @@ export function refusedStreamJsonFlag(args: readonly string[]): string | undefin
  */
 export function agentRecordOf(agent: AgentRef): BotRecord['agent'] {
   if (agent.kind === 'dsh-agent') return { kind: 'dsh-agent' }
-  if (agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
+  if (agent.kind !== 'codex' && agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
   const command = agent.command.trim()
   if (command === '') throw new BotRoomsError('invalidRequest', `agent kind '${agent.kind}' needs a start command`)
   if (!Array.isArray(agent.args) || agent.args.some((arg) => typeof arg !== 'string')) {
     throw new BotRoomsError('invalidRequest', `agent kind '${agent.kind}' takes arguments as an array of strings`)
+  }
+  if (agent.kind === 'codex') {
+    try { codexModel(agent.args) } catch (error) { throw new BotRoomsError('invalidRequest', String(error)) }
   }
   if (agent.kind === 'claude-code' || agent.kind === 'ccb-dev') {
     const refused = refusedStreamJsonFlag(agent.args)

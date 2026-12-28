@@ -40,7 +40,7 @@ export function memberPermissionToDto(permission: MemberPermission): NonNullable
 /** The binding crosses unchanged: an external kind keeps its own kind (never reported as another kind). */
 export function agentRefToDto(agent: AgentRef): BotDto['agent'] {
   if (agent.kind === 'dsh-agent') return { kind: 'dsh-agent' }
-  if (agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
+  if (agent.kind !== 'codex' && agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
   return { kind: agent.kind, command: agent.command, args: [...agent.args] }
 }
 

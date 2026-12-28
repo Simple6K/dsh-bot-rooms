@@ -1103,3 +1103,12 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 复验（#35 / #36 修复后，⌘Q，同一房间同一方法）：SSE 的 turn 变更事件 id 两种形式都已是 `turn:帖:bot`；主线 `sleep 18` 运行中第二条 @ 0.1 s 内 `delivered fork=1`；页面上运行中的分叉行与完成摘要都带「分叉 1」（`[data-bot-rooms-fork]` = `["分叉 1"]`）；两回合合计 `resource?kind=turn` 回填 8 次（每回合每次存储写入 1 次，按解码后的 id），不再有同 id 上百次的重复。「排队中」文案这次没撞到（分叉即时发生），由 `tests/client-infra/store-reducer.test.ts` 的回填断言覆盖。
 
 分支上的自动化（修复后）：typecheck 0；非真实全量 1131/1132 ×2，红的是 `tests/backends/claude-stream-json-fork.test.ts` 的计时器计数用例（单跑 3/3 绿；浏览器与 dsh 同时在跑时的负载所致，文件不在本分支 diff 内）。
+
+## 设计 015 · Codex 房间成员（2026-12-28）
+
+- `pnpm typecheck`、`pnpm build` 和非真实模型测试 1141 / 1141 通过。覆盖后端选择、会话隔离、分叉、取消、权限与提问卡、派工工具范围、续活回落、未登录提示及工作副本记录失败。
+- 独立复核（合入前）：typecheck 0；非真实全量 **1144 / 1144**（AK-4 三处修复各带用例：新线程首轮完成前不可分叉、`invalid session id` 回落、绑定房间的身份按 id 取房间）；复核代理的 9 条对抗探针（并发投递、open 中取消不起进程、分叉被拒不写主线行、worker 取消 / 超时 / `disposeBot`、模型给不了身份、未知反向请求拒绝）全过；真 CLI 复跑 `tests/real/codex.test.ts` 1 / 1。
+- ChatGPT.app 启动脚本与其实际二进制均报告 `codex-cli 0.180.0-alpha.5.1`。在临时 HOME 和 CODEX_HOME 下用回环 Responses 模拟服务跑 `tests/real/codex.test.ts`，走真实 CLI 与房间应用层。两次 @Codex 都收到回复，第一次动态工具写记忆，第二次请求包含上轮回答且 thread id 保持一致。另用同版本 CLI 验证了 thread/fork 返回独立回复。
+- 临时 Chrome 配置下操作 AgentFields，选择 Codex、填入 ChatGPT.app 内置启动路径、切回 Claude Code，命令随之恢复为 claude。
+- CC Switch 共用配置核验。以房间使用的启动脚本启动 app-server，account/read 返回无需 OpenAI 登录。临时空线程的模型、提供方和推理强度与本机配置一致，配置的本地端口有服务监听。没有发起推理请求。
+- 待真机验证。⌘Q 重开 DeepSeek Harness，创建 Codex Bot，加入房间，发送两次消息验证上下文，再试命令审批和派工。本轮没有调用线上模型。

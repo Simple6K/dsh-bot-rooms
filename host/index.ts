@@ -39,7 +39,7 @@ export const name = PACKAGE_NAME
 export const inject = ['storageDomain', 'webServer'] as const
 
 export interface Config {
-  /** `false` → external CLI bots (cli-acp, claude-code, ccb-dev) have no backend: turns fail `BackendUnavailable`, the bot shows「后端不可用」. */
+  /** `false` → external CLI bots (codex, cli-acp, claude-code, ccb-dev) have no backend: turns fail `BackendUnavailable`, the bot shows「后端不可用」. */
   readonly cliAcp: { readonly enabled: boolean }
   /**
    * Design 003 R0: how many bot sessions (one per bot per room) may be open at once. Past it the least recently
@@ -222,6 +222,11 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
           return app.storage.home.skillsDir(botId)
         },
       },
+      codex: {
+        knownSession: sessionRow.knownSessionOf('codex'),
+        onSession: (botId, roomId, sessionId) => sessionRow.record('codex', botId, roomId, sessionId),
+        dispatch: (verb, body, identity) => createCliDispatcher({ app })(verb, body, identity),
+      },
       cliAcp: {
         enabled: cliEnabled,
         spawn: subprocess === undefined ? undefined : (spec) => subprocess.spawn(spec),
@@ -297,6 +302,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
     log('routes.registered', {
       storage: app !== undefined,
       routes: app === undefined ? ['ping', 'events', 'cli/*'] : ['ping', 'events', 'cmd', 'state', 'resource', 'cli/*'],
+      codex: cliEnabled && subprocess !== undefined,
       cliAcp: cliEnabled && subprocess !== undefined,
       claudeStreamJson: cliEnabled && subprocess !== undefined,
     })

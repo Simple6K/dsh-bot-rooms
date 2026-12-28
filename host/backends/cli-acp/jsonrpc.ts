@@ -50,6 +50,8 @@ export interface JsonRpcStreams {
 }
 
 export interface JsonRpcConnectionOptions {
+  /** Codex app-server uses the same line protocol without the JSON-RPC version field. */
+  readonly unversioned?: boolean
   readonly streams: JsonRpcStreams
   readonly maxPending?: number | undefined
   readonly maxLineBytes?: number | undefined
@@ -206,6 +208,7 @@ export class JsonRpcConnection {
 
   private async write(message: Record<string, unknown>): Promise<void> {
     if (this.closed) throw this.closeError ?? new ConnectionClosed('connection closed')
+    if (this.options.unversioned) delete message.jsonrpc
     const line = `${JSON.stringify(message)}\n`
     if (this.output.write(line)) return
     await new Promise<void>((resolve, reject) => {
@@ -233,7 +236,12 @@ export class JsonRpcConnection {
       this.pending.delete(id)
       if (Object.hasOwn(message, 'error')) {
         const err = message.error
-        if (!isErrorShape(err)) throw new BadFrame(`malformed error response: ${JSON.stringify(err)}`)
+        if (!isErrorShape(err)) {
+          // The request is no longer in pending, so close() cannot reject it for us.
+          const failure = new BadFrame('malformed error response')
+          entry.settle(failure)
+          throw failure
+        }
         entry.settle(new JsonRpcError(err.code, err.message, err.data))
       } else {
         entry.settle(undefined, message.result)
@@ -301,7 +309,7 @@ export class JsonRpcConnection {
       this.countBadFrame(new BadFrame(`unparseable JSON: ${error instanceof Error ? error.message : String(error)}`))
       return
     }
-    if (!isRecord(parsed) || parsed.jsonrpc !== JSONRPC_VERSION) {
+    if (!isRecord(parsed) || (parsed.jsonrpc !== JSONRPC_VERSION && !(this.options.unversioned && parsed.jsonrpc === undefined))) {
       this.countBadFrame(new BadFrame('not a JSON-RPC 2.0 envelope'))
       return
     }

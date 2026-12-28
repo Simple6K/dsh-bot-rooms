@@ -3,7 +3,7 @@
  * independent kinds that share the stream-json backend (one instance, the kind read off the bot);
  * `cli-acp` keeps its own adapter; nothing falls through to another kind's backend. With the
  * external switch off the stream-json bots have no backend (`BackendUnavailable` in turns), and
- * every adapter built here is torn down by `dispose`. The last case runs the four kinds through the
+ * every adapter built here is torn down by `dispose`. The last case runs the five kinds through the
  * real composition root (`createApp` over the storage double) and checks the session-row rule
  * `host/index.ts` wires: a stored session is reused only by its own kind.
  */
@@ -75,7 +75,7 @@ describe('backend registry · agent kind routing (I1)', () => {
   it('with the external switch off the stream-json bots have no backend and the kind is logged; dsh-agent is unaffected', async () => {
     const { backends, logs } = build({ enabled: false })
     try {
-      for (const kind of ['claude-code', 'ccb-dev'] as const) {
+      for (const kind of ['claude-code', 'ccb-dev', 'codex'] as const) {
         assert.equal(backends.backendFor(botOf(kind)), undefined, `${kind} has no backend`)
         assert.ok(logs.includes(`backend.disabled ${kind}`), `${kind} is logged by its own kind`)
       }
@@ -121,7 +121,7 @@ describe('backend registry · agent kind routing (I1)', () => {
     }
   })
 
-  it('S3 · the four kinds through the real composition root: a bot of each kind is stored and routed as itself, and a stored session never crosses kinds', async (t) => {
+  it('S3 · the five kinds through the real composition root: a bot of each kind is stored and routed as itself, and a stored session never crosses kinds', async (t) => {
     // The same knownSession / onSession shape host/index.ts wires (knownSessionOf / recordSession): the `backends` row's
     // kind must be the backend's kind AND the bot's current binding.
     const storage = await createHarness()
@@ -148,7 +148,7 @@ describe('backend registry · agent kind routing (I1)', () => {
     t.after(() => app.dispose())
     await app.recover()
     const ids: string[] = []
-    for (const [kind, command] of [['dsh-agent', ''], ['claude-code', 'claude'], ['ccb-dev', 'ccb-dev'], ['cli-acp', 'ws']] as const) {
+    for (const [kind, command] of [['dsh-agent', ''], ['claude-code', 'claude'], ['ccb-dev', 'ccb-dev'], ['cli-acp', 'ws'], ['codex', 'codex']] as const) {
       const bot = await app.facade.bots.create({ name: `bot-${kind}`, ...(kind === 'dsh-agent' ? {} : { agent: { kind, command, args: [] } }) })
       ids.push(bot.id)
       assert.equal(bot.agent.kind, kind, `${kind}: the domain bot keeps the kind`)
@@ -157,9 +157,10 @@ describe('backend registry · agent kind routing (I1)', () => {
       assert.ok(routed !== undefined, `${kind}: the registry routes the kind`)
       adapters.set(kind, routed)
     }
-    assert.equal(new Set(ids).size, 4, 'four bots, four distinct ids')
+    assert.equal(new Set(ids).size, 5, 'five bots, five distinct ids')
     assert.equal(adapters.get('claude-code'), adapters.get('ccb-dev'), 'the two stream-json kinds share one adapter')
     assert.notEqual(adapters.get('claude-code'), adapters.get('cli-acp'))
+    assert.equal(new Set(adapters.values()).size, 4)
     assert.notEqual(adapters.get('dsh-agent'), adapters.get('cli-acp'))
     // Rebinding a bot to another kind must not hand over the other kind's session.
     const ccb = ids[2]!

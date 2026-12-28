@@ -204,25 +204,25 @@ test('I1 · agent bindings: a record written before claude-code / ccb-dev existe
   const oldAcp = { ...oldBuiltIn, agent: { kind: 'cli-acp', command: 'ws', args: ['acp'] } }
   assert.deepEqual(BotRecordSchema.parse(oldAcp), oldAcp)
   assert.deepEqual(BotRecordSchema.parse({ ...oldAcp, agent: { kind: 'cli-acp', command: 'ws', args: [] } }).agent, { kind: 'cli-acp', command: 'ws', args: [] })
-  // The two new kinds are their own members: each keeps its kind, command and args as written.
-  for (const [kind, command] of [['claude-code', 'claude'], ['ccb-dev', 'ccb-dev']] as const) {
-    const record = { ...oldBuiltIn, agent: { kind, command, args: ['--verbose'] } }
+  // External kinds keep their commands and arguments as written.
+  for (const [kind, command] of [['claude-code', 'claude'], ['ccb-dev', 'ccb-dev'], ['codex', 'codex']] as const) {
+    const record = { ...oldBuiltIn, agent: { kind, command, args: ['--model=example'] } }
     assert.deepEqual(BotRecordSchema.parse(record), record)
     const mapped = toBot(BotRecordSchema.parse(record))
     assert.equal(mapped.agent.kind, kind)
-    assert.deepEqual(mapped.agent, { kind, command, args: ['--verbose'] })
+    assert.deepEqual(mapped.agent, { kind, command, args: ['--model=example'] })
   }
   // No defaults are invented for a kind: args is required and the command must be non-empty.
-  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev'] as const) {
+  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const) {
     assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, command: 'x' } }).success, false, `${kind}: a record without args does not parse (no default on the read side)`)
     assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, command: '', args: [] } }).success, false, `${kind}: blank command`)
     assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, args: [] } }).success, false, `${kind}: missing command`)
   }
-  assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'codex', command: 'codex', args: [] } }).success, false, 'an unknown kind is refused, never read as another kind')
+  assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'unknown-cli', command: 'codex', args: [] } }).success, false, 'an unknown kind is refused, never read as another kind')
   assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'claude-code', command: 'claude', args: 'not-a-list' } }).success, false)
-  // Session rows: the kind enum admits all four and nothing else; an old row (one session per bot, design 001) parses
+  // Session rows: the kind enum admits all five and nothing else; an old row (one session per bot, design 001) parses
   // unchanged except for the field design 003 added: its session list reads as empty, the old top-level id stays as written.
-  for (const kind of ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev'] as const) {
+  for (const kind of ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const) {
     assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind, sessionId: 's1', workers: [] }).success, true, kind)
   }
   assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'cli-acp', sessionId: 's1', pid: 7, workers: [] }), { botId: 'b1', kind: 'cli-acp', sessions: [], sessionId: 's1', pid: 7, workers: [] })
@@ -231,7 +231,7 @@ test('I1 · agent bindings: a record written before claude-code / ccb-dev existe
   assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'ccb-dev', sessions, workers: [] }).sessions, sessions)
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'ccb-dev', sessions: [{ roomId: '', sessionId: 's' }], workers: [] }).success, false)
   assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'ccb-dev', sessions: [{ roomId: 'room-1' }], workers: [] }).success, false)
-  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'codex', workers: [] }).success, false)
+  assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind: 'unknown-cli', workers: [] }).success, false)
 })
 
 test('design 011 · sessions[].worktreePath is the only storage addition (§10-1): old entries parse without the key, an entry with a path round-trips, a path without an id is refused, and a turn record never carries a line', () => {

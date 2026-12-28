@@ -2,19 +2,19 @@
  * `client/panel/agentDraft`: the backend binding a person picks for a bot (decision 4 — an agent,
  * never a model) maps to the wire `agent` and back; an external draft without a command has no wire
  * value yet (its form keeps the save disabled), and the round trip of a stored binding is clean.
- * I1: the selector lists four kinds; Claude Code and CCB Dev are separate rows that pre-fill their
+ * I1: the selector lists five kinds; Claude Code and CCB Dev are separate rows that pre-fill their
  * own default command (`claude` / `ccb-dev`).
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { AGENT_KINDS, AGENT_DEFAULT_COMMANDS } from '../../shared/protocol/enums.ts'
-import { agentDraftOf, agentDraftOfKind, agentNameOf, agentRefOf, AGENT_KIND_LIST, BUILTIN_AGENT, isAgentKind, isExternalAgentKind, sameAgent } from '../../client/panel/agentDraft.ts'
+import { agentDraftOf, agentDraftOfKind, agentNameOf, agentRefOf, AGENT_KIND_LIST, CHATGPT_MAC_CODEX, BUILTIN_AGENT, isAgentKind, isExternalAgentKind, sameAgent } from '../../client/panel/agentDraft.ts'
 import { DICTIONARY, type BotRoomsTranslate } from '../../client/locale.ts'
 
 const t: BotRoomsTranslate = (key) => key
 
-test('the selector lists the four kinds in a fixed order — DSH 自带, Claude Code, CCB Dev, ACP CLI — and the wire union is the same set', () => {
-  assert.deepEqual([...AGENT_KIND_LIST], ['dsh-agent', 'claude-code', 'ccb-dev', 'cli-acp'])
+test('the selector lists the five kinds in a fixed order — DSH 自带, Codex, Claude Code, CCB Dev, ACP CLI — and the wire union is the same set', () => {
+  assert.deepEqual([...AGENT_KIND_LIST], ['dsh-agent', 'codex', 'claude-code', 'ccb-dev', 'cli-acp'])
   assert.deepEqual([...AGENT_KIND_LIST].sort(), [...AGENT_KINDS].sort())
   assert.equal(AGENT_KIND_LIST.length, new Set(AGENT_KIND_LIST).size)
   assert.ok(Object.isFrozen(AGENT_KIND_LIST))
@@ -54,6 +54,10 @@ test('I1 · Claude Code and CCB Dev are separate kinds: each round-trips as itse
 })
 
 test('I1 · picking a kind pre-fills its own default: Claude Code → claude, CCB Dev → ccb-dev, ACP CLI → typed by hand; a hand-typed command survives a kind switch', () => {
+  const codex = agentDraftOfKind('codex', { kind: 'claude-code', command: 'claude', argsText: '--verbose' })
+  assert.deepEqual(codex, { kind: 'codex', command: 'codex', argsText: '' })
+  assert.equal(agentDraftOfKind('claude-code', { ...codex, command: CHATGPT_MAC_CODEX }).command, 'claude')
+  assert.deepEqual(agentRefOf(codex), { kind: 'codex', command: 'codex', args: [] })
   assert.deepEqual(agentDraftOfKind('claude-code', BUILTIN_AGENT), { kind: 'claude-code', command: 'claude', argsText: '' })
   assert.deepEqual(agentDraftOfKind('ccb-dev', BUILTIN_AGENT), { kind: 'ccb-dev', command: 'ccb-dev', argsText: '' })
   assert.deepEqual(agentDraftOfKind('cli-acp', BUILTIN_AGENT), { kind: 'cli-acp', command: '', argsText: '' })
@@ -70,10 +74,10 @@ test('I1 · picking a kind pre-fills its own default: Claude Code → claude, CC
 
 test('kind guards: the listed kinds and the external subset are typed predicates over the selector value', () => {
   for (const kind of AGENT_KINDS) assert.equal(isAgentKind(kind), true, kind)
-  assert.equal(isAgentKind('codex'), false)
+  assert.equal(isAgentKind('unknown-cli'), false)
   assert.equal(isAgentKind(''), false)
   assert.equal(isExternalAgentKind('dsh-agent'), false)
-  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev'] as const) assert.equal(isExternalAgentKind(kind), true, kind)
+  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const) assert.equal(isExternalAgentKind(kind), true, kind)
   assert.equal(AGENT_DEFAULT_COMMANDS['claude-code'], 'claude')
   assert.equal(AGENT_DEFAULT_COMMANDS['ccb-dev'], 'ccb-dev')
 })

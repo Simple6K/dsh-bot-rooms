@@ -85,6 +85,7 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
   ],
   // Forwards a reason decided elsewhere (the host's own abort, `failLive`'s TurnFailed, a worker prompt's cancel): the origin line is classified above.
   relay: [
+    "backends/codex/index.ts: if (line.cancelled !== undefined || line.disposed || disposed) throw new TurnCancelled(line.cancelled ?? 'session disposed')",
     'backends/cli-acp/index.ts: const onAbort = (): void => { controller.abort(signal.reason) }',
     'backends/cli-acp/index.ts: if (signal.aborted) throw new TurnCancelled(causeOf(signal.reason))',
     'backends/cli-acp/index.ts: target.inflight?.abort(cause)',

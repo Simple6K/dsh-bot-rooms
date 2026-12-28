@@ -286,6 +286,20 @@ describe('host/cli dispatcher over the composition root', () => {
     assert.equal((await app.facade.items.list(room.id)).length, 2, 'nothing was made for a refused call')
   })
 
+  it('item-add with a room-bound identity: the bound room wins over a room NAMED like its id; another room by id is a membership question', async () => {
+    // An unbound lookup is name-first (the CLI takes names); an adapter that binds ids (Codex) must not be captured by a name.
+    const app = (await harness()).app()
+    const dispatch = createCliDispatcher({ app })
+    const bot = await app.facade.bots.create({ name: 'Omar' })
+    const other = await app.facade.bots.create({ name: 'Petra' })
+    const room = await app.facade.rooms.create({ name: 'bound-room', memberIds: [bot.id], replyMode: 'mentions' })
+    const decoy = await app.facade.rooms.create({ name: room.id, memberIds: [other.id], replyMode: 'mentions' })
+    const boundRoom: CliIdentity = { botId: bot.id, dispatchId: undefined, roomId: room.id }
+    const made = await dispatch('item-add', { botId: bot.id, roomId: room.id, title: 'mine' }, boundRoom) as { readonly id: string }
+    assert.equal(app.facade.items.get(made.id)?.roomId, room.id, 'the bound room, not the decoy')
+    await assert.rejects(dispatch('item-add', { botId: bot.id, roomId: decoy.id, title: 'x' }, boundRoom), (error: unknown) => error instanceof BotRoomsError && error.code === 'NotMember')
+  })
+
   it('item-ask opens a question card; handoff-reply for an unknown mail fails with a Facade error', async () => {
     const app = (await harness()).app()
     const dispatch = createCliDispatcher({ app })
