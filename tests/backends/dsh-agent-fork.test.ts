@@ -11,6 +11,7 @@ import { describe, it } from 'node:test'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { createDshAgentBackend } from '../../host/backends/dsh-agent/index.ts'
 import { completedBoundaryOf } from '../../host/backends/dsh-agent/fork.ts'
+import type { TurnBoundaryProjection } from '@deepseek-ai/dsh-agent'
 import { BackendOpenError, TurnCancelled, type BackendSink } from '../../host/ports.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 
@@ -109,13 +110,15 @@ function harness(): Harness {
       return data
     },
   }
+  // `turnBoundaryOf` is a prototype method of the real registry (it reads `this`): the fake is one too, so an unbound
+  // call fails here as it does on a real dsh (the 2026-12-28 real-machine check: `forkReady` always read `trunk-busy`).
   const registryWith = {
-    turnBoundaryOf: (session: { readonly id: string }) => boundaries.get(session.id) ?? NOTHING,
-    create, resume, createFromData,
+    turnBoundaryOf(this: { readonly boundaries: Map<string, TurnBoundaryProjection> }, session: { readonly id: string }) { return this.boundaries.get(session.id) ?? NOTHING },
+    boundaries, create, resume, createFromData,
   }
   const registryWithout = { create, resume, createFromData }
   // A dsh 0.3 registry: no `createFromData` (its `create` took the seed) — the fork path must refuse retryably.
-  const registryLegacy = { create, resume, turnBoundaryOf: registryWith.turnBoundaryOf }
+  const registryLegacy = { create, resume, boundaries, turnBoundaryOf: registryWith.turnBoundaryOf }
   const state: Harness = {
     logs, handles, creates, dataCreates, boundaries, listeners, withBoundaryOf: true, legacyRegistry: false,
     ctx: {

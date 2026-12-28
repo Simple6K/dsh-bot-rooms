@@ -410,8 +410,11 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       const state = live.get(sessionKey(botId, roomId))
       if (state === undefined) return false
       try {
-        const boundaryOf = agentRegistry().turnBoundaryOf
-        return boundaryOf !== undefined && hasCompletedTurn(boundaryOf(state.handle.agent.session))
+        // A prototype method of the real registry (`this.turnBoundaryProjectionHandle`): unbound it throws, and the
+        // real-machine trunk then always read `trunk-busy` (first dsh 0.4 real-machine fork check, 2026-12-28).
+        const registry = agentRegistry()
+        const boundaryOf = registry.turnBoundaryOf
+        return boundaryOf !== undefined && hasCompletedTurn(boundaryOf.call(registry, state.handle.agent.session))
       } catch (error) {
         log('backend.forkReadyFailed', { botId, roomId, reason: String(error) })
         return false
