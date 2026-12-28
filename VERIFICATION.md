@@ -1100,4 +1100,6 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 | 同一回合无限回填 | ❌→ 修复：`resource?kind=turn&id=turn__…` 上百次（#36，AJ-4）。复验见下 |
 | `AGENT_INVALID_OPTIONS` | 未开 `DSH_BOT_ROOMS_DEBUG=1`，日志不可得；分叉路径（唯一会触发它的地方）已实跑成功 |
 
+复验（#35 / #36 修复后，⌘Q，同一房间同一方法）：SSE 的 turn 变更事件 id 两种形式都已是 `turn:帖:bot`；主线 `sleep 18` 运行中第二条 @ 0.1 s 内 `delivered fork=1`；页面上运行中的分叉行与完成摘要都带「分叉 1」（`[data-bot-rooms-fork]` = `["分叉 1"]`）；两回合合计 `resource?kind=turn` 回填 8 次（每回合每次存储写入 1 次，按解码后的 id），不再有同 id 上百次的重复。「排队中」文案这次没撞到（分叉即时发生），由 `tests/client-infra/store-reducer.test.ts` 的回填断言覆盖。
+
 分支上的自动化（修复后）：typecheck 0；非真实全量 1131/1132 ×2，红的是 `tests/backends/claude-stream-json-fork.test.ts` 的计时器计数用例（单跑 3/3 绿；浏览器与 dsh 同时在跑时的负载所致，文件不在本分支 diff 内）。
