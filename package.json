@@ -57,7 +57,7 @@
     "@deepseek-ai/dsh-brand": ">=0.2.2-rc.3 <0.5.0",
     "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.3 <0.5.0",
     "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.5.0",
-    "dsh-better-sidebar": ">=0.33.0 <0.35 || >=0.34.0-0 <0.35 || >=0.37.0 <0.5.0",
+    "dsh-better-sidebar": ">=0.33.0 <0.35 || >=0.34.0-0 <0.35 || >=0.37.0 <0.38",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
