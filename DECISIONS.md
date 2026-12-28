@@ -1236,5 +1236,7 @@ dsh 0.4 真机上 dsh-agent 主线忙时第二条 @ 一直 `trunk-busy` 排队�
 | # | 决定 | 做法 | 依据 |
 |---|---|---|---|
 | AJ-1 | `forkReady` 以 `boundaryOf.call(registry, session)` 调 `turnBoundaryOf` | 真注册表的 `turnBoundaryOf` 是原型方法（`this.turnBoundaryProjectionHandle.stateOf`），`fork.ts` 的 open 路径早已 `.call(registry, …)`，`index.ts` 的 `forkReady` 却把方法拆出来裸调 → 抛错 → 被 `catch` 成 false → 永远 `trunk-busy`。假注册表的 `turnBoundaryOf` 原是箭头函数属性、不需要 `this`，所以一直绿；现改为需要 `this` 的方法（`registryWith` / `registryLegacy` 都带 `boundaries`），裸调即红（已做变异：去掉 `.call` → `forkReady follows turnBoundaryOf (L21)` 红）。`host/` 里其余「拆出 dsh 服务方法再调」的写法只有 `fork.ts` 那一处（已 `.call`） | `host/backends/dsh-agent/index.ts`；`tests/backends/dsh-agent-fork.test.ts`；dsh-agent 0.4 `src/index.ts:261` |
-| AJ-2 | 真机顺带发现的两处客户端缺陷不在本分支修，开 issue | ① 回合回填后 `fork` / `queuedReason` 被重建丢掉（徽标消失、`trunk-busy` 行显示「思考中」）→ #35；② 存储层 change 的 `turn__…` id 让 dirty key 永不清除、同一回合无限回填 → #36。两者都是老问题、与 0.4 无关 | `VERIFICATION.md`「dsh 0.4.0-rc.1 · 真机」 |
+| AJ-2 | 真机顺带发现的两处客户端缺陷，用户裁决在本分支一起修（#35 / #36） | 都是老问题、与 0.4 无关；修法见下两行 | `VERIFICATION.md`「dsh 0.4.0-rc.1 · 真机」 |
+| AJ-3 | #35：回合回填保留 `fork` / `queuedReason` | `client/store/reducer.ts` `boardEntryOf` 用 `TurnDto` 重建看板条目时，与活动环同列地从旧条目带过这两个只在内存看板里的键；没有就不带键。变异：去掉带过 → `store-reducer` 红 | `client/store/reducer.ts`；`tests/client-infra/store-reducer.test.ts` |
+| AJ-4 | #36：turns 的存储变更事件带 operationId 而不是存储键 | `resourceOf` 原样发 `change.key`，turns 的键是 `turnKey(operationId)`（`turn__帖__bot`），客户端按它标脏、按回填回来的 `turn:帖:bot` 清脏，永不相等 → 每次刷脏都再回填。根因是 L2 的键泄漏到 L0 事件，所以在边界处解：`turnOperationIdOf`（`records.ts`，`turnKey` 的逆）在 `resourceOf` 里对 turns 解码；其它表的键就是资源 id，不动。既有测试用的是不真实的 `turn:p1:b1` 键所以没抓到，现改用真实键形 | `host/api/subscribe.ts`；`host/storage/records.ts`；`tests/client-infra/subscribe.test.ts`、`tests/storage/domain-spec.test.ts` |
 

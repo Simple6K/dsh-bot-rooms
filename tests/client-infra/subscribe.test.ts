@@ -17,7 +17,10 @@ test('resourceOf maps every client-visible table; posts keys are chunkKey(roomId
   assert.deepEqual(resourceOf(put('posts', 'room-1')), { type: 'change', kind: 'post', roomId: 'room-1' }, 'a key without a chunk suffix is taken as the room')
   assert.deepEqual(resourceOf(put('items', 'item-9', 'dsh_bot_rooms')), { type: 'change', kind: 'item', id: 'item-9' })
   assert.equal(resourceOf(put('posts', 'r_1', 'dsh-bot-rooms')), undefined, 'the dash form is never a dsh unit name')
-  assert.deepEqual(resourceOf({ ...put('turns', 'turn:p1:b1'), operation: 'deleted' }), { type: 'change', kind: 'turn', id: 'turn:p1:b1', removed: true }, 'a deletion carries removed for every kind (design 002)')
+  // A turns record is keyed by `turnKey(operationId)`; the event names the operationId the client refetches by (#36).
+  assert.deepEqual(resourceOf(put('turns', 'turn__p1__b1')), { type: 'change', kind: 'turn', id: 'turn:p1:b1' })
+  assert.deepEqual(resourceOf(put('turns', 'turn__mail__m1')), { type: 'change', kind: 'turn', id: 'turn:mail:m1' })
+  assert.deepEqual(resourceOf({ ...put('turns', 'turn__p1__b1'), operation: 'deleted' }), { type: 'change', kind: 'turn', id: 'turn:p1:b1', removed: true }, 'a deletion carries removed for every kind (design 002)')
   assert.deepEqual(resourceOf({ ...put('posts', 'room-1_3'), operation: 'deleted' }), { type: 'change', kind: 'post', roomId: 'room-1', removed: true })
   assert.deepEqual(resourceOf({ ...put('rooms', 'r1'), operation: 'deleted' }), { type: 'change', kind: 'room', id: 'r1', removed: true })
   assert.equal('removed' in resourceOf(put('bots', 'b1'))!, false, 'a put never carries removed')

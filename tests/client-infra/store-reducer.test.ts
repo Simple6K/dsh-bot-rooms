@@ -316,13 +316,19 @@ test('design 008: a turn event with activity replaces the entry whole; the repla
 test('design 008: a dirty refetch rebuilds the entry from the TurnDto and carries the previous activity over; nothing to carry without one', () => {
   let state = applySnapshot(initialClientState, snapshot(0), 'r1')
   const activity = ring(1_000, [{ at: 1_000, text: 'tool: Read · a.ts', state: 'done' }], { ranMs: 42 })
-  state = applyEvent(state, change(1, 'turn', 'op1', { turn: { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'done', postId: 'p2', since: 2_000, updatedAt: 1_042, activity } }))
+  state = applyEvent(state, change(1, 'turn', 'op1', { turn: { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'done', postId: 'p2', since: 2_000, updatedAt: 1_042, activity, fork: 2 } }))
   // `event.turn === undefined` marks dirty; the page arrives as a TurnDto (no ring on the wire there).
   state = applyEvent(state, change(2, 'turn', 'op1'))
   assert.equal(state.dirty.has('turn:op1'), true)
   state = applyResource(state, { kind: 'turn', turn: turnDto('done', 1_042) })
-  assert.deepEqual(state.turns.get('op1'), { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'done', postId: 'p2', since: 1_042, updatedAt: 1_042, activity }, 'the ring survives the refetch')
+  assert.deepEqual(state.turns.get('op1'), { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'done', postId: 'p2', since: 1_042, updatedAt: 1_042, activity, fork: 2 }, 'the ring and the fork line survive the refetch (#35: the badge used to vanish on the first one)')
   assert.equal(state.turns.get('op1')?.activity, activity, 'same reference: the summary component does not re-render')
+  // A queued turn refetched while still reserved keeps its reason (the row reads 「排队中」, not 「思考中」).
+  state = applyEvent(state, change(3, 'turn', 'op1', { turn: { operationId: 'op1', roomId: 'r1', botId: 'b1', state: 'reserved', postId: 'p2', since: 3_000, updatedAt: 3_000, queuedReason: 'trunk-busy' } }))
+  state = applyEvent(state, change(4, 'turn', 'op1'))
+  state = applyResource(state, { kind: 'turn', turn: { ...turnDto('reserved', 3_000) } })
+  assert.equal(state.turns.get('op1')?.queuedReason, 'trunk-busy')
+  assert.equal('fork' in (state.turns.get('op1') ?? {}), false, 'a reserved entry carries no fork line')
   // A refetch of a turn that never had a ring stays without one (F1 / after a restart).
   state = applyResource(state, { kind: 'turn', turn: { ...turnDto('failed', 9_000), operationId: 'op7' } })
   assert.equal(state.turns.get('op7')?.activity, undefined)

@@ -260,6 +260,14 @@ export function turnKey(operationId: string): string {
   return operationId.replaceAll(':', '__')
 }
 
+/**
+ * The inverse, for the storage change that leaves this layer (`host/api/subscribe.ts`): the client addresses a turn by its
+ * operationId, so an event that carries the storage key would never match what a refetch returns (#36). Ids hold no `__`.
+ */
+export function turnOperationIdOf(key: string): string {
+  return key.startsWith('turn__') ? `turn:${key.slice('turn__'.length).replaceAll('__', ':')}` : key
+}
+
 /* ---------------------------------------------------------------------------------------------
  * mails
  * ------------------------------------------------------------------------------------------- */

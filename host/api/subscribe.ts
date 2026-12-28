@@ -10,6 +10,7 @@ import type { Turn } from '../../shared/domain/types.ts'
 import type { ResourceKind } from '../../shared/protocol/enums.ts'
 import type { RoomSummaryDto, TurnActivityDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import { STORAGE_DOMAIN } from '../../shared/protocol/constants.ts'
+import { turnOperationIdOf } from '../storage/records.ts'
 import type { EventBus, RingInput } from './eventBus.ts'
 import type { TurnLine } from '../turns/lines.ts'
 
@@ -31,8 +32,10 @@ const CHUNK_KEY = /^(.+)_(\d+)$/u
 
 /**
  * Translates one storage change into a ring event. A `posts` record is a chunk of one room
- * (`<roomId>_<n>`), so its write marks the room's post list; every other table is keyed by
- * resource id. Returns undefined for other domains and tables without a client resource.
+ * (`<roomId>_<n>`), so its write marks the room's post list; a `turns` record is keyed by
+ * `turnKey(operationId)` and goes out as the operationId (#36: the client refetches by it and
+ * clears its dirty mark by what comes back); every other table is keyed by resource id. Returns
+ * undefined for other domains and tables without a client resource.
  * A deletion carries `removed: true` for every kind (design 002): the client drops the record
  * instead of refetching a gone one.
  */
@@ -45,7 +48,7 @@ export function resourceOf(change: DomainChanged, domain: string = STORAGE_DOMAI
     const match = CHUNK_KEY.exec(change.key)
     return { type: 'change', kind, roomId: match === null ? change.key : match[1] ?? change.key, ...removed }
   }
-  return { type: 'change', kind, id: change.key, ...removed }
+  return { type: 'change', kind, id: kind === 'turn' ? turnOperationIdOf(change.key) : change.key, ...removed }
 }
 
 export interface EventSource {
