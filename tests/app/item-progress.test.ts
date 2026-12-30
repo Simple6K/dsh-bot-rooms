@@ -88,3 +88,68 @@ for (const action of ['waiting', 'needs_you', 'ask', 'canceled'] as const) {
     assert.equal(status(), expected)
   })
 }
+
+test('delayed working write racing with failed settlement stays waiting and never reverts to working', async t => {
+  const { h, items, facade, post, status } = await setup(t)
+  const workingEntered = Promise.withResolvers<void>()
+  const releaseWorking = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<string>()
+  h.backend.script = () => reply.promise
+
+  const table = h.app().storage.items
+  const origUpdate = table.update.bind(table)
+  let heldOnce = false
+  table.update = async (id, fn) => {
+    if (!heldOnce) {
+      heldOnce = true
+      workingEntered.resolve()
+      await releaseWorking.promise
+    }
+    return origUpdate(id, fn)
+  }
+
+  await post()
+  await workingEntered.promise
+  reply.reject(new TurnFailed('boom'))
+  await waitFor(() => facade.turns.list()[0], turn => turn?.state === 'failed')
+
+  releaseWorking.resolve()
+  await waitFor(status, s => s === 'waiting')
+
+  const item = items.list()[0]!
+  assert.equal(status(), 'waiting')
+  assert.deepEqual(items.events(item.id).map(e => [e.kind, e.data.to]), [
+    ['made', undefined], ['status', 'waiting'],
+  ])
+
+  // A late stale delivered notification after waiting has already landed must never revert to working.
+  const failedTurn = facade.turns.list()[0]!
+  await items.syncTurn({ ...failedTurn, state: 'delivered' })
+  assert.equal(status(), 'waiting')
+  assert.equal(items.events(item.id).length, 2)
+})
+
+test('startup replyOf ignores system and card posts carrying the same turnOpId appended after a bot reply', async t => {
+  const { h, items, post, status, roomId, bot } = await setup(t)
+  const result = await post()
+  await waitFor(status, s => s === 'done')
+  const item = items.list()[0]!
+  const turnOpId = result.turns[0]!.operationId
+  await h.app().storage.items.update(item.id, current => {
+    const made = current.events[0]!
+    return { ...current, events: [made], version: 1, lastEventId: made.id, status: 'planned', closedAt: undefined, closedBy: undefined }
+  })
+  await h.app().posts.append(roomId, {
+    id: 'p_sys_same_turn', roomId, author: { kind: 'system' }, kind: 'system', text: 'system notice',
+    createdAt: Date.now(), commandId: undefined, card: undefined, itemId: undefined, dispatchId: undefined, turnOpId,
+  })
+  await h.app().posts.append(roomId, {
+    id: 'p_card_same_turn', roomId, author: { kind: 'bot', botId: bot.id, name: bot.name }, kind: 'card', text: 'card notice',
+    createdAt: Date.now(), commandId: undefined,
+    card: { type: 'approval', state: 'allowed', toolName: 'shell', decision: 'allow' },
+    itemId: undefined, dispatchId: undefined, turnOpId,
+  })
+  await h.restart()
+  assert.equal(h.app().items.get(item.id)?.status, 'done')
+  assert.equal(h.app().items.events(item.id).at(-1)?.data.turnOpId, turnOpId)
+})

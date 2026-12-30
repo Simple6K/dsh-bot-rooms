@@ -280,7 +280,8 @@ export function createAntigravityClient(child: SubprocessHandleLike, options: An
             sessionRes = await withTimeout(conn.request(ACP_METHODS.sessionNew, baseParams), 'session/new')
           }
         }
-        const id = isRecord(sessionRes) && typeof sessionRes.sessionId === 'string' ? sessionRes.sessionId : ''
+        const returnedId = isRecord(sessionRes) && typeof sessionRes.sessionId === 'string' ? sessionRes.sessionId : ''
+        const id = returnedId.length > 0 ? returnedId : (resumed && knownId !== undefined ? knownId : '')
         if (id.length === 0) throw new BackendOpenError('protocol', false, 'Antigravity ACP server returned no sessionId')
         sessionId = id
         const desiredMode = options.permission?.kind === 'settings' ? acpModeForPermission(options.permission.mode) : undefined

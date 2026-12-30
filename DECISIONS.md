@@ -1255,9 +1255,9 @@ dsh 0.4 真机上 dsh-agent 主线忙时第二条 @ 一直 `trunk-busy` 排队�
 - AL-3　接入现有三级权限设置（`PERMISSION_SETTINGS_KINDS` 加入 `'antigravity'`）：未设置不下发任何旗标与 `set_mode`（PI-1）；手写传输/权限旗标在保存与 spawn 两道关拦截（PI-3）；`default` / `acceptEdits` / `plan` / `auto`（附 `--sandbox`，不可用时记日志跳过，PI-4）走 `session/set_mode`，`dontAsk` 静默拒绝非白名单权限请求，`bypassPermissions` 仅由结构化设置下发 `--dangerously-skip-permissions`。
 - AL-4　人设、记忆与房间工具指引通过 `_meta.antigravity.systemPrompt.append` 注入，保持用户正文干净；裸命令 `agy` 在桌面端 `PATH` 未命中时回退探测 `$HOME/.local/bin/agy`。
 
-## AM · 人交办的任务自动成单（设计 016，2026-12-29）
+## AM · 人交办的任务自动成单（设计 017，2026-12-29）
 
-- AM-1　按[设计 016 §9](docs/arch/016-human-task-items.md#9-用户的决定2026-12-29)，人显式 @ 或引用唤醒的每个未暂停成员各有一张单。预留前建单，`made.mail=null`，避免二次唤醒。
+- AM-1　按[设计 017 §9](docs/arch/017-human-task-items.md#9-用户的决定2026-12-29)，人显式 @ 或引用唤醒的每个未暂停成员各有一张单。预留前建单，`made.mail=null`，避免二次唤醒。
 - AM-2　存储端为缺失的 `titleSource` 补 `first-line`，DTO 则允许缺键，兼容两个方向的版本差。手建单也有这个默认值，只有 `sourcePostId` 能证明来源。
 - AM-3　`ITEM_LINK_TYPES` 对齐领域、协议和存储。工具公开的链接仍限原四种，交接只能由宿主根据已提交的邮件写入。
 - AM-4　基础 schema 独立到 `records-primitives.ts`，工单从这个叶子模块导入，`records.ts` 再导出。这样直接加载工单 schema 也不会在循环依赖中读到未初始化的提问定义。
@@ -1271,3 +1271,4 @@ dsh 0.4 真机上 dsh-agent 主线忙时第二条 @ 一直 `trunk-busy` 排队�
 - AM-12　无 `sourcePostId` 的单独立展示，不显示取消，兼容旧宿主与手建单。
 - AM-13　`host/backends/itemRule.ts` 统一维护规则。dsh-agent 主线和分叉在人设之后按同级段名排序，CLI-ACP 与 Claude stream-json 共享 CLI 说明，Codex 在更新和提问工具描述中说明省略规则。worker 不接收成员规则，关闭自动建单时隐藏相应行为段。
 - AM-14　用户反馈「诗已经写完，工单还在待开始」。原 D9 依赖 Bot 显式关单，直接答复时只有 made 事件。现按来源帖、房间和 owner 匹配，投递后进入进行中，失败或无有效结果转等待。仅在非空答复落库、交接判定通过、无提问、无链接、无活动派工、无人另行维护时由系统记完成。进度不寄信，允许非任务回收，异步总结先于最终关单。启动时对已有单按同一规则校正。纯文字进度也可能满足直接答复条件，未完成时应显式维护工单。
+- AM-15　合并复核修复（2026-12-30）：① `syncTurn` 的 `done` 路径检查历史派工（`hasDispatches`），避免已有派工记录的工单因直接答复被误自动关单；② `distinctBindingOf` 在「有绑定与无绑定回合混跑」时返回 `none`（仅在存在 ≥ 2 张不同工单时返回 `ambiguous`）防止误挂，分叉 CLI `dispatch` 与 `dsh-agent` 工具经 `turnOpIdOf` 精确解析当前回合绑定；③ `syncTurn` 按 `itemId` 串行化并复查实时回合状态（`turnOf`），消除迟到 `working` 写覆盖 `waiting` 的竞态；④ 人手动取消带 `sourcePostId` 的自动工单（`canceled`）不欠醒单邮标，避免清理占位单（含清空历史后收拾）无意义唤醒，同时保留手建单的 ADR-8 唤醒语义；⑤ Antigravity 后端与 MCP 工具尊重 `itemsAutoCreate` 开关，并补齐 `session/load` / `session/resume` 空返回（不含 `sessionId`）沿用 `knownId` 的回落；⑥ 加固 `reclaim`（仅在 `table.update` 提交成功后置 `deleting`，重试退避期间不误拦并发编辑）与部分总结 `titleSource: 'model'`、`rooms.recover` 的 `replyOf` 仅收 Bot 消息帖、`summary` 在 `Promise.race` 后立即移除超时 abort 监听；⑦ `host/auxiliary-slot.mjs` 改用顶层 `await import()` 消除真实 dsh 并发加载 `@deepseek-ai/dsh-auxiliary-model/slot` 时的 `ERR_REQUIRE_ESM_RACE_CONDITION`。设计文档编号顺延为 `docs/arch/017-human-task-items.md`（与 Antigravity 的 `016` 区分，剥除脚本名保持 `scripts/strip-design-016.mjs` 不变）。

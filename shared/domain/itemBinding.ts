@@ -52,11 +52,17 @@ export function boundItemOf(turn: Source, reads: BindingReads, depth = 0): ItemB
 export function distinctBindingOf(turns: readonly Source[], reads: BindingReads): ItemBinding {
   const ids: string[] = []
   let missing: Missing = { kind: 'none', reason: 'no-source' }
+  let sawMissing = false
   for (const turn of turns) {
     const match = boundItemOf(turn, reads)
     if (match.kind === 'item') ids.push(match.itemId)
     else if (match.kind === 'ambiguous') ids.push(...match.itemIds)
-    else if (missing.reason !== 'depth' && missing.reason !== 'cycle') missing = match
+    else {
+      sawMissing = true
+      if (missing.reason !== 'depth' && missing.reason !== 'cycle') missing = match
+    }
   }
-  return unique(ids, missing)
+  const result = unique(ids, missing)
+  if (sawMissing && result.kind === 'item') return missing
+  return result
 }

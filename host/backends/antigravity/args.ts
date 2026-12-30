@@ -10,6 +10,7 @@ import type { EffectivePermission } from '../../../shared/domain/permissions.ts'
 import type { AgentPermissionMode } from '../../../shared/domain/types.ts'
 import { ANTIGRAVITY_REFUSED_FLAGS } from '../../../shared/protocol/enums.ts'
 import { MCP_BOT_SERVER_NAME, MCP_WORKER_SERVER_NAME } from '../../cli/mcp.ts'
+import { TASK_ITEMS_RULE_MCP } from '../itemRule.ts'
 
 export interface PathEnv {
   readonly PATH?: string | undefined
@@ -140,6 +141,7 @@ export function systemPromptAppendOf(parts: {
   readonly memory: string
   readonly isWorker: boolean
   readonly hasMcp: boolean
+  readonly itemsAutoCreate?: boolean | undefined
 }): string {
   if (parts.isWorker) {
     const lines = [
@@ -159,6 +161,9 @@ export function systemPromptAppendOf(parts: {
       ? `You are "${parts.botName}", a persistent bot in a shared DSH room. Use the "${MCP_BOT_SERVER_NAME}" MCP tools: room_memory_write (persistent notes), room_item_add / room_item_update / room_item_ask (work items), room_handoff_reply (peer hand-offs), room_dispatch / room_dispatch_follow_up (git worktree workers), and room_ask_user (multiple-choice question card in the room).`
       : `You are "${parts.botName}", a persistent bot in a shared DSH room.`,
   )
+  if (!parts.isWorker && parts.hasMcp && parts.itemsAutoCreate !== false) {
+    sections.push(TASK_ITEMS_RULE_MCP)
+  }
   if (parts.memory.trim().length > 0) {
     sections.push(`## Persistent memory (MEMORY.md — update only through room_memory_write)\n${parts.memory.trim()}`)
   }

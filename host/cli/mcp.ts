@@ -107,10 +107,16 @@ const ASK_USER_TOOL_SCHEMA = {
   },
 } as const
 
-const BOT_TOOLS = buildSpecs(BOT_TOOL_DESCRIPTIONS, ['botId', 'roomId'])
+const OMIT_ITEM_ID_HINT = ' Omit itemId inside a turn the human @-ed you about: the system tracks that item.'
+const BOT_TOOLS_MANUAL = buildSpecs(BOT_TOOL_DESCRIPTIONS, ['botId', 'roomId'])
+const BOT_TOOLS_AUTO = buildSpecs({
+  ...BOT_TOOL_DESCRIPTIONS,
+  'item-update': `${BOT_TOOL_DESCRIPTIONS['item-update']}${OMIT_ITEM_ID_HINT}`,
+  'item-ask': `${BOT_TOOL_DESCRIPTIONS['item-ask']}${OMIT_ITEM_ID_HINT}`,
+}, ['botId', 'roomId'])
 const WORKER_TOOLS = buildSpecs(WORKER_TOOL_DESCRIPTIONS, ['dispatchId'])
 
-const BOT_TOOL_SET = new Set<string>([...BOT_TOOLS.map((tool) => tool.name), ROOM_ASK_USER_TOOL])
+const BOT_TOOL_SET = new Set<string>([...BOT_TOOLS_MANUAL.map((tool) => tool.name), ROOM_ASK_USER_TOOL])
 const WORKER_TOOL_SET = new Set<string>(WORKER_TOOLS.map((tool) => tool.name))
 
 /** Whether an ACP `call_mcp_tool` permission request targets this session's own built-in room MCP server. */
@@ -125,6 +131,7 @@ export interface McpRouteDeps {
   readonly resolveIdentity?: ((token: string) => CliIdentity | undefined) | undefined
   readonly dispatch: CliDispatcher
   readonly onQuestion?: McpQuestionHandler | undefined
+  readonly itemsAutoCreate?: boolean | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
 }
 
@@ -163,7 +170,7 @@ export function createMcpRouteHandler(deps: McpRouteDeps): WebRoute['handler'] {
       const answers = Object.fromEntries(parsed.questions.map((question, index) => [question.prompt, outcome.choices[index] ?? []]))
       return toolReply(JSON.stringify({ answered: true, answers }))
     }
-    const catalog = isWorker ? WORKER_TOOLS : BOT_TOOLS
+    const catalog = isWorker ? WORKER_TOOLS : BOT_TOOLS_MANUAL
     const tool = catalog.find((candidate) => candidate.name === params.name)
     if (tool === undefined) return toolReply(`Unknown room tool: ${params.name}`, true)
     const bound = isWorker
@@ -235,9 +242,10 @@ export function createMcpRouteHandler(deps: McpRouteDeps): WebRoute['handler'] {
         sendJson(res, 200, { jsonrpc: '2.0', id, result: {} })
         return
       case 'tools/list': {
+        const botTools = deps.itemsAutoCreate === false ? BOT_TOOLS_MANUAL : BOT_TOOLS_AUTO
         const tools = isWorker
           ? WORKER_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
-          : [...BOT_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ASK_USER_TOOL_SCHEMA]
+          : [...botTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ASK_USER_TOOL_SCHEMA]
         sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools } })
         return
       }

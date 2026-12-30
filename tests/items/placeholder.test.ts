@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
+import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { createAppHarness } from '../helpers/app-harness.ts'
 
 async function setup(t: TestContext) {
@@ -54,6 +55,7 @@ test('summary finalizes made, respects edits and terminal status, never reclaims
   assert.equal(await items.reclaim(b.id), false)
   await items.applySummary(b.id, split)
   assert.equal(items.get(b.id)?.title, 'mine')
+  assert.equal(items.get(b.id)?.titleSource, 'model')
   assert.equal(items.detail(b.id)?.description, split.description)
   assert.ok(logs.some(l => l.data.partial))
   await items.edit(b.id, { description: 'mine' }, actor)
@@ -80,4 +82,42 @@ test('host-only handoff link is unmailed, idempotent, and protects an open item 
   await items.transition(id, 'done', actor)
   await items.link(id, { ...link, ref: 'm2' }, actor)
   assert.deepEqual(items.get(id)?.links, [link])
+})
+
+test('retryable failure on reclaim update does not block concurrent bot edit during backoff', async t => {
+  const { items, create, storage, actor } = await setup(t)
+  const { id } = await create('p')
+  const origUpdate = storage.items.update.bind(storage.items)
+  const backoffEntered = Promise.withResolvers<void>()
+  const allowRetry = Promise.withResolvers<void>()
+  let failOnce = true
+  let editing = false
+  storage.items.update = async (targetId, fn) => {
+    if (!editing && failOnce) {
+      failOnce = false
+      // Simulate speculative transform invocation before a retryable storage write failure.
+      fn(storage.items.get(targetId)!)
+      queueMicrotask(() => backoffEntered.resolve())
+      throw new BotRoomsError('storageUnavailable', 'transient write error')
+    }
+    if (!editing) {
+      await allowRetry.promise
+      storage.items.update = origUpdate
+    }
+    return origUpdate(targetId, fn)
+  }
+
+  const reclaiming = items.reclaim(id)
+  await backoffEntered.promise
+  editing = true
+  try {
+    await items.edit(id, { title: 'concurrent' }, actor)
+  } finally {
+    editing = false
+  }
+  allowRetry.resolve()
+
+  assert.equal(await reclaiming, false)
+  assert.equal(items.get(id)?.title, 'concurrent')
+  assert.equal(items.get(id)?.status, 'planned')
 })

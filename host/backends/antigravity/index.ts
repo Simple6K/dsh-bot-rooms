@@ -20,6 +20,7 @@ import { buildAntigravityArgv, systemPromptAppendOf, type PathEnv } from './args
 import { createAntigravityClient, type AntigravityClientLimits } from './client.ts'
 
 export interface AntigravityBackendOptions {
+  readonly itemsAutoCreate?: boolean | undefined
   readonly spawn?: SpawnLike | undefined
   readonly env?: EnvSource | undefined
   readonly pathEnv?: PathEnv | undefined
@@ -154,7 +155,14 @@ export function createAntigravityBackend(options: AntigravityBackendOptions): An
       roomId: effectiveRoomId,
       dispatchId: worker?.dispatchId,
       cwd,
-      systemPromptAppend: systemPromptAppendOf({ botName: bot.name, soul, memory, isWorker: worker !== undefined, hasMcp }),
+      systemPromptAppend: systemPromptAppendOf({
+        botName: bot.name,
+        soul,
+        memory,
+        isWorker: worker !== undefined,
+        hasMcp,
+        itemsAutoCreate: options.itemsAutoCreate,
+      }),
       mcpUrl: hasMcp ? mcpUrl : undefined,
       token: hasMcp ? token : undefined,
       revokeToken: options.revokeToken,

@@ -10,7 +10,7 @@ import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
 import {
   closeGuard, itemTransition, isOpenItem, nextMailAttempt, owedMail, validateAsk,
-  type ItemActor, type ItemQuestion, type ItemStatus, type OpenWork,
+  type ItemActor, type ItemQuestion, type ItemStatus, type OpenWork, type Turn,
 } from '../../shared/domain/index.ts'
 import type { ItemEventInput, ItemsFacade } from '../facade.ts'
 import type { BotsFacade, RoomsFacade } from '../facade.ts'
@@ -29,6 +29,8 @@ export interface ItemsDeps {
   readonly rooms: Pick<RoomsFacade, 'get' | 'enqueue'>
   /** Live worker state of an item's dispatch links (I6 close guard reads dispatches, not cached links). */
   readonly openWorkOf: (itemId: string) => OpenWork
+  readonly hasDispatches?: ((itemId: string) => boolean) | undefined
+  readonly turnOf?: ((operationId: string) => Turn | undefined) | undefined
   readonly enqueueSystem: (roomId: string, cmd: RoomCommand) => Promise<unknown>
   readonly now?: (() => number) | undefined
   readonly sleep?: Sleeper | undefined
@@ -233,7 +235,7 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       }
       assertCanClose(record)
       const at = now()
-      const mail = actor.kind === 'bot' && actor.botId === record.ownerId ? null : owedMail(at)
+      const mail = (actor.kind === 'bot' && actor.botId === record.ownerId) || (actor.kind === 'human' && to === 'canceled' && record.sourcePostId !== undefined) ? null : owedMail(at)
       const stored: ItemEventRecord = {
         id: newId('evt'), kind: 'status', actor, data: { from: record.status, to, ...(note === undefined ? {} : { note }) }, at, mail,
       }

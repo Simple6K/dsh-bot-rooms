@@ -29,6 +29,7 @@ export interface BotToolContext {
    * turn lands there without guessing from the turns. Absent for a scope opened before rooms were bound.
    */
   readonly roomId?: string | undefined
+  readonly turnOpIdOf?: (() => string | undefined) | undefined
   readonly now?: (() => number) | undefined
   readonly log: (event: string, data: Record<string, unknown>) => void
 }
@@ -93,7 +94,7 @@ const optionalText = (value: string | undefined, name: string, max: number): str
 const followingItem = str('Work item id. Omit it when exactly one work item follows your turn.')
 function resolveItemId(ctx: BotToolContext, requested?: string): string {
   if (requested !== undefined) return requested
-  const binding = bindingOf(ctx.facade, ctx.botId, ctx.roomId, undefined, ctx.log)
+  const binding = bindingOf(ctx.facade, ctx.botId, ctx.roomId, ctx.turnOpIdOf?.(), ctx.log)
   if (binding.kind === 'item') return binding.itemId
   throw new ToolFailure('ItemRequired', binding.kind === 'ambiguous'
     ? `Several work items follow your turns; pass item_id: ${binding.itemIds.join(', ')}`
@@ -429,7 +430,7 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       environment: 'independent',
       execute: (args, exec) => run(exec.signal, async () => {
         const roomId = resolveRoom(ctx, args.room_id)
-        const match = args.item_id === undefined ? bindingOf(facade, ctx.botId, roomId, undefined, ctx.log) : undefined
+        const match = args.item_id === undefined ? bindingOf(facade, ctx.botId, roomId, ctx.turnOpIdOf?.(), ctx.log) : undefined
         const resolvedId = match?.kind === 'item' ? match.itemId : args.item_id
         if (resolvedId !== undefined) {
           const item = facade.items.get(resolvedId)

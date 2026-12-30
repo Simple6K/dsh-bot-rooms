@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
+import { createCliDispatcher } from '../../host/cli/index.ts'
 import { createGitWorktree } from '../../host/backends/git/index.ts'
 import type { Step } from '../../shared/domain/types.ts'
 import { BackendOpenError } from '../../host/ports.ts'
@@ -85,6 +86,97 @@ describe('host/dispatch', () => {
     assert.equal(item.status, 'working')
   })
 
+  it('cancelling a linked worker after a direct reply never auto-closes the item on progress recovery or restart', async t => {
+    const storage = await createHarness()
+    const workers = new FakeWorkers()
+    const backend = new ScriptedBackend()
+    const build = async (): Promise<BotRoomsApp> => {
+      const app = createApp(await storage.open(), {
+        backendFor: () => backend,
+        openWorker: workers.openWorker,
+        worktree: new FakeWorktree(),
+      }, { sleep: async () => {} })
+      await app.recover()
+      return app
+    }
+    t.after(async () => { await storage.cleanup() })
+    const first = await build()
+    const { botId, roomId } = await roomWithBot(first, 'Ada')
+    let dispatchId: string | undefined
+    backend.script = async (_botId, input) => {
+      if (input.trigger.kind === 'post') {
+        const started = await first.dispatch.start(botId, { roomId, task: 'cancel after reply' })
+        dispatchId = started.id
+        return 'The worker has started.'
+      }
+      return 'Acknowledged.'
+    }
+    await first.facade.rooms.post({ roomId, authorId: 'human', text: '@Ada run', commandId: commandId() })
+    await waitFor(() => first.turns.list().find(turn => turn.trigger.kind === 'post'), turn => turn?.state === 'done' && turn.handoffEvaluated)
+    const item = first.items.list()[0]!
+    assert.ok(dispatchId !== undefined)
+    assert.equal(first.dispatch.get(dispatchId)?.itemId, item.id)
+    assert.equal(item.status, 'working')
+    await first.dispatch.cancel(dispatchId, 'stopped by human')
+    assert.equal(first.items.events(item.id).some(e => e.kind === 'commented'), false)
+    assert.equal(first.dispatch.openWorkOf(item.id).workers.length, 0)
+    await first.rooms.recoverItemProgress()
+    assert.equal(first.items.get(item.id)?.status, 'working')
+    await first.dispose()
+
+    const second = await build()
+    assert.equal(second.items.get(item.id)?.status, 'working')
+    await second.dispose()
+  })
+
+  it('a linked dispatch that cancels or fails before the turn ends does not auto-close the item on text reply', async t => {
+    const { app, backend, workers } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    let cancelledId: string | undefined
+    backend.script = async (_botId, input) => {
+      if (input.trigger.kind === 'post') {
+        const started = await app.dispatch.start(botId, { roomId, task: 'cancelled before reply' })
+        cancelledId = started.id
+        await app.dispatch.cancel(started.id, 'cancelled early')
+        return 'Worker was cancelled before reply.'
+      }
+      return 'Acknowledged.'
+    }
+    await app.facade.rooms.post({ roomId, authorId: 'human', text: '@Ada run cancel', commandId: commandId() })
+    await waitFor(() => app.turns.list().find(turn => turn.trigger.kind === 'post'), turn => turn?.state === 'done' && turn.handoffEvaluated)
+    const cancelledItem = app.items.list()[0]!
+    assert.ok(cancelledId !== undefined)
+    assert.equal(app.dispatch.get(cancelledId)?.itemId, cancelledItem.id)
+    assert.equal(app.dispatch.get(cancelledId)?.state, 'failed')
+    assert.equal(app.items.events(cancelledItem.id).some(e => e.kind === 'commented'), false)
+    assert.equal(app.dispatch.openWorkOf(cancelledItem.id).workers.length, 0)
+    assert.equal(cancelledItem.status, 'working')
+    await app.rooms.recoverItemProgress()
+    assert.equal(app.items.get(cancelledItem.id)?.status, 'working')
+
+    // Also cover a dispatch whose openWorker fails before the turn ends (no noteItem written).
+    const { botId: beaId, roomId: room2Id } = await roomWithBot(app, 'Bea')
+    workers.failNextWith = new BackendOpenError('spawn', true, 'spawn failed')
+    backend.script = async (_botId, input) => {
+      if (input.trigger.kind === 'post') {
+        await assert.rejects(app.dispatch.start(beaId, { roomId: room2Id, task: 'fails to open' }), /spawn failed/)
+        return 'Worker failed to start.'
+      }
+      return 'Acknowledged.'
+    }
+    const post2 = await app.facade.rooms.post({ roomId: room2Id, authorId: 'human', text: '@Bea run fail', commandId: commandId() })
+    await waitFor(
+      () => app.turns.list().find(turn => turn.trigger.kind === 'post' && turn.trigger.postId === post2.post.id),
+      turn => turn?.state === 'done' && turn.handoffEvaluated,
+    )
+    const failedItem = app.items.list(room2Id)[0]!
+    assert.equal(app.items.events(failedItem.id).some(e => e.kind === 'commented'), false)
+    assert.equal(app.dispatch.openWorkOf(failedItem.id).workers.length, 0)
+    assert.equal(failedItem.status, 'working')
+    await app.rooms.recoverItemProgress()
+    assert.equal(app.items.get(failedItem.id)?.status, 'working')
+  })
+
   it('auto-links one turn, blocks cancellation during prepare and skips ambiguous forks', async t => {
     const { app, backend, logs, worktree } = await setup(t)
     const { botId, roomId } = await roomWithBot(app, 'Ada')
@@ -107,6 +199,25 @@ describe('host/dispatch', () => {
     await waitFor(() => backend.deliveries.length, n => n === 2)
     assert.equal((await app.dispatch.start(botId, { roomId, task: 'two' })).itemId, undefined)
     assert.ok(logs.some(l => l.event === 'dispatch.linkSkipped' && l.data.reason === 'ambiguous'))
+  })
+
+  it('CLI dispatch with a fork identity links to the fork item when trunk and fork are both delivered', async t => {
+    const { app, backend, logs } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    backend.forkable = true
+    backend.script = () => new Promise(() => {})
+    const first = await app.facade.rooms.post({ roomId, authorId: 'human', text: '@Ada trunk work', commandId: commandId() })
+    await waitFor(() => backend.deliveries.length, n => n === 1)
+    const second = await app.facade.rooms.post({ roomId, authorId: 'human', text: '@Ada fork work', commandId: commandId() })
+    await waitFor(() => backend.deliveries.length, n => n === 2)
+    const forkTurnOpId = second.turns[0]!.operationId
+    const trunkItem = app.items.list(roomId).find(item => item.sourcePostId === first.post.id)!
+    const forkItem = app.items.list(roomId).find(item => item.sourcePostId === second.post.id)!
+    assert.notEqual(trunkItem.id, forkItem.id)
+    const cli = createCliDispatcher({ app })
+    const started = await cli('dispatch', { botId, roomId, task: 'fork worker' }, { botId, roomId, turnOpId: forkTurnOpId, dispatchId: undefined }) as { readonly dispatchId: string }
+    assert.equal(app.dispatch.get(started.dispatchId)?.itemId, forkItem.id)
+    assert.equal(logs.some(l => l.event === 'dispatch.linkSkipped'), false)
   })
 
   it('start: worktree → record → worker card → openWorker(worktree cwd, dispatchId); the card is linked to the dispatch', async (t) => {

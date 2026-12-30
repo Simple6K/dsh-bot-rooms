@@ -204,6 +204,43 @@ describe('host/cli routes', () => {
     assert.equal(bad.json.code, 'invalidRequest')
     dispose2()
   })
+
+  it('/dsh-bot-rooms/cli/mcp tools/list includes Omit itemId by default and omits it when itemsAutoCreate is false', async () => {
+    const registry = createCliIdentityRegistry()
+    const botToken = registry.issue({ botId: 'bot_mcp', dispatchId: undefined, roomId: 'room_1' })
+    const listTools = async (itemsAutoCreate?: boolean): Promise<Array<{ readonly name: string; readonly description: string }>> => {
+      const web = fakeWebServer()
+      const dispose = registerCliRoutes(web as unknown as Pick<WebServer, 'register'>, {
+        token,
+        resolveIdentity: registry.resolve,
+        dispatch: async () => undefined,
+        ...(itemsAutoCreate === undefined ? {} : { itemsAutoCreate }),
+        log: () => undefined,
+      })
+      try {
+        const handler = web.routes.get(CLI_MCP_ROUTE)?.handler as Handler
+        const req = new FakeRequest('POST', CLI_MCP_ROUTE, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), { remoteAddress: '127.0.0.1' })
+        req.headers[CLI_TOKEN_HEADER] = botToken
+        const res = await call(handler, req)
+        assert.equal(res.status, 200)
+        return (JSON.parse(res.body) as { result: { tools: Array<{ readonly name: string; readonly description: string }> } }).result.tools
+      } finally {
+        dispose()
+      }
+    }
+
+    const defaultTools = await listTools()
+    for (const toolName of ['room_item_update', 'room_item_ask']) {
+      const desc = defaultTools.find((t) => t.name === toolName)?.description ?? ''
+      assert.ok(desc.includes('Omit itemId'), `default ${toolName} description should mention Omit itemId`)
+    }
+
+    const manualTools = await listTools(false)
+    for (const toolName of ['room_item_update', 'room_item_ask']) {
+      const desc = manualTools.find((t) => t.name === toolName)?.description ?? ''
+      assert.equal(desc.includes('Omit itemId'), false, `itemsAutoCreate=false ${toolName} description should omit Omit itemId`)
+    }
+  })
 })
 
 describe('host/cli dispatcher over the composition root', () => {

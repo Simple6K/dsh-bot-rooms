@@ -219,6 +219,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
   }
   const antigravityBackend = (): ReturnType<typeof createAntigravityBackend> => {
     antigravity ??= createAntigravityBackend({
+      itemsAutoCreate: options.itemsAutoCreate,
       spawn: options.antigravity?.spawn ?? options.cliAcp?.spawn,
       env: options.antigravity?.env,
       pathEnv: options.antigravity?.pathEnv,

@@ -419,22 +419,22 @@ Applied by issue #1 · the sent body on the turn record (2026-12-26; additive; t
 | `host/storage/records.ts` `TurnRecordSchema` (L2; ADR-3 optional field) | += `body?: string` — the body the last attempt was delivered with, written in the same update as the `delivered` mark; absent on rows from before the field and on turns never delivered | 「查看发送内容」: the body is built at delivery and never kept, so a person debugging an odd answer could not see what the bot was actually sent | #1 |
 | `shared/protocol/dto.ts` `TurnDtoSchema` (L0) | += `body?: string` — returned by `GET /resource?kind=turn` only; the `/state` turn board (`TurnBoardEntryDto`) does not carry it | same | #1 |
 
-## Applied by design 016 · 人交办的任务自动成单
+## Applied by design 017 · 人交办的任务自动成单
 
 S1 登记数据模型和兼容性，S2 登记占位与辅助模型，S3 登记挂载与回滚。S4 复用已有命令和事件，无新增路由。
 
-| Contract | Change | Why | Design 016 |
+| Contract | Change | Why | Design 017 |
 |---|---|---|---|
-| `shared/domain/types.ts` | `ItemLink` += `{type:'handoff', ref: mailId, toBotId}`；`BotItem` += `sourcePostId?: string`、`titleSource: 'first-line' \| 'model'`；新常量 `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`（I15 三层镜像） | 交接留痕、占位单来源、跨层核对 | 016 §4 (S1) |
-| `shared/domain/itemBinding.ts`、`taskSummary.ts`（新） | 纯函数：`boundItemOf` / `distinctBindingOf` / `BINDING_DEPTH_MAX` / `BindingReads` / `ItemBinding`；`firstNonEmptyLine` / `soulFirstParagraph` / `clipBytes` / `parseTaskSummary` | N4 推导、D2 / D3 / D13 的纯规则；经 `index.ts` 导出 | 016 §4 (S1) |
-| `shared/protocol/enums.ts`、`limits.ts` | `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`；`LIMITS` += `summarySoulMax: 300`(S1)、`summaryTimeoutMs: 8_000`、`summaryMaxTokens: 2048`、`summaryInputMaxBytes: 4096`(S2) | 上限只定义一次；I15 | 016 §4 (S1/S2) |
-| `shared/protocol/dto.ts` | `ItemLinkDtoSchema` += `handoff`；`ItemDtoSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).optional()`（线上不 default，旧宿主可解析） | 右栏分组 / 取消门控 / 芯片 | 016 §4 (S1) |
-| `host/storage/records.ts` → `records-primitives.ts` + `records-items.ts` | items 段与 `id` / `ms` / `QuestionRecordSchema` 拆到两个新文件，`records.ts` 显式再导出（导入点零改动）；`ItemRecordSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).default('first-line')`（旧行可解析）；`ItemLinkRecordSchema` += `handoff` | `records.ts` 已 517 行超限；循环导入会让 `z.array(QuestionRecordSchema)` 在 TDZ 读到未初始化常量 | 016 §4 (S1) |
-| `host/facade.ts` `ItemsFacade.create` | 入参 += `sourcePostId?: string`、`mail?: boolean`（默认 true = 今天的规则；false → `made.mail = null`）；同 `(roomId, sourcePostId, ownerId)` 已存在则返回它（F6） | N3、F6 | 016 §4 (S2) |
-| `host/facade.ts` `HandoffFacade` | += `factsOf(mailId): {srcTurnOpId, fromBotId, toBotId} \| undefined`（模块内 `infoOf` 已有） | 绑定推导要读邮件；工具 / CLI 只拿得到门面 | 016 §4 (S3) |
-| `shared/protocol/cli.ts` | `'item-update'`、`'item-ask'` 的 `itemId: id` → `id.optional()`；`bin/bot-rooms.mjs` 两动词的 `required()` 去掉 `itemId`，用法文本改 `[--item-id <id>]` | 省略规则要到达宿主，bin 不能先退出 2 | 016 §4 (S3) |
-| `host/index.ts` `Config` | += `items: { autoCreate: boolean }`（默认 true） | 回滚开关（D20） | 016 §4 (S2) |
-| `package.json` | `@deepseek-ai/dsh-auxiliary-model` 作为 optional peerDependency（`>=0.2.2-rc.3 <0.5.0`）+ devDependency `0.4.0-rc.1`；tsdown `neverBundle` 保持外置 | `bindSlot` 要调包内私有方法，不能鸭子类型 | 016 §4 (S2) |
+| `shared/domain/types.ts` | `ItemLink` += `{type:'handoff', ref: mailId, toBotId}`；`BotItem` += `sourcePostId?: string`、`titleSource: 'first-line' \| 'model'`；新常量 `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`（I15 三层镜像） | 交接留痕、占位单来源、跨层核对 | 017 §4 (S1) |
+| `shared/domain/itemBinding.ts`、`taskSummary.ts`（新） | 纯函数：`boundItemOf` / `distinctBindingOf` / `BINDING_DEPTH_MAX` / `BindingReads` / `ItemBinding`；`firstNonEmptyLine` / `soulFirstParagraph` / `clipBytes` / `parseTaskSummary` | N4 推导、D2 / D3 / D13 的纯规则；经 `index.ts` 导出 | 017 §4 (S1) |
+| `shared/protocol/enums.ts`、`limits.ts` | `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`；`LIMITS` += `summarySoulMax: 300`(S1)、`summaryTimeoutMs: 8_000`、`summaryMaxTokens: 2048`、`summaryInputMaxBytes: 4096`(S2) | 上限只定义一次；I15 | 017 §4 (S1/S2) |
+| `shared/protocol/dto.ts` | `ItemLinkDtoSchema` += `handoff`；`ItemDtoSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).optional()`（线上不 default，旧宿主可解析） | 右栏分组 / 取消门控 / 芯片 | 017 §4 (S1) |
+| `host/storage/records.ts` → `records-primitives.ts` + `records-items.ts` | items 段与 `id` / `ms` / `QuestionRecordSchema` 拆到两个新文件，`records.ts` 显式再导出（导入点零改动）；`ItemRecordSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).default('first-line')`（旧行可解析）；`ItemLinkRecordSchema` += `handoff` | `records.ts` 已 517 行超限；循环导入会让 `z.array(QuestionRecordSchema)` 在 TDZ 读到未初始化常量 | 017 §4 (S1) |
+| `host/facade.ts` `ItemsFacade.create` | 入参 += `sourcePostId?: string`、`mail?: boolean`（默认 true = 今天的规则；false → `made.mail = null`）；同 `(roomId, sourcePostId, ownerId)` 已存在则返回它（F6） | N3、F6 | 017 §4 (S2) |
+| `host/facade.ts` `HandoffFacade` | += `factsOf(mailId): {srcTurnOpId, fromBotId, toBotId} \| undefined`（模块内 `infoOf` 已有） | 绑定推导要读邮件；工具 / CLI 只拿得到门面 | 017 §4 (S3) |
+| `shared/protocol/cli.ts` | `'item-update'`、`'item-ask'` 的 `itemId: id` → `id.optional()`；`bin/bot-rooms.mjs` 两动词的 `required()` 去掉 `itemId`，用法文本改 `[--item-id <id>]` | 省略规则要到达宿主，bin 不能先退出 2 | 017 §4 (S3) |
+| `host/index.ts` `Config` | += `items: { autoCreate: boolean }`（默认 true） | 回滚开关（D20） | 017 §4 (S2) |
+| `package.json` | `@deepseek-ai/dsh-auxiliary-model` 作为 optional peerDependency（`>=0.2.2-rc.3 <0.5.0`）+ devDependency `0.4.0-rc.1`；tsdown `neverBundle` 保持外置 | `bindSlot` 要调包内私有方法，不能鸭子类型 | 017 §4 (S2) |
 | `host/facade.ts` | `ItemsFacade.itemIdOfEvent(eventId)`、`autoCreate`，`ItemPatch.addLink` 排除 handoff | wake 查来源，开关在各入口一致，N8 仅允许宿主写交接 | S3 §5.2–5.4 |
 | `host/app/index.ts`、`host/dispatch/index.ts` | `AppOptions.summary?`、`itemsAutoCreate?`、派工依赖 `bindingOf?` | 可注入模型，关闭后保持显式传 id 的路径 | S2–S3 D20 |
 | `cordis.patch.yml`、`package.json` | 新增设置行 `auxiliary-model-bot-rooms-task-summary` 及 `./auxiliary-slot` 子路径，缺 peer 时空实现 | 让设置页能找到任务的命名空间 | S2 D10 |

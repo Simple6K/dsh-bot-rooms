@@ -311,6 +311,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       // S2: the per-child prompt MCP server posts `prompt`; the token names the bot, the backend its running turn.
       dispatch: createCliDispatcher({ log, app, ...(backends.prompt === undefined ? {} : { prompt: backends.prompt }) }),
       onMcpQuestion: backends.askMcpQuestion,
+      itemsAutoCreate,
       log: cliLog,
     })
     log('effect.routes', {})

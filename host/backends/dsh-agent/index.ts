@@ -213,7 +213,7 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
       try {
         // `AgentSetup`(agentCtx, agent) — packages/core/agent/src/index.ts:55-58. The session id comes
         // from the backend's own binding, so a tool never trusts an argument for identity.
-        options.registrar?.register(agentCtx as unknown as object, botId, { sessionId: agent.session.id, workerDispatchId: undefined, roomId })
+        options.registrar?.register(agentCtx as unknown as object, botId, { sessionId: agent.session.id, workerDispatchId: undefined, roomId, turnOpIdOf: () => stateRef?.turnOpId })
       } catch (error) {
         // R4 / 3.4 ToolRegistrar: a failing registration is a warning; the turn still runs (F1 shows the gap).
         log('tools.registerFailed', { botId, reason: String(error) })

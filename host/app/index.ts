@@ -273,6 +273,8 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     bots,
     rooms,
     openWorkOf: (itemId) => dispatchRef?.openWorkOf(itemId) ?? { workers: [] },
+    hasDispatches: (itemId) => storage.dispatches.list().some((d) => d.itemId === itemId) || (dispatchRef?.openWorkOf(itemId).workers.length ?? 0) > 0,
+    turnOf: (id) => turns.get(id),
     enqueueSystem,
     now,
     sleep: options.sleep,

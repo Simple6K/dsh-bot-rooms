@@ -58,7 +58,7 @@ interface Rig {
   callsTo(module: string, method: string): Call[]
 }
 
-function rig(script: Script = base, binding: { readonly sessionId: string; readonly workerDispatchId: undefined; readonly roomId?: string | undefined } = { sessionId: 'sess-1', workerDispatchId: undefined }): Rig {
+function rig(script: Script = base, binding: { readonly sessionId: string; readonly workerDispatchId: undefined; readonly roomId?: string | undefined; readonly turnOpIdOf?: (() => string | undefined) | undefined } = { sessionId: 'sess-1', workerDispatchId: undefined }): Rig {
   const fake = createFakeFacade(script)
   const logs: string[] = []
   const registrar = createToolRegistrar({ facade: fake.facade, log: (event) => { logs.push(event) }, now: () => 1_000 })
@@ -154,6 +154,32 @@ describe('bot tools · item_* (I6 / I7)', () => {
     const r = rig(one)
     await r.call(TOOL('dispatch'), { task: 'task' })
     assert.deepEqual(r.callsTo('dispatch', 'start')[0]?.args, [BOT, { roomId: room.id, itemId: item.id, task: 'task' }])
+  })
+
+  it('concurrent delivered turns in the same room resolve the fork item via turnOpIdOf for item_set and dispatch', async () => {
+    const forkOpId = 'turn:p2:bot-1'
+    const forkTurn = { ...delivered, operationId: forkOpId, trigger: { kind: 'post' as const, roomId: 'room-1', postId: 'p2' } }
+    const item1: BotItem = { ...item, id: 'item-1', sourcePostId: 'p1' }
+    const item2: BotItem = { ...item, id: 'item-2', sourcePostId: 'p2' }
+    const concurrent: Script = (call) => {
+      switch (`${call.module}.${call.method}`) {
+        case 'turns.list': return [delivered, forkTurn]
+        case 'turns.get': return call.args[0] === delivered.operationId ? delivered : call.args[0] === forkOpId ? forkTurn : undefined
+        case 'items.list': return [item1, item2]
+        case 'items.get': return call.args[0] === 'item-1' ? item1 : call.args[0] === 'item-2' ? item2 : undefined
+        case 'items.transition': return Promise.resolve({ ...(call.args[0] === 'item-2' ? item2 : item1), version: 2, status: call.args[1] })
+        default: return base(call)
+      }
+    }
+    const unbound = rig(concurrent, { sessionId: 'sess-1', workerDispatchId: undefined, roomId: 'room-1' })
+    const amb = await unbound.call(TOOL('item_set'), { status: 'working' })
+    assert.equal(amb.ok, false)
+    if (!amb.ok) assert.equal(amb.error.code, 'ItemRequired')
+    const forkRig = rig(concurrent, { sessionId: 'sess-fork', workerDispatchId: undefined, roomId: 'room-1', turnOpIdOf: () => forkOpId })
+    assert.equal((await forkRig.call(TOOL('item_set'), { status: 'working' })).ok, true)
+    assert.equal(forkRig.callsTo('items', 'transition')[0]?.args[0], 'item-2')
+    assert.equal((await forkRig.call(TOOL('dispatch'), { task: 'fork task' })).ok, true)
+    assert.deepEqual(forkRig.callsTo('dispatch', 'start')[0]?.args, [BOT, { roomId: 'room-1', task: 'fork task', itemId: 'item-2' }])
   })
 
   it('item_add creates an item the bound bot owns in the room of its delivered turn; owner_bot_id is ignored', async () => {

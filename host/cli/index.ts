@@ -251,8 +251,13 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         if (identity?.dispatchId !== undefined) throw new BotRoomsError('unauthorized', 'a worker token cannot start a dispatch')
         const botId = asBot(request.botId)
         const roomId = requestedRoom(request.roomId).id
+        let itemId = request.itemId
+        if (itemId === undefined && identity?.turnOpId !== undefined) {
+          const bound = bindingOf(facade, botId, roomId, identity.turnOpId, deps.log)
+          itemId = bound.kind === 'item' ? bound.itemId : undefined
+        }
         const started = await facade.dispatch.start(botId, {
-          roomId, ...(request.repo === undefined ? {} : { repo: request.repo }), task: request.task, ...(request.itemId === undefined ? {} : { itemId: request.itemId }),
+          roomId, ...(request.repo === undefined ? {} : { repo: request.repo }), task: request.task, ...(itemId === undefined ? {} : { itemId }),
         })
         return { dispatchId: started.id, roomId: started.roomId, branch: started.branch, worktreePath: started.worktreePath, state: started.state }
       }
@@ -285,6 +290,7 @@ export interface CliRouteDeps {
   readonly dispatch: CliDispatcher
   /** Design 016: `room_ask_user` calls arriving on `/dsh-bot-rooms/cli/mcp` for a live turn session. */
   readonly onMcpQuestion?: McpQuestionHandler | undefined
+  readonly itemsAutoCreate?: boolean | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
 }
 
@@ -353,7 +359,7 @@ export function registerCliRoutes(webServer: Pick<WebServer, 'register'>, deps: 
       kind: 'exact', path: CLI_MCP_ROUTE, auth: 'anonymous',
       handler: createMcpRouteHandler({
         globalToken: deps.token, resolveIdentity: deps.resolveIdentity, dispatch: deps.dispatch,
-        onQuestion: deps.onMcpQuestion, log,
+        onQuestion: deps.onMcpQuestion, itemsAutoCreate: deps.itemsAutoCreate, log,
       }),
     }),
   ]

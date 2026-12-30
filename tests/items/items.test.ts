@@ -109,6 +109,50 @@ describe('items (S5)', () => {
       await h.cleanup()
     }
   })
+
+  it('human cancelling an open auto-created item owes no mail, creates no wake turn or delivery, and expires an open question card (F27)', async () => {
+    const h = await createAppHarness()
+    try {
+      const { facade, items } = h.app()
+      const { alice, room } = await setup(h)
+      let autoItemId = ''
+      let questionPostId = ''
+      h.backend.script = async (_botId, input) => {
+        if (input.trigger.kind === 'post') {
+          const auto = items.list(room.id)[0]!
+          autoItemId = auto.id
+          questionPostId = await facade.items.ask(
+            autoItemId,
+            [{ prompt: 'Proceed?', options: ['Yes', 'No'], multi: undefined, recommended: 0 }],
+            { kind: 'bot', botId: alice.id },
+          )
+          return 'waiting for confirmation'
+        }
+        return 'unexpected wake'
+      }
+      const posted = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice ship the patch', commandId: commandId() })
+      await waitFor(() => facade.turns.list(room.id), (turns) => turns.length === 1 && turns[0]!.state === 'done' && turns[0]!.handoffEvaluated, 'post turn done')
+      assert.ok(autoItemId.length > 0)
+      assert.equal(facade.items.get(autoItemId)?.sourcePostId, posted.post.id)
+      assert.equal(facade.posts.get(questionPostId)?.card?.state, 'open')
+      assert.equal(h.backend.deliveries.length, 1)
+
+      await facade.items.transition(autoItemId, 'canceled', human)
+      await waitFor(() => facade.posts.get(questionPostId)?.card?.state, (state) => state === 'expired', 'question card expired (F27)')
+
+      assert.equal(facade.items.get(autoItemId)?.status, 'canceled')
+      const cancelEvent = facade.items.events(autoItemId).at(-1)!
+      assert.equal(cancelEvent.kind, 'status')
+      assert.equal(cancelEvent.data.to, 'canceled')
+      assert.equal(cancelEvent.mail, null)
+      assert.equal(await items.pumpOnce(), 0)
+      assert.equal(facade.turns.list(room.id).length, 1)
+      assert.equal(facade.turns.list(room.id).some((turn) => turn.trigger.kind === 'wake'), false)
+      assert.equal(h.backend.deliveries.length, 1)
+    } finally {
+      await h.cleanup()
+    }
+  })
 })
 
 process.on('beforeExit', () => { void disposeAll() })

@@ -260,6 +260,7 @@ export interface ToolScopeBinding {
   readonly workerDispatchId: string | undefined
   /** The room the session belongs to (design 003 N5): the bot's tools act in it instead of guessing from the turns. Absent for a worker. */
   readonly roomId?: string | undefined
+  readonly turnOpIdOf?: (() => string | undefined) | undefined
 }
 
 /** Narrow callback port (C2 / R4): `host/tools` implements, `backends/dsh-agent` calls after create / resume. */

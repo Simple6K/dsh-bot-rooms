@@ -1,4 +1,4 @@
-# 设计 016 · 人交办的任务自动成单：占位先建、小模型拆题、派工与交接自动挂载
+# 设计 017 · 人交办的任务自动成单：占位先建、小模型拆题、派工与交接自动挂载
 
 状态（2026-12-29）　**S1–S4 已落地**。交接芯片显示成员名，找不到成员时显示 id。已在隔离环境验证存储、回滚与浏览器交互，真实 dsh 客户端和在线模型待验。见 [验收记录](../../VERIFICATION.md)。
 
@@ -78,16 +78,16 @@
 
 | Contract | Change | Why | Design 016 |
 |---|---|---|---|
-| `shared/domain/types.ts` | `ItemLink` += `{type:'handoff', ref: mailId, toBotId}`；`BotItem` += `sourcePostId?: string`、`titleSource: 'first-line' \| 'model'`；新常量 `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`（I15 三层镜像） | 交接留痕、占位单来源、跨层核对 | 016 §4 (S1) |
-| `shared/domain/itemBinding.ts`、`taskSummary.ts`（新） | 纯函数：`boundItemOf` / `distinctBindingOf` / `BINDING_DEPTH_MAX` / `BindingReads` / `ItemBinding`；`firstNonEmptyLine` / `soulFirstParagraph` / `clipBytes` / `parseTaskSummary` | N4 推导、D2 / D3 / D13 的纯规则；经 `index.ts` 导出 | 016 §4 (S1) |
-| `shared/protocol/enums.ts`、`limits.ts` | `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`；`LIMITS` += `summarySoulMax: 300`(S1)、`summaryTimeoutMs: 8_000`、`summaryMaxTokens: 2048`、`summaryInputMaxBytes: 4096`(S2) | 上限只定义一次；I15 | 016 §4 (S1/S2) |
-| `shared/protocol/dto.ts` | `ItemLinkDtoSchema` += `handoff`；`ItemDtoSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).optional()`（线上不 default，旧宿主可解析） | 右栏分组 / 取消门控 / 芯片 | 016 §4 (S1) |
-| `host/storage/records.ts` → `records-primitives.ts` + `records-items.ts` | items 段与 `id` / `ms` / `QuestionRecordSchema` 拆到两个新文件，`records.ts` 显式再导出（导入点零改动）；`ItemRecordSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).default('first-line')`（旧行可解析）；`ItemLinkRecordSchema` += `handoff` | `records.ts` 已 517 行超限；循环导入会让 `z.array(QuestionRecordSchema)` 在 TDZ 读到未初始化常量 | 016 §4 (S1) |
-| `host/facade.ts` `ItemsFacade.create` | 入参 += `sourcePostId?: string`、`mail?: boolean`（默认 true = 今天的规则；false → `made.mail = null`）；同 `(roomId, sourcePostId, ownerId)` 已存在则返回它（F6） | N3、F6 | 016 §4 (S2) |
-| `host/facade.ts` `HandoffFacade` | += `factsOf(mailId): {srcTurnOpId, fromBotId, toBotId} \| undefined`（模块内 `infoOf` 已有） | 绑定推导要读邮件；工具 / CLI 只拿得到门面 | 016 §4 (S3) |
-| `shared/protocol/cli.ts` | `'item-update'`、`'item-ask'` 的 `itemId: id` → `id.optional()`；`bin/bot-rooms.mjs` 两动词的 `required()` 去掉 `itemId`，用法文本改 `[--item-id <id>]` | 省略规则要到达宿主，bin 不能先退出 2 | 016 §4 (S3) |
-| `host/index.ts` `Config` | += `items: { autoCreate: boolean }`（默认 true） | 回滚开关（D20） | 016 §4 (S2) |
-| `package.json` | `@deepseek-ai/dsh-auxiliary-model` 作为 optional peerDependency（`>=0.2.2-rc.3 <0.5.0`）+ devDependency `0.4.0-rc.1`；tsdown `neverBundle` 保持外置 | `bindSlot` 要调包内私有方法，不能鸭子类型 | 016 §4 (S2) |
+| `shared/domain/types.ts` | `ItemLink` += `{type:'handoff', ref: mailId, toBotId}`；`BotItem` += `sourcePostId?: string`、`titleSource: 'first-line' \| 'model'`；新常量 `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`（I15 三层镜像） | 交接留痕、占位单来源、跨层核对 | 017 §4 (S1) |
+| `shared/domain/itemBinding.ts`、`taskSummary.ts`（新） | 纯函数：`boundItemOf` / `distinctBindingOf` / `BINDING_DEPTH_MAX` / `BindingReads` / `ItemBinding`；`firstNonEmptyLine` / `soulFirstParagraph` / `clipBytes` / `parseTaskSummary` | N4 推导、D2 / D3 / D13 的纯规则；经 `index.ts` 导出 | 017 §4 (S1) |
+| `shared/protocol/enums.ts`、`limits.ts` | `ITEM_LINK_TYPES`、`ITEM_TITLE_SOURCES`；`LIMITS` += `summarySoulMax: 300`(S1)、`summaryTimeoutMs: 8_000`、`summaryMaxTokens: 2048`、`summaryInputMaxBytes: 4096`(S2) | 上限只定义一次；I15 | 017 §4 (S1/S2) |
+| `shared/protocol/dto.ts` | `ItemLinkDtoSchema` += `handoff`；`ItemDtoSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).optional()`（线上不 default，旧宿主可解析） | 右栏分组 / 取消门控 / 芯片 | 017 §4 (S1) |
+| `host/storage/records.ts` → `records-primitives.ts` + `records-items.ts` | items 段与 `id` / `ms` / `QuestionRecordSchema` 拆到两个新文件，`records.ts` 显式再导出（导入点零改动）；`ItemRecordSchema` += `sourcePostId: id.optional()`、`titleSource: z.enum(ITEM_TITLE_SOURCES).default('first-line')`（旧行可解析）；`ItemLinkRecordSchema` += `handoff` | `records.ts` 已 517 行超限；循环导入会让 `z.array(QuestionRecordSchema)` 在 TDZ 读到未初始化常量 | 017 §4 (S1) |
+| `host/facade.ts` `ItemsFacade.create` | 入参 += `sourcePostId?: string`、`mail?: boolean`（默认 true = 今天的规则；false → `made.mail = null`）；同 `(roomId, sourcePostId, ownerId)` 已存在则返回它（F6） | N3、F6 | 017 §4 (S2) |
+| `host/facade.ts` `HandoffFacade` | += `factsOf(mailId): {srcTurnOpId, fromBotId, toBotId} \| undefined`（模块内 `infoOf` 已有） | 绑定推导要读邮件；工具 / CLI 只拿得到门面 | 017 §4 (S3) |
+| `shared/protocol/cli.ts` | `'item-update'`、`'item-ask'` 的 `itemId: id` → `id.optional()`；`bin/bot-rooms.mjs` 两动词的 `required()` 去掉 `itemId`，用法文本改 `[--item-id <id>]` | 省略规则要到达宿主，bin 不能先退出 2 | 017 §4 (S3) |
+| `host/index.ts` `Config` | += `items: { autoCreate: boolean }`（默认 true） | 回滚开关（D20） | 017 §4 (S2) |
+| `package.json` | `@deepseek-ai/dsh-auxiliary-model` 作为 optional peerDependency（`>=0.2.2-rc.3 <0.5.0`）+ devDependency `0.4.0-rc.1`；tsdown `neverBundle` 保持外置 | `bindSlot` 要调包内私有方法，不能鸭子类型 | 017 §4 (S2) |
 
 不改的契约：`ItemEventKind`（D8 复用 `linked`）；`CLI_VERBS`；`ItemActor`（已有 `system`）；`item.create` 命令；`host/ports.ts`（工具侧不加 `turnOpId`，见 §7）。
 
@@ -248,7 +248,7 @@ dsh-agent：加为第二个 `systemPrompt.section`（同 order 0，靠 dsh 的�
 | 文件 | 位置 | 改动 | 为什么 |
 |---|---|---|---|
 | `shared/protocol/enums.ts` | `ITEM_EVENT_KINDS` 之后 | `export const ITEM_LINK_TYPES = ['dispatch','pr','url','file','handoff'] as const` + `ItemLinkType`；`ITEM_TITLE_SOURCES = ['first-line','model'] as const` + `ItemTitleSource` | 链接种类此前只是四处字面量、无跨层核对（I15 漏洞） |
-| `shared/protocol/limits.ts` | items 段之后 | `summarySoulMax: 300`（注释「设计 016 D13」）；其余总结常量留 S2 | 上限只定义一次；避免推测性字段 |
+| `shared/protocol/limits.ts` | items 段之后 | `summarySoulMax: 300`（注释「设计 017 D13」）；其余总结常量留 S2 | 上限只定义一次；避免推测性字段 |
 | `shared/domain/types.ts` | `:8-10` 旁；`:436-453` | 领域副本 `ITEM_LINK_TYPES` / `ITEM_TITLE_SOURCES`（`satisfies readonly ItemLink['type'][]`）；`ItemLink` += `{type:'handoff', ref, toBotId}`；`BotItem` += `sourcePostId?: string \| undefined`、`titleSource: ItemTitleSource` | I15 每层各写一份；L1 必填而线上可选（L2 默认值保证解析后总有值） |
 | `shared/domain/itemBinding.ts`（新） | — | `BINDING_DEPTH_MAX = 3`；`BindingReads {itemsOfRoom, turnOf, mailOf, itemIdOfEvent}`；`ItemBinding = {kind:'item', itemId} \| {kind:'none', reason} \| {kind:'ambiguous', itemIds}`；`boundItemOf(turn, reads, depth = 0)`（§5.2：沿链回来源帖、visited 防环、owner 过滤）；`distinctBindingOf(turns, reads)` | N4：读接口以参数注入保持纯函数；`ambiguous` 带 `itemIds` 供文案列候选；结果不抛 `BotRoomsError`（宿主自选错误码） |
 | `shared/domain/taskSummary.ts`（新） | — | `firstNonEmptyLine(text, max)`；`soulFirstParagraph(soul, max)`（按空行切、CRLF 也切）；`clipBytes(text, maxBytes)`（UTF-8 安全截断，不切半个字符）；`parseTaskSummary(raw, audience, limits)` → `{ok:true, perBot} \| {ok:false, reason}`，reason ∈ notJson / notArray / badEntry / unknownBot / missingBot / duplicateBot / badTitle / badDescription；剥一层 Markdown 代码围栏（`json` 围栏）；顺序按 audience | D2 / D3 / D14 的纯规则；严格到「每个受众 bot 恰一次」是有意的——任一不满足即整体 F2 |
@@ -267,10 +267,10 @@ dsh-agent：加为第二个 `systemPrompt.section`（同 order 0，靠 dsh 的�
 | `tests/storage/domain-spec.test.ts` | `:119-123` 旧 item 行旁 | 新用例见下表；**先**直接 `import … from '../../host/storage/records-items.ts'`（再经 `records.ts` 导入一次） | 首个导入点是 `records-items.ts` 才能证明没有循环 TDZ |
 | `CONTRACT-CHANGE-REQUESTS.md` | 文末新节「Applied by design 016 · 人交办的任务自动成单」 | 表头 `Contract \| Change \| Why \| Design 016`；登记 §4 标 (S1) 的 5 行；节首一句列出 (S2) / (S3) 行由各自片登记 | 冻结契约每次变更一行；避免 S2 / S3 重新推导 |
 | `DECISIONS.md` | 新节 `## AL`（紧随 AK） | AL-1 用户决定（指向 §9）；AL-2 `titleSource` L2 `.default` / L0 `.optional` 的理由与「取消按 `sourcePostId` 判」；AL-3 `ITEM_LINK_TYPES` 引入而 `botTools` 链接枚举保持 4 项（N8）；AL-4 `records.ts` 拆分与叶子模块的原因；AL-5 `BINDING_DEPTH_MAX=3` 独立于可配置的 `handoffs.depthMax`（上限 64），深度 > 3 的回合无绑定 | 非显然决策留痕 |
-| `CLAUDE.md` | 文档约定 3；`docs/arch/001-architecture.md` 附录 F 头注 | 文档约定 3 补一句「节名取下一个未用字母，单字母用尽后按双字母顺序（AA、AB…）」（K 节「待定」到此收口）；附录 F 头注加「新日志事件必须随引入它的 PR 同步登记本表」 | AL 这个节名需要约定背书；016 的 §5.8 事件表才不会再出现「随该片一并加」与「S3 统一再生」两种口径 |
-| `docs/arch/001-architecture.md` | 页首现状索引；附录 C；I7 / I15 / I22 行 | 索引补「…011（…）、012–015、016（人交办自动成单）」；附录 C 加一行「016 \| 交办 / 占位 / 绑定 \| 交办帖、占位单（`sourcePostId`, `titleSource`）、绑定（`boundItemOf`，不存）、任务总结（`bot-rooms-task-summary`）」；I7 行注「设计 016：绑定只授予挂载与填 id，不改 I7」；I15 行注「链接种类 `ITEM_LINK_TYPES` 三层镜像」；I22 行注「设计 016：每个被 @ 的 bot 恰一张占位单，与回合同刻建」 | 001 是架构事实源；N 编号不升为 I 编号（002–011 同例） |
-| `docs/arch/016-human-task-items.md` | 状态行 | 「S1 已落地 YYYY-MM-DD；S2–S4 待开发；handoff 芯片暂显示 bot id，S4 换名字」 | 跨时间契约 |
-| `VERIFICATION.md` | 新小节「设计 016 · S1」 | 四条命令 + 变异清单 + 一次性环境步骤 | 验收记录 |
+| `CLAUDE.md` | 文档约定 3；`docs/arch/001-architecture.md` 附录 F 头注 | 文档约定 3 补一句「节名取下一个未用字母，单字母用尽后按双字母顺序（AA、AB…）」（K 节「待定」到此收口）；附录 F 头注加「新日志事件必须随引入它的 PR 同步登记本表」 | AL 这个节名需要约定背书；017 的 §5.8 事件表才不会再出现「随该片一并加」与「S3 统一再生」两种口径 |
+| `docs/arch/001-architecture.md` | 页首现状索引；附录 C；I7 / I15 / I22 行 | 索引补「…011（…）、012–016、017（人交办自动成单）」；附录 C 加一行「017 \| 交办 / 占位 / 绑定 \| 交办帖、占位单（`sourcePostId`, `titleSource`）、绑定（`boundItemOf`，不存）、任务总结（`bot-rooms-task-summary`）」；I7 行注「设计 017：绑定只授予挂载与填 id，不改 I7」；I15 行注「链接种类 `ITEM_LINK_TYPES` 三层镜像」；I22 行注「设计 017：每个被 @ 的 bot 恰一张占位单，与回合同刻建」 | 001 是架构事实源；N 编号不升为 I 编号（002–011 同例） |
+| `docs/arch/017-human-task-items.md` | 状态行 | 「S1 已落地 YYYY-MM-DD；S2–S4 待开发；handoff 芯片暂显示 bot id，S4 换名字」 | 跨时间契约 |
+| `VERIFICATION.md` | 新小节「设计 017 · S1」 | 四条命令 + 变异清单 + 一次性环境步骤 | 验收记录 |
 
 | 文件 | 用例 | 变异 |
 |---|---|---|
@@ -309,8 +309,8 @@ dsh-agent：加为第二个 `systemPrompt.section`（同 order 0，靠 dsh 的�
 | `tests/app/placeholder-summary.test.ts`（新） | — | 见下表 | 总结全部分支 + F1 |
 | `tests/scaffold/host-entry.test.ts` | `:302-308` `routes.registered` | += `effect.summary.available === false`；apply() 不碰 `ctx.inject` / `ctx.fiber` | 守卫 `bindSlot` |
 | `DECISIONS.md` | `## AL` | AL-6 辅助模型：包、`bindSlot` 任务声明、`maxTokens 2048` / 无温度 / 8 s / 4096 字节、不可用即 F2、端口缺失的守卫；AL-7 占位建单失败不拦帖（F9 / F10）、F1 只补回合仍在跑的帖、清空不碰工单（D18） | Q3 数值与失败语义留痕 |
-| `docs/arch/001-architecture.md`；`docs/arch/004-room-history-clear.md` | §4.1 写路径；§5.3 启动恢复；004 附录 E「存储 × 清扫矩阵」 | §4.1 加步骤「2.5 for bot in 显式 @ 的受众：`items.create{sourcePostId, mail:false}`——失败只记 `item.placeholderFailed`，帖与回合不受影响」；§5.3 加「扫非终态回合 → 缺占位单的补建 + 总结 → `item.recovered{n}`」；004 附录 E 工单行注「设计 016 D18：清空不取消占位单，由人点『取消』收拾」 | 架构事实同步；清空与工单的交叉处只在 004 附录 E 有位置 |
-| `README.md`；`VERIFICATION.md`；016 状态行 | 文首变更段；新小节「设计 016 · S2」 | README：「显式 @ 成员的帖子会为每个成员开一张工单，辅助模型异步拆标题；在 设置 → 模型 → 插件 可单独指定模型；未配置时保留首行标题」；VERIFICATION：命令、变异、一次性环境、⌘Q 真机项 | 每片可验收 |
+| `docs/arch/001-architecture.md`；`docs/arch/004-room-history-clear.md` | §4.1 写路径；§5.3 启动恢复；004 附录 E「存储 × 清扫矩阵」 | §4.1 加步骤「2.5 for bot in 显式 @ 的受众：`items.create{sourcePostId, mail:false}`——失败只记 `item.placeholderFailed`，帖与回合不受影响」；§5.3 加「扫非终态回合 → 缺占位单的补建 + 总结 → `item.recovered{n}`」；004 附录 E 工单行注「设计 017 D18：清空不取消占位单，由人点『取消』收拾」 | 架构事实同步；清空与工单的交叉处只在 004 附录 E 有位置 |
+| `README.md`；`VERIFICATION.md`；017 状态行 | 文首变更段；新小节「设计 017 · S2」 | README：「显式 @ 成员的帖子会为每个成员开一张工单，辅助模型异步拆标题；在 设置 → 模型 → 插件 可单独指定模型；未配置时保留首行标题」；VERIFICATION：命令、变异、一次性环境、⌘Q 真机项 | 每片可验收 |
 
 | 文件 | 用例 | 变异 |
 |---|---|---|
@@ -348,7 +348,7 @@ dsh-agent：加为第二个 `systemPrompt.section`（同 order 0，靠 dsh 的�
 | `CONTRACT-CHANGE-REQUESTS.md` | 「Applied by design 016」节 | 登记 §4 标 (S3) 的行：`shared/protocol/cli.ts` + `bin`、`host/facade.ts` `HandoffFacade.factsOf`（及 `items.itemIdOfEvent` 若加） | 冻结契约 |
 | `DECISIONS.md` | `## AL` | AL-8：派工只填 id 不写 `linked{dispatch}`（a 案）、`HandoffFacade.factsOf`、工具 / CLI 省略规则的识别方式与不对称（工具无 turnOpId，§7）、`ItemRequired` 文案、`items.link` 为什么不复用 `edit`、剥除脚本 | 非显然决策 |
 | `docs/arch/001-architecture.md` | 附录 F | 重新生成（含 S2 / S3 全部新事件） | 日志事件唯一登记处 |
-| `VERIFICATION.md`；016 状态行 | 新小节「设计 016 · S3」 | 命令、变异、一次性环境、⌘Q 真机项；注明 `tests/real` 不新增 | 验收记录 |
+| `VERIFICATION.md`；017 状态行 | 新小节「设计 017 · S3」 | 命令、变异、一次性环境、⌘Q 真机项；注明 `tests/real` 不新增 | 验收记录 |
 
 | 文件 | 用例 | 变异 |
 |---|---|---|
@@ -378,13 +378,13 @@ dsh-agent：加为第二个 `systemPrompt.section`（同 order 0，靠 dsh 的�
 | `host/backends/claude-stream-json/index.ts` | `personaPrompt` `:513-518` | join 块在交接行后追加 `TASK_ITEMS_RULE_CLI` | 无 section 机制，人设块是唯一落点；文件已超限，只加一行 |
 | `client/store/state.ts` | `NO_POSTS` 旁 | `export const NO_ITEMS: readonly ItemDto[] = Object.freeze([])` | 选择器返回新 `[]` 触发 React #185 |
 | `client/tabs/itemGroups.ts`（新，纯模块） | — | `ItemGroup`；`groupItemsBySource(roomItems, posts)`（有 `sourcePostId` 的按它聚合、组按来源帖 seq 降序、seq 未知排最后；其余各自成单元素组保持 `updatedAt` 序）；`itemCountIndexByPost(items): ReadonlyMap<string, number>`；`cancelActionOf(item)`：`item.sourcePostId !== undefined && ITEM_OPEN_STATUSES.includes(item.status)` → `{type:'item.transition', itemId: item.id, to:'canceled'}`，否则 `undefined` | 分组 / 计数 / 门控是纯函数，无 DOM 测试；**不能**按 `titleSource` 门控（人手建的单也带它） |
-| `client/tabs/ItemsTab.tsx` | `linkLabel`；`ItemsTab`；`ItemRow`；头注释 | ① `case 'handoff'`，返回 `` `${t('items.link.handoff')} → ${nameOf(link.toBotId)}` ``；② 增读 `posts` / `bots`，`nameOf` 在 ItemsTab 一次算好下传，`groups = useMemo(() => groupItemsBySource(roomItems, posts), [items, roomId, posts])`；③ 组 `<li class="br-item-group" data-bot-rooms-item-source={sourcePostId}>`，组头按钮文案 `items.fromPostGroup{n, count}`（seq 未知用 `items.fromPostUnloaded`），点击 = 现有 `answerInStream(sourcePostId)`（`expandClearPost` + `scrollToPost` + `items.postNotLoaded`），折叠用组件内 `useState`；④ ItemRow：meta 行加 `<button className="br-link" data-bot-rooms-item-source={item.sourcePostId}>`「来自 #N」跳转（不复用 AskLine 的 `data-bot-rooms-item-goto`）；AskLine 后加「取消」按钮 `data-bot-rooms-item-cancel={item.id}`，`disabled={sent}`，`runCommand(store, notify, cancelActionOf(item), t, t('toast.itemCanceled'))` 成功后 `setSent(true)`；⑤ 头注释改为「本视图只发一种命令：自动建单（`sourcePostId` 存在）的『取消』（设计 016 D12），其余仍只读（C-2）」 | TS 穷举让 handoff case 成为编译必需；一个 hook 一个目标；取消走既有命令路径，不加新命令 |
+| `client/tabs/ItemsTab.tsx` | `linkLabel`；`ItemsTab`；`ItemRow`；头注释 | ① `case 'handoff'`，返回 `` `${t('items.link.handoff')} → ${nameOf(link.toBotId)}` ``；② 增读 `posts` / `bots`，`nameOf` 在 ItemsTab 一次算好下传，`groups = useMemo(() => groupItemsBySource(roomItems, posts), [items, roomId, posts])`；③ 组 `<li class="br-item-group" data-bot-rooms-item-source={sourcePostId}>`，组头按钮文案 `items.fromPostGroup{n, count}`（seq 未知用 `items.fromPostUnloaded`），点击 = 现有 `answerInStream(sourcePostId)`（`expandClearPost` + `scrollToPost` + `items.postNotLoaded`），折叠用组件内 `useState`；④ ItemRow：meta 行加 `<button className="br-link" data-bot-rooms-item-source={item.sourcePostId}>`「来自 #N」跳转（不复用 AskLine 的 `data-bot-rooms-item-goto`）；AskLine 后加「取消」按钮 `data-bot-rooms-item-cancel={item.id}`，`disabled={sent}`，`runCommand(store, notify, cancelActionOf(item), t, t('toast.itemCanceled'))` 成功后 `setSent(true)`；⑤ 头注释改为「本视图只发一种命令：自动建单（`sourcePostId` 存在）的『取消』（设计 017 D12），其余仍只读（C-2）」 | TS 穷举让 handoff case 成为编译必需；一个 hook 一个目标；取消走既有命令路径，不加新命令 |
 | `client/stream/Stream.tsx` | `Stream` hooks `:41`；`Message` body `:208-213` | `items = useClientState(s => s.items.get(roomId) ?? NO_ITEMS)`；`itemCountByPost = useMemo(() => itemCountIndexByPost(items), [items])`；Message 加 `readonly itemCount: number`，`.br-msg__meta` 后、`UserTextRun` 前渲染 `<span className="br-badge br-badge--items" data-bot-rooms-post-items={post.id} title={t('stream.workItemsNote')}>{t('stream.workItems', {count})}</span>`（仅 `bot === undefined && itemCount > 0`） | 传数字按值稳定，`memo(Message)` 对其余行成立 |
 | `client/locale.ts` | 键联合；zh / en | += `items.fromPost`（来自 #{n}）、`items.fromPostUnloaded`（来自更早的帖子）、`items.fromPostGroup`（来自 #{n} · {count} 个 bot）、`items.cancel`（取消）、`items.cancelNote`（取消这张自动建的单；有 worker 在跑时宿主会拒绝）、`toast.itemCanceled`（已取消工单）、`stream.workItems`（工单 ×{count}）、`stream.workItemsNote`（这条 @ 交办的任务，系统为每个成员开了一张工单） | `as const satisfies` |
 | `client/styles.css` | `.br-link` 后；`.br-turnchips` 旁 | `.br-item-group`、`.br-item-group__head`、`.br-item-group__count`、`.br-lk--handoff`（沿用 dispatch 配色）、`.br-badge--items`、`.br-item__actions`；`.br-item-group [data-bot-rooms-item-status="canceled"]` 降透明度 | 组头 / 芯片 / 取消是新视觉元素；canceled 变暗不隐藏 |
 | `DECISIONS.md` | `## AL` | AL-9 右栏仅对 `sourcePostId` 存在的开放单显示「取消」，发 `item.transition{to:'canceled'}` 不带 force，其余仍只读（C-2 维持）；AL-10 宿主对有 worker 的单拒绝取消，客户端只显示拒绝文案；AL-11 流内「工单 ×N」仅提示不跨栏滚动；AL-12 `sourcePostId === undefined` 一律视为非自动建单（旧宿主兼容）；AL-13 行为段定稿与四个落点、dsh-agent 段靠名字序排于人设之后 | Q1 是对 C-2 的明文例外，必须记下 |
-| `docs/arch/016-human-task-items.md` | 状态行 | 「S1–S4 已落地」；handoff 芯片已显示 bot 名 | — |
-| `VERIFICATION.md`；`README.md` | 新小节「设计 016 · S4」；文首变更段扩写（右栏分组、取消、标记） | 命令、变异、浏览器实点、⌘R / ⌘Q 真机项；注明 `styles.css` 无单测，仅由浏览器实点 ①–⑤ 覆盖 | — |
+| `docs/arch/017-human-task-items.md` | 状态行 | 「S1–S4 已落地」；handoff 芯片已显示 bot 名 | — |
+| `VERIFICATION.md`；`README.md` | 新小节「设计 017 · S4」；文首变更段扩写（右栏分组、取消、标记） | 命令、变异、浏览器实点、⌘R / ⌘Q 真机项；注明 `styles.css` 无单测，仅由浏览器实点 ①–⑤ 覆盖 | — |
 
 | 文件 | 用例 | 变异 |
 |---|---|---|

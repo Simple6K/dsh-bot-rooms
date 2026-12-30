@@ -1003,7 +1003,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
         }
         index.set(record.id, summaryOf(toRoom_(requireRoom(record.id))))
         for (const post of deps.storage.posts.all(record.id)) {
-          if (post.turnOpId !== undefined) replyOf.set(post.turnOpId, post.id)
+          if (post.turnOpId !== undefined && post.kind === 'message' && post.author.kind === 'bot') replyOf.set(post.turnOpId, post.id)
           // Design 4.3 审批等待表: the resolvers are process memory, so a card still `pending` after a restart
           // can never be answered (F9 / F18) → cancelled through the one card write path.
           if (post.card?.type === 'approval' && post.card.state === 'pending') {

@@ -44,9 +44,16 @@ export function createItemSummary(deps: ItemsDeps, writes: {
         return model.run({ system: SYSTEM, text: clipBytes(post.text, LIMITS.summaryInputMaxBytes), bots }, signal)
       }
       // The queue must advance even if the provider ignores cancellation.
-      const { finish, text } = await Promise.race([
-        request(), new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
-      ])
+      const { promise: aborted, reject } = Promise.withResolvers<never>()
+      const onAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+      let result: { finish: string; text: string }
+      try {
+        result = await Promise.race([request(), aborted])
+      } finally {
+        signal.removeEventListener('abort', onAbort)
+      }
+      const { finish, text } = result
       signal.throwIfAborted()
       if (finish !== 'stop') return fail('finish')
       const parsed = parseTaskSummary(text, targets.map(row => row.ownerId), LIMITS)

@@ -51,18 +51,21 @@ export function createPlaceholders(deps: ItemsDeps, create: ItemsFacade['create'
     let marked = false
     try {
       let skipped: string | undefined
-      const row = await update(itemId, current => {
-        // An opening question and an active dispatch can both precede their first item event.
-        skipped = !current.sourcePostId ? 'manual' : !isOpenItem(current.status) ? 'closed'
-          : current.titleSource !== 'first-line' ? 'model' : current.links.length ? 'linked'
-          : current.ask || current.events.some(e => e.kind !== 'made' && !isProgress(e)) ? 'touched'
-          : deps.openWorkOf(itemId).workers.length ? 'worker' : undefined
-        if (skipped) return current
-        marked = true
-        deleting.add(itemId)
-        const next = append(current, 'status', { from: current.status, to: 'canceled' })
-        return { ...next, status: 'canceled', closedBy: system, closedAt: next.updatedAt }
-      })
+      const row = await withStorageRetry(async () => {
+        skipped = undefined
+        const updated = await table.update(itemId, current => {
+          // An opening question and an active dispatch can both precede their first item event.
+          skipped = !current.sourcePostId ? 'manual' : !isOpenItem(current.status) ? 'closed'
+            : current.titleSource !== 'first-line' ? 'model' : current.links.length ? 'linked'
+            : current.ask || current.events.some(e => e.kind !== 'made' && !isProgress(e)) ? 'touched'
+            : deps.openWorkOf(itemId).workers.length ? 'worker' : undefined
+          if (skipped) return current
+          const next = append(current, 'status', { from: current.status, to: 'canceled' })
+          return { ...next, status: 'canceled', closedBy: system, closedAt: next.updatedAt }
+        })
+        if (!skipped) { marked = true; deleting.add(itemId) }
+        return updated
+      }, deps.retry)
       if (skipped) {
         log('item.reclaimSkipped', { itemId, reason: skipped })
         if (skipped === 'closed') log('item.summaryApplied', { postId: row.sourcePostId, terminal: true, finish: 'stop' })
@@ -93,7 +96,7 @@ export function createPlaceholders(deps: ItemsDeps, create: ItemsFacade['create'
       const { title, description } = split
       if (partial) {
         if (current.description || !description) return current
-        return append({ ...current, description }, 'edited', { description })
+        return append({ ...current, description, titleSource: 'model' }, 'edited', { description })
       }
       const events = current.events.map(e => e.kind === 'made' ? { ...e, data: { ...e.data, title } } : e)
       return append({ ...current, title, description, events, titleSource: 'model' }, 'edited', { title, description, titleSource: 'model' })
@@ -114,6 +117,7 @@ export function createPlaceholders(deps: ItemsDeps, create: ItemsFacade['create'
   }
 
   const summary = createItemSummary(deps, { applySummary, reclaim })
+  const syncChains = new Map<string, Promise<void>>()
 
   /** Only the original human post can drive its own automatic item. A wake or a fork of another post cannot. */
   async function syncTurn(turn: Turn, reply?: Post) {
@@ -127,22 +131,41 @@ export function createPlaceholders(deps: ItemsDeps, create: ItemsFacade['create'
     const to = direct ? 'done' : state === 'delivered' ? 'working' : 'waiting'
 
     const write = async () => {
+      const matches = table.list().filter(r => r.roomId === roomId && r.sourcePostId === postId && r.ownerId === botId)
+      const item = matches[0]
+      if (!item || matches.length !== 1) return
+      const prev = syncChains.get(item.id) ?? Promise.resolve()
+      const run = prev.then(async () => {
+        try {
+          const eligible = (row: ItemRecord) => {
+            if (row.status === to || !isOpenItem(row.status) || row.ask || row.links.length) return false
+            if (!row.events.every(e => e.kind === 'made' || isProgress(e) || (e.kind === 'edited' && e.actor.kind === 'system'))) return false
+            if (to === 'done' && (deps.hasDispatches?.(row.id) || !closeGuard(row, deps.openWorkOf(row.id)).ok)) return false
+            if (deps.turnOf) {
+              const live = deps.turnOf(operationId)
+              if (to === 'working' && live !== undefined && live.state !== 'delivered') return false
+              if (to === 'waiting' && live !== undefined && (live.state === 'delivered' || live.state === 'reserved' || (live.state === 'done' && (state !== 'done' || live.handedTo.length > 0)))) return false
+              if (to === 'done' && live !== undefined && (live.state !== 'done' || live.handedTo.length > 0)) return false
+            }
+            return true
+          }
+          const current0 = table.get(item.id)
+          if (!current0 || !eligible(current0)) return
+          const updated = await update(item.id, current => {
+            if (!eligible(current)) return current
+            const next = append(current, 'status', { from: current.status, to, turnOpId: operationId })
+            return { ...next, status: to, ...(to === 'done' ? { closedAt: next.updatedAt, closedBy: system } : {}) }
+          })
+          if (updated.status === to) log('item.status', { itemId: item.id, status: to, turnOpId: operationId })
+        } catch (error) {
+          log('item.progressFailed', { turnOpId: operationId, reason: reasonOf(error) })
+        }
+      })
+      syncChains.set(item.id, run)
       try {
-        const matches = table.list().filter(r => r.roomId === roomId && r.sourcePostId === postId && r.ownerId === botId)
-        const item = matches[0]
-        if (!item || matches.length !== 1) return
-        const eligible = (row: ItemRecord) => row.status !== to && isOpenItem(row.status) && !row.ask && !row.links.length
-          && row.events.every(e => e.kind === 'made' || isProgress(e) || (e.kind === 'edited' && e.actor.kind === 'system'))
-          && (to !== 'done' || closeGuard(row, deps.openWorkOf(row.id)).ok)
-        if (!eligible(item)) return
-        const updated = await update(item.id, current => {
-          if (!eligible(current)) return current
-          const next = append(current, 'status', { from: current.status, to, turnOpId: operationId })
-          return { ...next, status: to, ...(to === 'done' ? { closedAt: next.updatedAt, closedBy: system } : {}) }
-        })
-        if (updated.status === to) log('item.status', { itemId: item.id, status: to, turnOpId: operationId })
-      } catch (error) {
-        log('item.progressFailed', { turnOpId: operationId, reason: reasonOf(error) })
+        await run
+      } finally {
+        if (syncChains.get(item.id) === run) syncChains.delete(item.id)
       }
     }
     if (direct) return summary.afterSummary(postId, write)

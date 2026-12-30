@@ -59,7 +59,12 @@ export function createToolRegistrar(deps: ToolRegistrarDeps): ToolRegistrarModul
   const workers = new Map<string, WorkerBinding>()
 
   // Design 003 N5: a turn scope carries its room; a worker scope has none.
-  const base = (botId: string, binding: ToolScopeBinding | undefined): BotToolContext => ({ botId, facade: deps.facade, sessionId: binding?.sessionId, ...(binding?.roomId === undefined ? {} : { roomId: binding.roomId }), now, log })
+  const base = (botId: string, binding: ToolScopeBinding | undefined): BotToolContext => ({
+    botId, facade: deps.facade, sessionId: binding?.sessionId,
+    ...(binding?.roomId === undefined ? {} : { roomId: binding.roomId }),
+    ...(binding?.turnOpIdOf === undefined ? {} : { turnOpIdOf: binding.turnOpIdOf }),
+    now, log,
+  })
 
   return {
     botToolNames: BOT_TOOL_NAMES,

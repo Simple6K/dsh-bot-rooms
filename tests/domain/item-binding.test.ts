@@ -34,8 +34,12 @@ test('binding stays with the initial owner through at most three hand-offs', () 
 })
 test('distinct bindings count items, including duplicate rows, not turn lines', () => {
   const ambiguous = { kind: 'ambiguous', itemIds: ['a1', 'a2'] }
+  const unboundTurn = turn('6', { kind: 'post', postId: 'missing', roomId })
   assert.deepEqual(distinctBindingOf([root, root], reads), match('a1'))
   assert.deepEqual(distinctBindingOf([root, other], reads), ambiguous)
+  assert.deepEqual(distinctBindingOf([root, unboundTurn], reads), none('no-item'))
+  assert.deepEqual(distinctBindingOf([unboundTurn, root], reads), none('no-item'))
+  assert.deepEqual(distinctBindingOf([root, other, unboundTurn], reads), ambiguous)
   assert.deepEqual(distinctBindingOf([root], { ...reads, itemsOfRoom: () => [] }), none('no-item'))
   assert.deepEqual(boundItemOf(root, { ...reads, itemsOfRoom: r => reads.itemsOfRoom(r).map(i => ({ ...i, sourcePostId: 'p' })) }), ambiguous)
 })

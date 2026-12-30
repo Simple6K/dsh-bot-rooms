@@ -15,7 +15,8 @@ import type { EffectivePermission } from '../../shared/domain/permissions.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_TOKEN_HEADER } from '../../shared/protocol/cli.ts'
 import { createAntigravityBackend, type AntigravityBackendOptions } from '../../host/backends/antigravity/index.ts'
-import { allowRuleMatches, buildAntigravityArgv, resolveAntigravityCommand } from '../../host/backends/antigravity/args.ts'
+import { allowRuleMatches, buildAntigravityArgv, resolveAntigravityCommand, systemPromptAppendOf } from '../../host/backends/antigravity/args.ts'
+import { TASK_ITEMS_RULE_MCP } from '../../host/backends/itemRule.ts'
 import type { SubprocessSpecLike } from '../../host/backends/process.ts'
 import { agentRecordOf } from '../../host/bots/index.ts'
 import { createCliIdentityRegistry, type CliDispatcher, type CliRequest } from '../../host/cli/index.ts'
@@ -462,4 +463,101 @@ test('loopback HTTP MCP route: auth fence, bot vs worker tool catalogs, room_mem
   })
   const liveOut = await liveSession.deliver(turnInput, AbortSignal.timeout(5_000))
   assert.equal(liveOut.text, 'ans:beta')
+})
+
+test('itemsAutoCreate controls TASK_ITEMS_RULE_MCP in member prompt and never appears for workers', async (t) => {
+  const defaultPrompt = systemPromptAppendOf({ botName: 'Aria', soul: 'Soul.', memory: 'Mem.', isWorker: false, hasMcp: true })
+  assert.ok(defaultPrompt.includes(TASK_ITEMS_RULE_MCP), 'member prompt includes TASK_ITEMS_RULE_MCP by default')
+  const explicitTrue = systemPromptAppendOf({ botName: 'Aria', soul: 'Soul.', memory: 'Mem.', isWorker: false, hasMcp: true, itemsAutoCreate: true })
+  assert.ok(explicitTrue.includes(TASK_ITEMS_RULE_MCP), 'member prompt includes TASK_ITEMS_RULE_MCP when itemsAutoCreate is true')
+  const explicitFalse = systemPromptAppendOf({ botName: 'Aria', soul: 'Soul.', memory: 'Mem.', isWorker: false, hasMcp: true, itemsAutoCreate: false })
+  assert.equal(explicitFalse.includes(TASK_ITEMS_RULE_MCP), false, 'member prompt omits TASK_ITEMS_RULE_MCP when itemsAutoCreate is false')
+  const noMcp = systemPromptAppendOf({ botName: 'Aria', soul: 'Soul.', memory: 'Mem.', isWorker: false, hasMcp: false, itemsAutoCreate: true })
+  assert.equal(noMcp.includes(TASK_ITEMS_RULE_MCP), false, 'member prompt omits TASK_ITEMS_RULE_MCP without MCP')
+  const workerPrompt = systemPromptAppendOf({ botName: 'Aria', soul: 'Soul.', memory: 'Mem.', isWorker: true, hasMcp: true, itemsAutoCreate: true })
+  assert.equal(workerPrompt.includes(TASK_ITEMS_RULE_MCP), false, 'worker prompt never includes TASK_ITEMS_RULE_MCP')
+
+  const sink: BackendSink = { onStatus() {}, async onProgress() {}, async onApproval() { return 'rejected' } }
+  const appendOf = (calls: ReadonlyArray<{ readonly method: string; readonly params: Record<string, unknown> }>): string => {
+    const newCall = calls.find((c) => c.method === 'session/new')!
+    return ((newCall.params._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined)?.antigravity?.systemPrompt?.append) ?? ''
+  }
+
+  const autoFx = makeFixture(t)
+  const sAuto = await autoFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  await sAuto.deliver(turnInput, AbortSignal.timeout(5_000))
+  assert.ok(appendOf(autoFx.rpcCalls).includes(TASK_ITEMS_RULE_MCP), 'backend member turn includes TASK_ITEMS_RULE_MCP when itemsAutoCreate !== false')
+
+  const manualFx = makeFixture(t, { itemsAutoCreate: false })
+  const sManual = await manualFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  await sManual.deliver(turnInput, AbortSignal.timeout(5_000))
+  assert.equal(appendOf(manualFx.rpcCalls).includes(TASK_ITEMS_RULE_MCP), false, 'backend member turn omits TASK_ITEMS_RULE_MCP when itemsAutoCreate === false')
+
+  const workerFx = makeFixture(t, { itemsAutoCreate: true })
+  const worker = await workerFx.backend.openWorker({ bot: baseBot, cwd: '/work' }, {
+    worktreePath: '/work/wt', dispatchId: 'disp_rule', roomId: 'r1', task: 'work', sink,
+  })
+  await worker.ended
+  assert.equal(appendOf(workerFx.rpcCalls).includes(TASK_ITEMS_RULE_MCP), false, 'backend worker never includes TASK_ITEMS_RULE_MCP')
+})
+
+test('session/load returning {} without sessionId preserves knownId with resumed: true when resume capability is absent', async (t) => {
+  const loadOnlyScript = (
+    method: string,
+    params: Record<string, unknown>,
+    h: {
+      readonly respond: (result: unknown) => void
+      readonly fail: (code: number, message: string) => void
+      readonly notify: (method: string, params: unknown) => void
+    },
+  ): void => {
+    if (method === 'initialize') {
+      h.respond({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { close: {} },
+        },
+      })
+    } else if (method === 'session/load') {
+      h.respond({})
+    } else if (method === 'session/prompt') {
+      h.notify('session/update', {
+        sessionId: params.sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `loaded:${String(params.sessionId)}` } },
+      })
+      h.respond({ stopReason: 'end_turn' })
+    } else if (method === 'session/close') {
+      h.respond({})
+    } else {
+      h.fail(-32601, `unexpected method ${method}`)
+    }
+  }
+
+  const trunkFx = makeFixture(t, { knownSession: () => 'known-trunk-id' }, loadOnlyScript)
+  const sink: BackendSink = { onStatus() {}, async onProgress() {}, async onApproval() { return 'rejected' } }
+  const session = await trunkFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  const out = await session.deliver(turnInput, AbortSignal.timeout(5_000))
+  assert.equal(out.text, 'loaded:known-trunk-id')
+  assert.deepEqual(trunkFx.sessions, ['known-trunk-id'])
+  assert.ok(trunkFx.rpcCalls.some((c) => c.method === 'session/load' && c.params.sessionId === 'known-trunk-id'))
+  assert.equal(trunkFx.rpcCalls.some((c) => c.method === 'session/new'), false, 'must not fall back to session/new')
+
+  const reported: Array<{ mode: string; sessionId: string | undefined }> = []
+  const workerFx = makeFixture(t, {}, loadOnlyScript)
+  const worker = await workerFx.backend.openWorker({ bot: baseBot, cwd: '/work' }, {
+    worktreePath: '/work/wt',
+    dispatchId: 'disp_load_empty',
+    roomId: 'r1',
+    resumeSessionId: 'known-worker-id',
+    task: 'resume task',
+    freshBrief: 'fresh fallback brief',
+    onSession(info) { reported.push(info) },
+    sink,
+  })
+  await worker.ended
+  assert.deepEqual(reported, [{ mode: 'resume', sessionId: 'known-worker-id' }], 'resumed: true preserves knownId')
+  const promptCall = workerFx.rpcCalls.find((c) => c.method === 'session/prompt')!
+  assert.equal(promptCall.params.sessionId, 'known-worker-id')
+  assert.equal((promptCall.params.prompt as Array<{ text: string }>)[0]?.text, 'resume task')
 })
