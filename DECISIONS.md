@@ -1247,3 +1247,10 @@ dsh 0.4 真机上 dsh-agent 主线忙时第二条 @ 一直 `trunk-busy` 排队�
 - AK-2　Codex 的动态工具由现有 CLI 请求 schema 生成。身份由宿主填入，直接走 dispatcher，避免在子进程中传递房间访问令牌。选择题的解析和大小限制与 stream-json 共用。
 - AK-3　桌面应用自带的启动脚本和 PATH 可能指向不同版本。用户可以显式选择路径，握手后通过 account/read 检查所选 CLI 是否需要登录。无需 OpenAI 账号的本地提供方可以直接使用。
 - AK-4　独立复核（2026-12-28，合入前）修了三处：① `forkReady` 按 L21 只在「线程有 rollout」时为真——本进程 `thread/start` 的新线程要等一轮完成，否则真 CLI 对 `thread/fork` 答 `no rollout found`、被拒后回队头作为主线跑，白白起一个进程；上一进程记录的线程 id 乐观视为可分叉（被拒仍由 N11 兜底）。② `thread/resume` 失败的回落匹配补上 CLI 对非 UUID id 的 `invalid session id` 措辞。③ `host/cli` 的 `requestedRoom`（绑定房间的身份按 id 取房间，不再被同名房间截走）补了测试：单独一条用例，不放进 #32——同名房间会改变后续**未绑定**按名查找的落点。变异：① 去掉 `completed` → 红；② 去掉新措辞 → 红。 | `host/backends/codex/index.ts`、`client.ts`；`tests/backends/codex.test.ts`；`tests/cli-acp/cli-routes.test.ts` |
+
+## AL · Antigravity（`agy acp`）作为独立房间后端（2026-12-29）
+
+- AL-1　独立后端 `antigravity`（`host/backends/antigravity/`），不改 `cli-acp`。每轮投递拉起一次 `[resolvedCommand, 'acp', ...args]` 子进程，按 `(bot, room)` 恢复或跨进程 `session/fork`，回合结束发 `session/close` 并退出；不主动调用 `authenticate`（避免误触 `oauth-personal` 弹浏览器），遇 `-32000` 直接提示终端登录。详见 [设计 016](docs/arch/016-antigravity.md)。
+- AL-2　房间工具经会话级回环 Streamable HTTP MCP（`POST /dsh-bot-rooms/cli/mcp`，`host/cli/mcp.ts`）暴露，令牌只放 MCP HTTP 头、不进 `process.env`。实测 `agy` 按 `ServerName` 缓存工具 schema 文件且权限请求名为 `call_mcp_tool`（`args.ServerName` / `args.ToolName`），因此成员与 worker 分用 `bot_rooms`（含 `room_ask_user` 提问卡）和 `bot_rooms_worker`，适配器对内置房间工具自动放行 `allow_once`，外部 MCP 工具按 `mcp:<Server>/<Tool>` 作用域进审批与白名单。
+- AL-3　接入现有三级权限设置（`PERMISSION_SETTINGS_KINDS` 加入 `'antigravity'`）：未设置不下发任何旗标与 `set_mode`（PI-1）；手写传输/权限旗标在保存与 spawn 两道关拦截（PI-3）；`default` / `acceptEdits` / `plan` / `auto`（附 `--sandbox`，不可用时记日志跳过，PI-4）走 `session/set_mode`，`dontAsk` 静默拒绝非白名单权限请求，`bypassPermissions` 仅由结构化设置下发 `--dangerously-skip-permissions`。
+- AL-4　人设、记忆与房间工具指引通过 `_meta.antigravity.systemPrompt.append` 注入，保持用户正文干净；裸命令 `agy` 在桌面端 `PATH` 未命中时回退探测 `$HOME/.local/bin/agy`。

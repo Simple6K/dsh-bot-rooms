@@ -55,7 +55,7 @@ export interface Bot {
   readonly permission?: AgentPermissionSettings | undefined
 }
 
-export type ExternalAgentRef = { readonly kind: 'cli-acp' | 'claude-code' | 'ccb-dev' | 'codex'; readonly command: string; readonly args: readonly string[] }
+export type ExternalAgentRef = { readonly kind: 'cli-acp' | 'claude-code' | 'ccb-dev' | 'codex' | 'antigravity'; readonly command: string; readonly args: readonly string[] }
 export type AgentRef = { readonly kind: 'dsh-agent' } | ExternalAgentRef
 
 export interface Room {

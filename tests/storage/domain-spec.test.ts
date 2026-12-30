@@ -205,7 +205,7 @@ test('I1 · agent bindings: a record written before claude-code / ccb-dev existe
   assert.deepEqual(BotRecordSchema.parse(oldAcp), oldAcp)
   assert.deepEqual(BotRecordSchema.parse({ ...oldAcp, agent: { kind: 'cli-acp', command: 'ws', args: [] } }).agent, { kind: 'cli-acp', command: 'ws', args: [] })
   // External kinds keep their commands and arguments as written.
-  for (const [kind, command] of [['claude-code', 'claude'], ['ccb-dev', 'ccb-dev'], ['codex', 'codex']] as const) {
+  for (const [kind, command] of [['claude-code', 'claude'], ['ccb-dev', 'ccb-dev'], ['codex', 'codex'], ['antigravity', 'agy']] as const) {
     const record = { ...oldBuiltIn, agent: { kind, command, args: ['--model=example'] } }
     assert.deepEqual(BotRecordSchema.parse(record), record)
     const mapped = toBot(BotRecordSchema.parse(record))
@@ -213,7 +213,7 @@ test('I1 · agent bindings: a record written before claude-code / ccb-dev existe
     assert.deepEqual(mapped.agent, { kind, command, args: ['--model=example'] })
   }
   // No defaults are invented for a kind: args is required and the command must be non-empty.
-  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const) {
+  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'] as const) {
     assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, command: 'x' } }).success, false, `${kind}: a record without args does not parse (no default on the read side)`)
     assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, command: '', args: [] } }).success, false, `${kind}: blank command`)
     assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind, args: [] } }).success, false, `${kind}: missing command`)
@@ -222,7 +222,7 @@ test('I1 · agent bindings: a record written before claude-code / ccb-dev existe
   assert.equal(BotRecordSchema.safeParse({ ...oldBuiltIn, agent: { kind: 'claude-code', command: 'claude', args: 'not-a-list' } }).success, false)
   // Session rows: the kind enum admits all five and nothing else; an old row (one session per bot, design 001) parses
   // unchanged except for the field design 003 added: its session list reads as empty, the old top-level id stays as written.
-  for (const kind of ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const) {
+  for (const kind of ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'] as const) {
     assert.equal(BackendRecordSchema.safeParse({ botId: 'b1', kind, sessionId: 's1', workers: [] }).success, true, kind)
   }
   assert.deepEqual(BackendRecordSchema.parse({ botId: 'b1', kind: 'cli-acp', sessionId: 's1', pid: 7, workers: [] }), { botId: 'b1', kind: 'cli-acp', sessions: [], sessionId: 's1', pid: 7, workers: [] })

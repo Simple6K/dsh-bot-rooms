@@ -15,9 +15,9 @@ import { AgentPermissionSettingsSchema, MemberPermissionMapSchema, MemberPermiss
 const commandId = 'cmd-0123456789'
 const bot = { id: 'b1', name: 'Ada', avatarColor: '#123456', homeDir: '/data/dsh-bot-rooms/bots/b1/', workingDirs: [], agent: { kind: 'dsh-agent' }, paused: false }
 
-test('the modes are the CLI\'s own --permission-mode choices; only the two stream-json kinds are sent settings', () => {
+test('the modes are the CLI\'s own --permission-mode choices; the stream-json kinds and antigravity are sent settings', () => {
   assert.deepEqual([...AGENT_PERMISSION_MODES], ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'])
-  assert.deepEqual([...PERMISSION_SETTINGS_KINDS], [...CLAUDE_STREAM_JSON_KINDS])
+  assert.deepEqual([...PERMISSION_SETTINGS_KINDS], [...CLAUDE_STREAM_JSON_KINDS, 'antigravity'])
 })
 
 test('a setting: mode only, allow only, both; rules are trimmed, de-duplicated (order kept) and capped; an empty setting is refused', () => {

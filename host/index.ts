@@ -19,6 +19,7 @@ import z from '@deepseek-ai/schemastery'
 import { LOG_PREFIX, PACKAGE_NAME } from '../shared/protocol/constants.ts'
 import { CLI_ENV } from '../shared/protocol/cli.ts'
 import { LIMITS } from '../shared/protocol/limits.ts'
+import { CLI_MCP_ROUTE } from '../shared/protocol/routes.ts'
 import { createApp, openAppStorage, type BotRoomsApp, type Log } from './app/index.ts'
 import { EventBus } from './api/eventBus.ts'
 import { registerFacadeRoutes } from './api/routes.ts'
@@ -227,6 +228,18 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
         onSession: (botId, roomId, sessionId) => sessionRow.record('codex', botId, roomId, sessionId),
         dispatch: (verb, body, identity) => createCliDispatcher({ app })(verb, body, identity),
       },
+      antigravity: {
+        enabled: cliEnabled,
+        spawn: subprocess === undefined ? undefined : (spec) => subprocess.spawn(spec),
+        mcpUrl: () => {
+          const url = origin()
+          return url === '' ? undefined : `${url}${CLI_MCP_ROUTE}`
+        },
+        knownSession: sessionRow.knownSessionOf('antigravity'),
+        onSession: (botId, roomId, sessionId) => sessionRow.record('antigravity', botId, roomId, sessionId),
+        issueToken: (identity) => cliIdentities.issue(identity),
+        revokeToken: (token) => cliIdentities.revoke(token),
+      },
       cliAcp: {
         enabled: cliEnabled,
         spawn: subprocess === undefined ? undefined : (spec) => subprocess.spawn(spec),
@@ -286,6 +299,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       token: cliToken, resolveIdentity: cliIdentities.resolve,
       // S2: the per-child prompt MCP server posts `prompt`; the token names the bot, the backend its running turn.
       dispatch: createCliDispatcher({ app, ...(backends.prompt === undefined ? {} : { prompt: backends.prompt }) }),
+      onMcpQuestion: backends.askMcpQuestion,
       log: cliLog,
     })
     log('effect.routes', {})

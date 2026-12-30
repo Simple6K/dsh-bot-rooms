@@ -14,6 +14,7 @@ const bindings = [
   { kind: 'cli-acp', command: 'ws', args: ['acp'] },
   { kind: 'claude-code', command: 'claude', args: [] },
   { kind: 'ccb-dev', command: 'ccb-dev', args: ['--resume', 's1'] },
+  { kind: 'antigravity', command: 'agy', args: ['--agent', 'custom'] },
 ] as const
 
 describe('bot backend binding (decision 4)', () => {
@@ -59,7 +60,7 @@ describe('bot backend binding (decision 4)', () => {
     try {
       const { facade } = h.app()
       const bot = await facade.bots.create({ name: 'Ada' })
-      for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const) {
+      for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'] as const) {
         await assert.rejects(facade.bots.create({ name: `X ${kind}`, agent: { kind, command: '   ', args: [] } }), (error: unknown) => error instanceof BotRoomsError && error.code === 'invalidRequest' && error.message.includes(kind))
         await assert.rejects(facade.bots.update(bot.id, { agent: { kind, command: '', args: [] } }), (error: unknown) => error instanceof BotRoomsError && error.code === 'invalidRequest' && error.message.includes(kind))
         await assert.rejects(

@@ -75,7 +75,7 @@ describe('backend registry · agent kind routing (I1)', () => {
   it('with the external switch off the stream-json bots have no backend and the kind is logged; dsh-agent is unaffected', async () => {
     const { backends, logs } = build({ enabled: false })
     try {
-      for (const kind of ['claude-code', 'ccb-dev', 'codex'] as const) {
+      for (const kind of ['claude-code', 'ccb-dev', 'codex', 'antigravity'] as const) {
         assert.equal(backends.backendFor(botOf(kind)), undefined, `${kind} has no backend`)
         assert.ok(logs.includes(`backend.disabled ${kind}`), `${kind} is logged by its own kind`)
       }
@@ -137,6 +137,7 @@ describe('backend registry · agent kind routing (I1)', () => {
     const options: BackendsOptions = {
       ctx: { on: () => () => undefined, get: () => undefined } as never,
       readSoul: async () => '', readMemory: async () => '',
+      antigravity: { knownSession: knownSessionOf('antigravity'), onSession: (botId, _roomId, sessionId) => { sessions.set(botId, { kind: 'antigravity', sessionId }) } },
       cliAcp: { knownSession: knownSessionOf('cli-acp'), onSession: (botId, _roomId, sessionId) => { sessions.set(botId, { kind: 'cli-acp', sessionId }) } },
       claudeStreamJson: {
         knownSession: (botId, roomId) => { const kind = storedKind(botId); return kind === 'claude-code' || kind === 'ccb-dev' ? knownSessionOf(kind)(botId, roomId) : undefined },
@@ -148,7 +149,7 @@ describe('backend registry · agent kind routing (I1)', () => {
     t.after(() => app.dispose())
     await app.recover()
     const ids: string[] = []
-    for (const [kind, command] of [['dsh-agent', ''], ['claude-code', 'claude'], ['ccb-dev', 'ccb-dev'], ['cli-acp', 'ws'], ['codex', 'codex']] as const) {
+    for (const [kind, command] of [['dsh-agent', ''], ['claude-code', 'claude'], ['ccb-dev', 'ccb-dev'], ['cli-acp', 'ws'], ['codex', 'codex'], ['antigravity', 'agy']] as const) {
       const bot = await app.facade.bots.create({ name: `bot-${kind}`, ...(kind === 'dsh-agent' ? {} : { agent: { kind, command, args: [] } }) })
       ids.push(bot.id)
       assert.equal(bot.agent.kind, kind, `${kind}: the domain bot keeps the kind`)
@@ -157,10 +158,11 @@ describe('backend registry · agent kind routing (I1)', () => {
       assert.ok(routed !== undefined, `${kind}: the registry routes the kind`)
       adapters.set(kind, routed)
     }
-    assert.equal(new Set(ids).size, 5, 'five bots, five distinct ids')
+    assert.equal(new Set(ids).size, 6, 'six bots, six distinct ids')
     assert.equal(adapters.get('claude-code'), adapters.get('ccb-dev'), 'the two stream-json kinds share one adapter')
     assert.notEqual(adapters.get('claude-code'), adapters.get('cli-acp'))
-    assert.equal(new Set(adapters.values()).size, 4)
+    assert.notEqual(adapters.get('antigravity'), adapters.get('cli-acp'), 'antigravity has its own adapter, distinct from cli-acp')
+    assert.equal(new Set(adapters.values()).size, 5)
     assert.notEqual(adapters.get('dsh-agent'), adapters.get('cli-acp'))
     // Rebinding a bot to another kind must not hand over the other kind's session.
     const ccb = ids[2]!

@@ -43,6 +43,7 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
     "turns/index.ts: if (await settle(operationId, { kind: 'cancelled', reason: 'cancelled by user' }, { onlyReserved: true })) return",
     // `room removed` on the same line is the silent half: with the room gone no asker is left to tell.
     "turns/index.ts: await endUndelivered(turn, { kind: 'cancelled', reason: members === undefined ? 'room removed' : 'bot left the room' }, false)",
+    "backends/antigravity/client.ts: if (stopReason === 'cancelled') throw new TurnCancelled('cancelled by the agent')",
     "backends/cli-acp/index.ts: if (stopReason === 'cancelled') throw new TurnCancelled('cancelled by the agent')",
     // The stream-json CLI's own abort: `agent aborted the turn (<terminal_reason>)`, matched by RECEIPT_CANCEL_PREFIXES.
     "backends/claude-stream-json/index.ts: if (verdict.kind === 'cancelled') throw new TurnCancelled(redact(verdict.cause))",
@@ -52,6 +53,7 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
     "backends/claude-stream-json/index.ts: target.inflight?.abort('bot removed')",
     "backends/claude-stream-json/index.ts: target.inflight?.abort('plugin disposed')",
     "backends/claude-stream-json/index.ts: target.inflight?.abort('session closed')",
+    "backends/antigravity/client.ts: inflight?.abort('session closed')",
     "backends/cli-acp/index.ts: target.inflight?.abort('bot removed')",
     "backends/cli-acp/index.ts: target.inflight?.abort('plugin disposed')",
     "backends/cli-acp/index.ts: target.inflight?.abort('session closed')",
@@ -68,6 +70,7 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
   // The turn settles `failed` → a `failed` receipt, whatever the reason (F1; F5's other half: a `failed` 'bot removed' is receipted).
   failed: [
     "turns/index.ts: state.controller.abort(cause === 'idle' ? 'timeout' : 'ceiling')",
+    "backends/antigravity/client.ts: inflight?.abort(new TurnFailed(`Antigravity ACP connection closed: ${error === undefined ? 'stream ended' : error.message}`))",
     'backends/cli-acp/index.ts: target.inflight.abort(reason)',
     'backends/claude-stream-json/index.ts: inflight.abort(cause)',
   ],
@@ -75,6 +78,8 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
   'non-turn': [
     'backends/cli-acp/index.ts: const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)',
     'backends/cli-acp/index.ts: controller.abort(cause)',
+    'backends/antigravity/index.ts: const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(workerRunMaxMs)} ms`)) }, workerRunMaxMs)',
+    'backends/antigravity/index.ts: controller.abort(cause)',
     'backends/claude-stream-json/index.ts: const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)',
     'backends/claude-stream-json/index.ts: controller.abort(new TurnCancelled(cause))',
     "backends/claude-stream-json/index.ts: for (const [, live] of liveWorkers) live.controller.abort(new TurnCancelled('plugin disposed'))",
@@ -86,6 +91,10 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
   // Forwards a reason decided elsewhere (the host's own abort, `failLive`'s TurnFailed, a worker prompt's cancel): the origin line is classified above.
   relay: [
     "backends/codex/index.ts: if (line.cancelled !== undefined || line.disposed || disposed) throw new TurnCancelled(line.cancelled ?? 'session disposed')",
+    "backends/antigravity/index.ts: if (line.cancelled !== undefined || line.disposed || disposed) throw new TurnCancelled(line.cancelled ?? 'session closed')",
+    'backends/antigravity/client.ts: const onAbort = (): void => { controller.abort(signal.reason) }',
+    'backends/antigravity/client.ts: reject(new TurnCancelled(causeOf(reason)))',
+    'backends/antigravity/client.ts: inflight?.abort(cause)',
     'backends/cli-acp/index.ts: const onAbort = (): void => { controller.abort(signal.reason) }',
     'backends/cli-acp/index.ts: if (signal.aborted) throw new TurnCancelled(causeOf(signal.reason))',
     'backends/cli-acp/index.ts: target.inflight?.abort(cause)',

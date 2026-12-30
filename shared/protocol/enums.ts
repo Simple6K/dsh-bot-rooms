@@ -62,7 +62,7 @@ export const PEER_MAIL_TYPES = ['handoff', 'handoff_result'] as const
 export type PeerMailType = (typeof PEER_MAIL_TYPES)[number]
 
 /** Agent kinds that run as a local child process (one spawn spec: command + args); each is its own row everywhere. */
-export const EXTERNAL_AGENT_KINDS = ['cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const
+export const EXTERNAL_AGENT_KINDS = ['cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'] as const
 export type ExternalAgentKind = (typeof EXTERNAL_AGENT_KINDS)[number]
 
 /** Claude Code–family kinds (stream-json protocol): one backend serves both, `kind` is only a parameter. */
@@ -89,8 +89,16 @@ export const CLAUDE_STREAM_JSON_REFUSED_FLAGS: readonly string[] = Object.freeze
 export const AGENT_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'] as const
 export type AgentPermissionMode = (typeof AGENT_PERMISSION_MODES)[number]
 
-/** Agent kinds whose permission settings (`mode` / `allow`) the backend sends on the start command. */
-export const PERMISSION_SETTINGS_KINDS = CLAUDE_STREAM_JSON_KINDS
+/**
+ * Transport and permission flags `antigravity` owns itself: `acp` / `--stdio` / `--login` / `--worker` belong to the ACP
+ * transport, and `--dangerously-skip-permissions` / `--mode` / `--sandbox` come only from the structured `permission` setting.
+ */
+export const ANTIGRAVITY_REFUSED_FLAGS: readonly string[] = Object.freeze([
+  'acp', '--dangerously-skip-permissions', '--mode', '--sandbox', '--stdio', '--login', '--worker',
+])
+
+/** Agent kinds whose permission settings (`mode` / `allow`) the backend sends on the start command or session handshake. */
+export const PERMISSION_SETTINGS_KINDS = [...CLAUDE_STREAM_JSON_KINDS, 'antigravity'] as const
 
 export const AGENT_KINDS = ['dsh-agent', ...EXTERNAL_AGENT_KINDS] as const
 export type AgentKind = (typeof AGENT_KINDS)[number]
@@ -99,11 +107,12 @@ export type AgentKind = (typeof AGENT_KINDS)[number]
 export const AGENT_DEFAULT_COMMANDS: Readonly<Record<ExternalAgentKind, string>> = Object.freeze({
   'cli-acp': '',
   codex: 'codex',
+  antigravity: 'agy',
   'claude-code': 'claude',
   'ccb-dev': 'ccb-dev',
 })
 
-export const BACKEND_KINDS = ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const
+export const BACKEND_KINDS = ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'] as const
 export type BackendKind = (typeof BACKEND_KINDS)[number]
 
 /** dsh's closed four-value outcome (dsh/docs/subsystems/approval.md:21). */
