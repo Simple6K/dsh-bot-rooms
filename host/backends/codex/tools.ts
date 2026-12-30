@@ -33,17 +33,22 @@ function specs(tools: Partial<Record<CliVerb, string>>, worker: boolean) {
   })
 }
 
-const members = specs(botTools, false)
+const manual = specs(botTools, false)
+const omit = ' Omit itemId inside a turn the human @-ed you about: the system tracks that item.'
+const members = specs({
+  ...botTools, 'item-update': botTools['item-update'] + omit, 'item-ask': botTools['item-ask'] + omit,
+}, false)
 const workers = specs(workerTools, true)
 
 export interface ToolContext extends SpawnIdentity {
+  readonly itemsAutoCreate?: boolean | undefined
   readonly sink: BackendSink
   readonly dispatch?: CliDispatcher | undefined
   readonly isAllowed?: ((botId: string, toolName: string) => boolean) | undefined
 }
 
 export function roomTools(ctx: ToolContext) {
-  const tools = ctx.dispatchId === undefined ? members : workers
+  const tools = ctx.dispatchId !== undefined ? workers : ctx.itemsAutoCreate === false ? manual : members
   let prompts = 0
   return {
     specs: ctx.dispatch ? tools.map(t => t.spec) : [],

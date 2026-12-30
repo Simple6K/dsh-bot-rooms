@@ -17,10 +17,15 @@ import type { BotsFacade, RoomsFacade } from '../facade.ts'
 import { newId } from '../ids.ts'
 import { toItem, toItemEvent, type ItemEventRecord, type ItemRecord, type Storage } from '../storage/index.ts'
 import { withStorageRetry, type Sleeper, type RetryOptions } from '../storage/retry.ts'
+import { itemCreator } from './create.ts'
+import { createPlaceholders } from './placeholder.ts'
+import type { TaskSummaryModel } from './summary.ts'
 
 export interface ItemsDeps {
+  readonly summary?: TaskSummaryModel | undefined
+  readonly itemsAutoCreate?: boolean | undefined
   readonly storage: Pick<Storage, 'items' | 'posts'>
-  readonly bots: Pick<BotsFacade, 'get'>
+  readonly bots: Pick<BotsFacade, 'get' | 'readSoul'>
   readonly rooms: Pick<RoomsFacade, 'get' | 'enqueue'>
   /** Live worker state of an item's dispatch links (I6 close guard reads dispatches, not cached links). */
   readonly openWorkOf: (itemId: string) => OpenWork
@@ -31,7 +36,7 @@ export interface ItemsDeps {
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
 }
 
-export interface ItemsModule extends ItemsFacade {
+export interface ItemsModule extends ItemsFacade, ReturnType<typeof createPlaceholders> {
   recordOf(itemId: string): ItemRecord | undefined
   /** Executor, after the question card post landed (`item-ask`). */
   attachQuestion(itemId: string, postId: string): Promise<void>
@@ -86,8 +91,13 @@ export function createItems(deps: ItemsDeps): ItemsModule {
     return record
   }
 
+  const assertRetained = (id: string) => {
+    if (placeholders.isDeleting(id)) throw new BotRoomsError('ItemClosed', id)
+  }
+
   /** I7: a bot may only touch its own open item; anything else is closed to bots. */
   const assertOpenFor = (record: ItemRecord, actor: ItemActor): void => {
+    assertRetained(record.id)
     const verdict = itemTransition(record.status, record.status, actor, record)
     if (!verdict.ok) throw new BotRoomsError(codeOf(verdict.code), `${record.id} is ${record.status}`)
   }
@@ -173,7 +183,11 @@ export function createItems(deps: ItemsDeps): ItemsModule {
     return false
   }
 
+  const placeholders = createPlaceholders(deps, input => module.create(input))
   const module: ItemsModule = {
+    ...placeholders,
+    autoCreate: deps.itemsAutoCreate !== false,
+    itemIdOfEvent: id => module.wakeInfo(id)?.itemId,
     recordOf,
     owe: markOwed,
     kick: () => {
@@ -187,33 +201,7 @@ export function createItems(deps: ItemsDeps): ItemsModule {
     list: (roomId) => table.list().filter((record) => roomId === undefined || record.roomId === roomId).map(toItem),
     events: (itemId) => requireRecord(itemId).events.map(toItemEvent),
 
-    async create(input) {
-      const room = deps.rooms.get(input.roomId)
-      if (room === undefined) throw new BotRoomsError('RoomNotFound', input.roomId)
-      const owner = deps.bots.get(input.ownerBotId)
-      if (owner === undefined) throw new BotRoomsError('BotNotFound', input.ownerBotId)
-      if (table.size >= LIMITS.itemsMax) throw new BotRoomsError('invalidRequest', `${table.size} items >= ${LIMITS.itemsMax}`)
-      if (input.title.trim().length === 0 || input.title.length > LIMITS.itemTitleMax) throw new BotRoomsError('invalidRequest', 'title')
-      const number = Math.max(0, ...table.list().filter((record) => record.roomId === input.roomId).map((record) => record.number)) + 1
-      const id = newId('item')
-      const at = now()
-      const record: ItemRecord = {
-        id, number, roomId: input.roomId, ownerId: input.ownerBotId, ownerName: owner.name, title: input.title.trim(),
-        description: input.description ?? null, doneMeans: input.doneMeans ?? null, status: 'planned', links: [],
-        version: 1, lastEventId: '', events: [], createdAt: at, updatedAt: at,
-      }
-      const made: ItemEventRecord = {
-        id: newId('evt'), kind: 'made', actor: input.actor, data: { title: record.title }, at,
-        // A bot creating its own item needs no wake; a human creating one for the bot does.
-        mail: input.actor.kind === 'bot' && input.actor.botId === input.ownerBotId ? null : owedMail(at),
-      }
-      record.events = [made]
-      record.lastEventId = made.id
-      await withStorageRetry(() => table.create(id, record), retry)
-      log('item.status', { itemId: id, status: 'planned' })
-      module.kick()
-      return toItem(record)
-    },
+    create: itemCreator(deps, () => module.kick()),
 
     async append(itemId, event: ItemEventInput, actor) {
       const record = requireRecord(itemId)
@@ -222,9 +210,12 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       const stored: ItemEventRecord = {
         id: newId('evt'), kind: event.kind, actor, data: { ...event.data }, at, mail: event.mail ? owedMail(at) : null,
       }
-      const updated = await withStorageRetry(() => table.update(itemId, (current) => ({
-        ...current, events: [...current.events, stored], version: current.version + 1, lastEventId: stored.id, updatedAt: at,
-      })), retry)
+      const updated = await withStorageRetry(() => table.update(itemId, (current) => {
+        assertOpenFor(current, actor)
+        return {
+          ...current, events: [...current.events, stored], version: current.version + 1, lastEventId: stored.id, updatedAt: at,
+        }
+      }), retry)
       if (event.mail) module.kick()
       return toItem(updated)
     },
@@ -234,24 +225,33 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       const verdict = itemTransition(record.status, to, actor, record)
       if (!verdict.ok) throw new BotRoomsError(codeOf(verdict.code), `${itemId} ${record.status} → ${to}`)
       const closing = !isOpenItem(to)
-      if (closing && force !== true) {
-        const guard = closeGuard(record, deps.openWorkOf(itemId))
+      const assertCanClose = (row: ItemRecord) => {
+        assertRetained(itemId)
+        if (!closing || force === true) return
+        const guard = closeGuard(row, deps.openWorkOf(itemId))
         if (!guard.ok) throw new BotRoomsError(guard.code, guard.blockers.join(', '))
       }
+      assertCanClose(record)
       const at = now()
       const mail = actor.kind === 'bot' && actor.botId === record.ownerId ? null : owedMail(at)
       const stored: ItemEventRecord = {
         id: newId('evt'), kind: 'status', actor, data: { from: record.status, to, ...(note === undefined ? {} : { note }) }, at, mail,
       }
-      const updated = await withStorageRetry(() => table.update(itemId, (current) => ({
-        ...current,
-        status: to,
-        events: [...current.events, stored],
-        version: current.version + 1,
-        lastEventId: stored.id,
-        updatedAt: at,
-        ...(closing ? { closedAt: at, closedBy: actor } : {}),
-      })), retry)
+      const updated = await withStorageRetry(() => table.update(itemId, (current) => {
+        const check = itemTransition(current.status, to, actor, current)
+        if (!check.ok) throw new BotRoomsError(codeOf(check.code), itemId)
+        assertCanClose(current)
+        stored.data.from = current.status
+        return {
+          ...current,
+          status: to,
+          events: [...current.events, stored],
+          version: current.version + 1,
+          lastEventId: stored.id,
+          updatedAt: at,
+          ...(closing ? { closedAt: at, closedBy: actor } : {}),
+        }
+      }), retry)
       log('item.status', { itemId, status: to })
       // F27: a closed item's open question card expires (an answered one is already terminal).
       if (closing && updated.questionPostId !== undefined && deps.storage.posts.get(updated.roomId, updated.questionPostId)?.card?.state === 'open') {
@@ -290,15 +290,18 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       const added: ItemEventRecord[] = []
       if (Object.keys(text).length > 0) added.push({ id: newId('evt'), kind: 'edited', actor, data: { ...text }, at, mail: null })
       if (patch.addLink !== undefined) added.push({ id: newId('evt'), kind: 'linked', actor, data: { link: { ...patch.addLink } }, at, mail: null })
-      const updated = await withStorageRetry(() => table.update(itemId, (current) => ({
-        ...current,
-        ...text,
-        ...(patch.addLink === undefined ? {} : { links: [...current.links, patch.addLink] }),
-        events: [...current.events, ...added],
-        version: current.version + added.length,
-        lastEventId: added.at(-1)?.id ?? current.lastEventId,
-        updatedAt: at,
-      })), retry)
+      const updated = await withStorageRetry(() => table.update(itemId, (current) => {
+        assertOpenFor(current, actor)
+        return {
+          ...current,
+          ...text,
+          ...(patch.addLink === undefined ? {} : { links: [...current.links, patch.addLink] }),
+          events: [...current.events, ...added],
+          version: current.version + added.length,
+          lastEventId: added.at(-1)?.id ?? current.lastEventId,
+          updatedAt: at,
+        }
+      }), retry)
       return toItem(updated)
     },
 
@@ -310,9 +313,12 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       const normalized = questions.map((question) => ({
         prompt: question.prompt, options: [...question.options], multi: question.multi, recommended: question.recommended,
       }))
-      await withStorageRetry(() => table.update(itemId, (current) => ({
-        ...current, ask: { state: 'opening', questions: normalized }, updatedAt: now(),
-      })), retry)
+      await withStorageRetry(() => table.update(itemId, (current) => {
+        assertOpenFor(current, actor)
+        return {
+          ...current, ask: { state: 'opening', questions: normalized }, updatedAt: now(),
+        }
+      }), retry)
       return writeQuestionCard(itemId, record.roomId, record.number, normalized)
     },
 
@@ -383,6 +389,7 @@ export function createItems(deps: ItemsDeps): ItemsModule {
       timer.unref?.()
     },
     stop() {
+      placeholders.stopSummary()
       running = false
       if (timer !== undefined) clearInterval(timer)
       timer = undefined

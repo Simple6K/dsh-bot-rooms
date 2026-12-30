@@ -5,6 +5,7 @@
  * model-readable `ToolFailure` (errors.ts). A room is resolved from the bot's delivered turn, so a
  * tool call inside a turn lands in the room that woke the bot.
  */
+import { bindingOf } from '../items/binding.ts'
 import { ITEM_STATUSES } from '../../shared/protocol/enums.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
@@ -89,6 +90,16 @@ const optionalText = (value: string | undefined, name: string, max: number): str
 
 /* ---------- parameter building blocks ---------- */
 
+const followingItem = str('Work item id. Omit it when exactly one work item follows your turn.')
+function resolveItemId(ctx: BotToolContext, requested?: string): string {
+  if (requested !== undefined) return requested
+  const binding = bindingOf(ctx.facade, ctx.botId, ctx.roomId, undefined, ctx.log)
+  if (binding.kind === 'item') return binding.itemId
+  throw new ToolFailure('ItemRequired', binding.kind === 'ambiguous'
+    ? `Several work items follow your turns; pass item_id: ${binding.itemIds.join(', ')}`
+    : 'No work item follows this turn; pass item_id.')
+}
+
 const itemId = req(str('Work item id, as returned by item_add / item_list / item_show.'))
 const roomIdParam = str('Room id. Omit it inside a turn (the room that woke you); pass it only when you sit in several rooms and no turn names one.')
 const statusParam = enumeration(ITEM_STATUSES, 'Work item status: planned, working, waiting (blocked on something), needs_you (needs the human), done, canceled.')
@@ -162,7 +173,7 @@ const progressOutput = closed({ ok: req(bool()), dispatch_id: req(str()) })
 
 /* ---------- item links ---------- */
 
-function linkOf(ctx: BotToolContext, type: string, ref: string): ItemLink {
+function linkOf(ctx: BotToolContext, type: string, ref: string): Exclude<ItemLink, { type: 'handoff' }> {
   const safe = text(ref, 'ref', LIMITS.itemTextMax)
   switch (type) {
     case 'dispatch': {
@@ -251,7 +262,7 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       name: TOOL_NAMES.itemSet,
       description: 'Change a work item you own while it is open: its title, description, done_means and / or status (with an optional note). Use status needs_you when you need the human and waiting when you are blocked. You cannot close an item with a running worker, nor force it.',
       parameters: {
-        item_id: itemId,
+        item_id: followingItem,
         status: statusParam,
         note: str(`Status note shown to the human, ≤ ${String(LIMITS.itemTextMax)} characters.`),
         title: str(`New title, 1..${String(LIMITS.itemTitleMax)} characters.`),
@@ -261,20 +272,21 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       output: itemSummary,
       environment: 'independent',
       execute: (args, exec) => run(exec.signal, async () => {
+        const resolvedId = resolveItemId(ctx, args.item_id)
         if (args.status === undefined && args.title === undefined && args.description === undefined && args.done_means === undefined) {
           throw new ToolFailure('InvalidArguments', 'item_set needs at least one of status, title, description, done_means')
         }
-        let item = facade.items.get(args.item_id)
-        if (item === undefined) throw new BotRoomsError('ItemNotFound', args.item_id)
+        let item = facade.items.get(resolvedId)
+        if (item === undefined) throw new BotRoomsError('ItemNotFound', resolvedId)
         if (args.title !== undefined || args.description !== undefined || args.done_means !== undefined) {
-          item = await facade.items.edit(args.item_id, {
+          item = await facade.items.edit(resolvedId, {
             ...(args.title === undefined ? {} : { title: text(args.title, 'title', LIMITS.itemTitleMax) }),
             ...(args.description === undefined ? {} : { description: optionalText(args.description, 'description', LIMITS.itemDescriptionMax) }),
             ...(args.done_means === undefined ? {} : { doneMeans: optionalText(args.done_means, 'done_means', TOOL_LIMITS.doneMeansMax) }),
           }, bot)
         }
-        if (args.status !== undefined) item = await facade.items.transition(args.item_id, args.status, bot, optionalText(args.note, 'note', LIMITS.itemTextMax))
-        ctx.log('item.set', { botId: ctx.botId, itemId: args.item_id, status: item.status })
+        if (args.status !== undefined) item = await facade.items.transition(resolvedId, args.status, bot, optionalText(args.note, 'note', LIMITS.itemTextMax))
+        ctx.log('item.set', { botId: ctx.botId, itemId: resolvedId, status: item.status })
         return itemSummaryOf(item)
       }),
     }),
@@ -321,16 +333,17 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       name: TOOL_NAMES.itemLink,
       description: 'Attach a link to a work item you own: a dispatch you started, a pull request, a URL or a file path.',
       parameters: {
-        item_id: itemId,
+        item_id: followingItem,
         type: req(enumeration(['dispatch', 'pr', 'url', 'file'], 'Link type. A dispatch must be one you started.')),
         ref: req(str('The link target: dispatch id, PR reference, URL or file path.')),
       },
       output: itemSummary,
       environment: 'independent',
       execute: (args, exec) => run(exec.signal, async () => {
+        const resolvedId = resolveItemId(ctx, args.item_id)
         const link = linkOf(ctx, args.type, args.ref)
-        const item = await facade.items.edit(args.item_id, { addLink: link }, bot)
-        ctx.log('item.link', { botId: ctx.botId, itemId: args.item_id, type: link.type })
+        const item = await facade.items.edit(resolvedId, { addLink: link }, bot)
+        ctx.log('item.link', { botId: ctx.botId, itemId: resolvedId, type: link.type })
         return itemSummaryOf(item)
       }),
     }),
@@ -350,12 +363,13 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
     defineTool({
       name: TOOL_NAMES.itemDone,
       description: 'Mark a work item you own as done. Refused while one of its workers is still running.',
-      parameters: { item_id: itemId, note: str(`Optional closing note, ≤ ${String(LIMITS.itemTextMax)} characters.`) },
+      parameters: { item_id: followingItem, note: str(`Optional closing note, ≤ ${String(LIMITS.itemTextMax)} characters.`) },
       output: itemSummary,
       environment: 'independent',
       execute: (args, exec) => run(exec.signal, async () => {
-        const item = await facade.items.transition(args.item_id, 'done', bot, optionalText(args.note, 'note', LIMITS.itemTextMax))
-        ctx.log('item.done', { botId: ctx.botId, itemId: args.item_id })
+        const resolvedId = resolveItemId(ctx, args.item_id)
+        const item = await facade.items.transition(resolvedId, 'done', bot, optionalText(args.note, 'note', LIMITS.itemTextMax))
+        ctx.log('item.done', { botId: ctx.botId, itemId: resolvedId })
         return itemSummaryOf(item)
       }),
     }),
@@ -364,7 +378,7 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       name: TOOL_NAMES.itemAsk,
       description: 'Ask the human a question on a work item you own: 1..5 questions, each with up to 8 options and an optional recommended index. A question card appears in the room; when the human answers you are woken with the answers. The item waits in needs_you.',
       parameters: {
-        item_id: itemId,
+        item_id: followingItem,
         questions: req(arr(obj({
           prompt: req(str('The question, 1..500 characters.')),
           options: req(arr(str('Option label, 1..150 characters.'), 'Answer options the human clicks; free text is always possible.')),
@@ -375,10 +389,11 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       output: closed({ ok: req(bool()), item_id: req(str()), question_post_id: req(str()) }),
       environment: 'independent',
       execute: (args, exec) => run(exec.signal, async () => {
+        const resolvedId = resolveItemId(ctx, args.item_id)
         const questions: ItemQuestion[] = args.questions.map((question) => ({ prompt: question.prompt, options: [...question.options], multi: question.multi, recommended: question.recommended }))
-        const questionPostId = await facade.items.ask(args.item_id, questions, bot)
-        ctx.log('item.ask', { botId: ctx.botId, itemId: args.item_id, questionPostId })
-        return { ok: true, item_id: args.item_id, question_post_id: questionPostId }
+        const questionPostId = await facade.items.ask(resolvedId, questions, bot)
+        ctx.log('item.ask', { botId: ctx.botId, itemId: resolvedId, questionPostId })
+        return { ok: true, item_id: resolvedId, question_post_id: questionPostId }
       }),
     }),
 
@@ -414,16 +429,18 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       environment: 'independent',
       execute: (args, exec) => run(exec.signal, async () => {
         const roomId = resolveRoom(ctx, args.room_id)
-        if (args.item_id !== undefined) {
-          const item = facade.items.get(args.item_id)
-          if (item === undefined) throw new BotRoomsError('ItemNotFound', args.item_id)
+        const match = args.item_id === undefined ? bindingOf(facade, ctx.botId, roomId, undefined, ctx.log) : undefined
+        const resolvedId = match?.kind === 'item' ? match.itemId : args.item_id
+        if (resolvedId !== undefined) {
+          const item = facade.items.get(resolvedId)
+          if (item === undefined) throw new BotRoomsError('ItemNotFound', resolvedId)
           // Orca assignee check: the worker may only be attached to the caller's own item, in the same room.
-          if (item.ownerId !== ctx.botId) throw new BotRoomsError('NotOwner', args.item_id)
+          if (item.ownerId !== ctx.botId) throw new BotRoomsError('NotOwner', resolvedId)
           if (item.roomId !== roomId) throw new ToolFailure('InvalidArguments', 'item_id belongs to another room; pass that room as room_id')
         }
         const dispatch = await facade.dispatch.start(ctx.botId, {
           roomId, ...(args.repo === undefined ? {} : { repo: text(args.repo, 'repo', TOOL_LIMITS.pathMax) }), task: text(args.task, 'task', TOOL_LIMITS.taskMax),
-          ...(args.item_id === undefined ? {} : { itemId: args.item_id }),
+          ...(resolvedId === undefined ? {} : { itemId: resolvedId }),
         })
         return { ok: true, dispatch_id: dispatch.id, branch: dispatch.branch, worktree_path: dispatch.worktreePath, item_id: dispatch.itemId ?? null }
       }),

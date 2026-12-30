@@ -17,7 +17,7 @@ import { createApp, type BotRoomsApp, type Log } from '../../host/app/index.ts'
 import { createGitWorktree } from '../../host/backends/git/index.ts'
 import type { Step } from '../../shared/domain/types.ts'
 import { BackendOpenError } from '../../host/ports.ts'
-import { ScriptedBackend, waitFor } from '../helpers/app-harness.ts'
+import { commandId, ScriptedBackend, waitFor } from '../helpers/app-harness.ts'
 import { createApiService } from '../../host/api/service.ts'
 import { createHarness } from '../storage/helpers/harness.ts'
 import { FakeWorktree, FakeWorkers } from './helpers.ts'
@@ -70,6 +70,45 @@ function git(cwd: string, args: readonly string[]): Promise<string> {
 }
 
 describe('host/dispatch', () => {
+  it('a direct reply cannot finish a task that still has a running worker', async t => {
+    const { app, backend } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    backend.script = async () => {
+      await app.dispatch.start(botId, { roomId, task: 'still running' })
+      return 'The worker has started.'
+    }
+    await app.facade.rooms.post({ roomId, authorId: 'human', text: '@Ada run', commandId: commandId() })
+    await waitFor(() => app.turns.list()[0], turn => turn?.state === 'done' && turn.handoffEvaluated)
+    await app.rooms.recoverItemProgress()
+    const item = app.items.list()[0]!
+    assert.equal(app.dispatch.openWorkOf(item.id).workers.length, 1)
+    assert.equal(item.status, 'working')
+  })
+
+  it('auto-links one turn, blocks cancellation during prepare and skips ambiguous forks', async t => {
+    const { app, backend, logs, worktree } = await setup(t)
+    const { botId, roomId } = await roomWithBot(app, 'Ada')
+    backend.forkable = true
+    backend.script = () => new Promise(() => {})
+    const post = () => app.facade.rooms.post({ roomId, authorId: 'human', text: '@Ada run', commandId: commandId() })
+    await post()
+    await waitFor(() => backend.deliveries.length, n => n === 1)
+    const item = app.items.list()[0]!
+    const gate = Promise.withResolvers<void>()
+    worktree.hold = gate.promise
+    const opening = app.dispatch.start(botId, { roomId, task: 'one' })
+    await waitFor(() => worktree.prepares.length, n => n === 1)
+    await assert.rejects(app.items.transition(item.id, 'canceled', { kind: 'human' }), /ItemHasOpenWork/u)
+    assert.equal(await app.items.reclaim(item.id), false)
+    gate.resolve()
+    assert.equal((await opening).itemId, item.id)
+    assert.equal(app.items.events(item.id).some(e => e.kind === 'linked'), false)
+    await post()
+    await waitFor(() => backend.deliveries.length, n => n === 2)
+    assert.equal((await app.dispatch.start(botId, { roomId, task: 'two' })).itemId, undefined)
+    assert.ok(logs.some(l => l.event === 'dispatch.linkSkipped' && l.data.reason === 'ambiguous'))
+  })
+
   it('start: worktree → record → worker card → openWorker(worktree cwd, dispatchId); the card is linked to the dispatch', async (t) => {
     const { app, logs, worktree, workers } = await setup(t)
     const { botId, roomId } = await roomWithBot(app, 'Ada')

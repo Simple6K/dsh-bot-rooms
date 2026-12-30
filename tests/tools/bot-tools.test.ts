@@ -22,7 +22,7 @@ const delivered = {
   attempts: 1, context: '', contextVersion: 0, runningMs: 0, handoffEvaluated: false, handedTo: [], depth: 0,
 }
 const handoffTurn = { ...delivered, operationId: 'turn:mail:turn:p1:bot-2:bot-1', trigger: { kind: 'handoff' as const, roomId: 'room-1', mailId: 'turn:p1:bot-2:bot-1', fromPostId: 'p1' } }
-const item: BotItem = { id: 'item-1', roomId: 'room-1', ownerId: BOT, title: 'Report', status: 'planned', links: [], ask: undefined, version: 1 }
+const item: BotItem = { id: 'item-1', roomId: 'room-1', ownerId: BOT, title: 'Report', status: 'planned', titleSource: 'first-line', links: [], ask: undefined, version: 1 }
 const dispatch = (id: string, state: Dispatch['state'] = 'running'): Dispatch => ({
   id, roomId: 'room-1', botId: BOT, itemId: undefined, repo: '/repo', task: 't', branch: `bot-rooms/${id}`, worktreePath: `/repo/wt/${id}`, baseCommit: 'abc',
   state, worker: { pid: undefined, sessionId: undefined }, progressPostId: 'post-w', startedAt: 0, settledAt: undefined, reason: undefined, followUpOf: undefined,
@@ -128,6 +128,34 @@ describe('bot tools · progress_update', () => {
 })
 
 describe('bot tools · item_* (I6 / I7)', () => {
+  it('only maintenance tools infer one delivered item, ambiguity lists every candidate', async () => {
+    const one: Script = call => call.module === 'items' && call.method === 'list' ? [{ ...item, sourcePostId: 'p1' }] : base(call)
+    const many: Script = call => call.module === 'items' && call.method === 'list'
+      ? [{ ...item, sourcePostId: 'p1' }, { ...item, id: 'item-2', sourcePostId: 'p1' }] : base(call)
+    for (const [name, args, action] of [
+      ['item_set', { status: 'working' }, 'transition'], ['item_link', { type: 'file', ref: 'notes' }, 'edit'],
+      ['item_done', {}, 'transition'], ['item_ask', { questions: [{ prompt: 'Q', options: [] }] }, 'ask'],
+    ] as const) {
+      const r = rig(one)
+      assert.ok((await r.call(TOOL(name), args)).ok)
+      assert.equal(r.callsTo('items', action)[0]?.args[0], 'item-1')
+      for (const script of [base, many]) {
+        const result = await rig(script).call(TOOL(name), args)
+        assert.ok(!result.ok)
+        assert.equal(result.error.code, 'ItemRequired')
+        assert.match(result.error.message, script === many ? /item-1, item-2/u : /pass item_id/u)
+      }
+    }
+    for (const name of ['item_show', 'item_comment']) {
+      const result = await rig(one).call(TOOL(name), name === 'item_show' ? {} : { text: 'hi' })
+      assert.ok(!result.ok)
+      assert.equal(result.error.code, 'INVALID_ARGS')
+    }
+    const r = rig(one)
+    await r.call(TOOL('dispatch'), { task: 'task' })
+    assert.deepEqual(r.callsTo('dispatch', 'start')[0]?.args, [BOT, { roomId: room.id, itemId: item.id, task: 'task' }])
+  })
+
   it('item_add creates an item the bound bot owns in the room of its delivered turn; owner_bot_id is ignored', async () => {
     const r = rig()
     const outcome = await r.call(TOOL('item_add'), { title: 'Write the report', description: 'd', done_means: 'm', owner_bot_id: 'bot-2' })

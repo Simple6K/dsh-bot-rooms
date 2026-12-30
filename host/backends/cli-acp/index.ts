@@ -87,6 +87,7 @@ export const CLI_ACP_LIMITS: CliAcpLimits = {
 }
 
 export interface CliAcpBackendOptions {
+  readonly itemsAutoCreate?: boolean | undefined
   /** `ctx.subprocess.spawn`; undefined → every open fails `BackendOpenError('no-factory')`. */
   readonly spawn?: SpawnLike | undefined
   /**
@@ -340,7 +341,7 @@ export function createCliAcpBackend(options: CliAcpBackendOptions): CliAcpBacken
     if (options.cliPath === undefined) return undefined
     let section = cliSections.get(botId)
     if (section === undefined) {
-      section = cliSection(botId, options.cliPath)
+      section = cliSection(botId, options.cliPath, options.itemsAutoCreate)
       cliSections.set(botId, section)
     }
     return section

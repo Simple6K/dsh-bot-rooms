@@ -20,6 +20,7 @@ import { LOG_PREFIX, PACKAGE_NAME } from '../shared/protocol/constants.ts'
 import { CLI_ENV } from '../shared/protocol/cli.ts'
 import { LIMITS } from '../shared/protocol/limits.ts'
 import { createApp, openAppStorage, type BotRoomsApp, type Log } from './app/index.ts'
+import { createTaskSummary } from './items/auxiliary.ts'
 import { EventBus } from './api/eventBus.ts'
 import { registerFacadeRoutes } from './api/routes.ts'
 import { createApiService } from './api/service.ts'
@@ -39,6 +40,7 @@ export const name = PACKAGE_NAME
 export const inject = ['storageDomain', 'webServer'] as const
 
 export interface Config {
+  readonly items: { readonly autoCreate: boolean }
   /** `false` → external CLI bots (codex, cli-acp, claude-code, ccb-dev) have no backend: turns fail `BackendUnavailable`, the bot shows「后端不可用」. */
   readonly cliAcp: { readonly enabled: boolean }
   /**
@@ -74,6 +76,7 @@ export interface Config {
 
 /** The ceiling's upper bound is the longest delay Node arms a timer with; `host/turns` clamps its timers to the same number. */
 export const Config: z<Config> = z.object({
+  items: z.object({ autoCreate: z.boolean().default(true) }).default({ autoCreate: true }),
   cliAcp: z.object({ enabled: z.boolean().default(true) }).default({ enabled: true }),
   sessions: z.object({ maxOpen: z.number().min(0).default(LIMITS.sessionsOpenMax) }).default({ maxOpen: LIMITS.sessionsOpenMax }),
   turns: z.object({
@@ -183,7 +186,9 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       log: sessionLog,
     })
 
+    const itemsAutoCreate = config.items?.autoCreate ?? true
     const backends = createBackends({
+      itemsAutoCreate,
       ctx,
       log,
       readSoul: async (botId) => app?.facade.bots.readSoul(botId) ?? '',
@@ -225,7 +230,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       codex: {
         knownSession: sessionRow.knownSessionOf('codex'),
         onSession: (botId, roomId, sessionId) => sessionRow.record('codex', botId, roomId, sessionId),
-        dispatch: (verb, body, identity) => createCliDispatcher({ app })(verb, body, identity),
+        dispatch: (verb, body, identity) => createCliDispatcher({ log, app })(verb, body, identity),
       },
       cliAcp: {
         enabled: cliEnabled,
@@ -260,7 +265,13 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
         revokeToken: (token) => cliIdentities.revoke(token),
       },
     })
+    const summary = await createTaskSummary(ctx).catch((error: unknown) => {
+      log('effect.summaryUnavailable', { reason: error instanceof Error ? error.name : 'unavailable' })
+      return undefined
+    })
+    log('effect.summary', { available: summary !== undefined })
     app = storage === undefined ? undefined : createApp(storage, backends, {
+      summary, itemsAutoCreate,
       log,
       // The dsh skills registry caches completed catalogs: an import must drop the bot's catalog.
       onBotEvent: (event, botId) => { if (event === 'skills.imported') backends.skills?.invalidate(botId) },
@@ -285,7 +296,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
     const disposeCli = registerCliRoutes(ctx.webServer, {
       token: cliToken, resolveIdentity: cliIdentities.resolve,
       // S2: the per-child prompt MCP server posts `prompt`; the token names the bot, the backend its running turn.
-      dispatch: createCliDispatcher({ app, ...(backends.prompt === undefined ? {} : { prompt: backends.prompt }) }),
+      dispatch: createCliDispatcher({ log, app, ...(backends.prompt === undefined ? {} : { prompt: backends.prompt }) }),
       log: cliLog,
     })
     log('effect.routes', {})

@@ -30,6 +30,11 @@ export const CARD_STATES = [
 ] as const
 export type CardState = (typeof CARD_STATES)[number]
 
+export const ITEM_LINK_TYPES = ['dispatch', 'pr', 'url', 'file', 'handoff'] as const
+export type ItemLinkType = (typeof ITEM_LINK_TYPES)[number]
+export const ITEM_TITLE_SOURCES = ['first-line', 'model'] as const
+export type ItemTitleSource = (typeof ITEM_TITLE_SOURCES)[number]
+
 export const TURN_STATES = ['reserved', 'delivered', 'done', 'failed', 'cancelled', 'unknown'] as const
 export type TurnState = (typeof TURN_STATES)[number]
 /** Terminal turn states: no further transition leaves them. */

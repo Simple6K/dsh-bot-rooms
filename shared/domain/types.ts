@@ -9,6 +9,11 @@ export const ITEM_STATUSES = ['planned', 'working', 'waiting', 'needs_you', 'don
 export type ItemStatus = (typeof ITEM_STATUSES)[number]
 export const ITEM_OPEN_STATUSES = ['planned', 'working', 'waiting', 'needs_you'] as const
 
+export const ITEM_LINK_TYPES = ['dispatch', 'pr', 'url', 'file', 'handoff'] as const satisfies readonly ItemLink['type'][]
+export type ItemLinkType = (typeof ITEM_LINK_TYPES)[number]
+export const ITEM_TITLE_SOURCES = ['first-line', 'model'] as const
+export type ItemTitleSource = (typeof ITEM_TITLE_SOURCES)[number]
+
 export const TURN_STATES = ['reserved', 'delivered', 'done', 'failed', 'cancelled', 'unknown'] as const
 export type TurnState = (typeof TURN_STATES)[number]
 
@@ -434,12 +439,15 @@ export type FollowUpOpened = { readonly dispatch: Dispatch; readonly mode: Follo
 export type ItemActor = { readonly kind: 'bot'; readonly botId: string } | { readonly kind: 'human' } | { readonly kind: 'system' }
 
 export type ItemLink =
+  | { readonly type: 'handoff'; readonly ref: string; readonly toBotId: string }
   | { readonly type: 'dispatch'; readonly ref: string; readonly state: 'working' | 'completed' | 'failed' | 'stopped' | 'unknown' | 'missing' }
   | { readonly type: 'pr'; readonly ref: string }
   | { readonly type: 'url'; readonly ref: string }
   | { readonly type: 'file'; readonly ref: string }
 
 export interface BotItem {
+  readonly sourcePostId?: string | undefined
+  readonly titleSource: ItemTitleSource
   readonly id: string
   readonly roomId: string
   readonly ownerId: string

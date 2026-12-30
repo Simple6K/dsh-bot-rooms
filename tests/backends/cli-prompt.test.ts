@@ -3,6 +3,7 @@
  * the caller is allowed is named with its identity bound, so the prompt and the script stay one contract. Design 010 added
  * `dispatch-follow-up` to the bot section (after `dispatch`) and `prev-round` to the worker section.
  */
+import { TASK_ITEMS_RULE_CLI } from '../../host/backends/itemRule.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { cliSection, workerCliSection } from '../../host/backends/cli-prompt.ts'
@@ -12,6 +13,12 @@ const CLI = '/pkg/bin/bot-rooms.mjs'
 describe('backends/cli-prompt (one contract for cli-acp and claude-stream-json, ADR-13)', () => {
   it('the bot section names every bot verb with --bot-id bound, and design 010\'s dispatch-follow-up right after dispatch', () => {
     const section = cliSection('bot-1', CLI)
+    const disabled = cliSection('bot-1', CLI, false)
+    assert.ok(!disabled.includes(TASK_ITEMS_RULE_CLI))
+    assert.ok(disabled.includes('item-update --bot-id bot-1 --item-id <itemId>'))
+    for (const verb of ['item-update', 'item-ask']) assert.ok(section.includes(verb + ' --bot-id bot-1 [--item-id <itemId>]'))
+    assert.ok(section.indexOf('item-ask --bot-id') < section.indexOf(TASK_ITEMS_RULE_CLI))
+    assert.ok(section.indexOf(TASK_ITEMS_RULE_CLI) < section.indexOf('handoff-reply --bot-id'))
     assert.match(section, /^## bot-rooms CLI \(local; already authenticated through the environment — never print the token\)/u)
     for (const verb of ['memory-write', 'item-add', 'item-update', 'item-ask', 'handoff-reply', 'dispatch', 'dispatch-follow-up']) {
       assert.ok(section.includes(`node "${CLI}" ${verb} --bot-id bot-1 `), verb)
@@ -38,6 +45,7 @@ describe('backends/cli-prompt (one contract for cli-acp and claude-stream-json, 
 
   it('the worker section names progress, worker-done and design 010\'s prev-round with the bound dispatch id, and no bot verb', () => {
     const section = workerCliSection(CLI, 'disp_1')
+    assert.ok(!section.includes(TASK_ITEMS_RULE_CLI))
     for (const verb of ['progress', 'worker-done', 'prev-round']) {
       assert.ok(section.includes(`node "${CLI}" ${verb} --dispatch-id disp_1`), verb)
     }

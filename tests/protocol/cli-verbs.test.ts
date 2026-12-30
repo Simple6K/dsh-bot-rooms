@@ -63,3 +63,11 @@ test('#32: item-add takes a bot id, the room (id or exact name) and a title of 1
   assert.ok((CLI_VERBS as readonly string[]).includes('item-add'), 'a registered verb')
   assert.equal(cliRoutePath('item-add'), '/dsh-bot-rooms/cli/item-add')
 })
+
+test('item maintenance accepts either inferred or explicit itemId', () => {
+  for (const type of ['item-update', 'item-ask'] as const) {
+    const body = { botId: 'b', ...(type === 'item-update' ? { to: 'working' } : { questions: [{ prompt: '?', options: [] }] }) }
+    assert.deepEqual(parseCliRequest(type, body), { ...body, type })
+    assert.deepEqual(parseCliRequest(type, { ...body, itemId: 'i' }), { ...body, type, itemId: 'i' })
+  }
+})

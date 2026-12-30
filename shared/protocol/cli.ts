@@ -47,7 +47,7 @@ export const CLI_REQUEST_SCHEMAS = {
   }),
   'item-update': z.object({
     botId: id,
-    itemId: id,
+    itemId: id.optional(),
     to: z.enum(['planned', 'working', 'waiting', 'needs_you', 'done', 'canceled']).optional(),
     note: z.string().max(LIMITS.itemTextMax).optional(),
     comment: text(LIMITS.itemTextMax).optional(),
@@ -73,7 +73,7 @@ export const CLI_REQUEST_SCHEMAS = {
   }),
   'item-ask': z.object({
     botId: id,
-    itemId: id,
+    itemId: id.optional(),
     questions: z.array(z.object({
       prompt: text(LIMITS.itemTextMax),
       options: z.array(text(LIMITS.itemTitleMax)).max(LIMITS.askOptionsMax),

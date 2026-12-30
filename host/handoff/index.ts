@@ -81,6 +81,7 @@ export function createHandoff(deps: HandoffDeps): HandoffModule {
     }, retry)
 
   return {
+    factsOf(id) { return this.infoOf(id) },
     infoOf: (id) => {
       const record = recordOf(id)
       return record === undefined

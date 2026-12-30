@@ -23,6 +23,7 @@ import type { Room } from '../../shared/domain/types.ts'
 import type { RoomsFacade } from '../facade.ts'
 import type { BotRoomsApp } from '../app/index.ts'
 import { WorktreeFailed } from '../ports.ts'
+import { bindingOf } from '../items/binding.ts'
 import { itemToDto } from '../api/dto.ts'
 import { readBody, type ApiRequest, type ApiResponse } from '../api/routes.ts'
 import { resolveDshHome, type Env } from '../storage/dsh-home.ts'
@@ -120,6 +121,7 @@ export function createCliIdentityRegistry(max = CLI_IDENTITIES_MAX): CliIdentity
 export type CliDispatcher = (verb: CliVerb, body: unknown, identity?: CliIdentity | undefined) => Promise<unknown>
 
 export interface CliDispatcherDeps {
+  readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
   /** undefined when the storage domain did not open → every verb answers `storageUnavailable` (F16). */
   readonly app: BotRoomsApp | undefined
   /**
@@ -180,6 +182,12 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
       if (!room) throw new BotRoomsError('RoomNotFound', id)
       return room
     }
+    const requireBoundItem = (botId: string): string => {
+      const bound = bindingOf(facade, botId, identity?.roomId, identity?.turnOpId, deps.log)
+      if (bound.kind === 'item') return bound.itemId
+      const choices = bound.kind === 'ambiguous' ? ': ' + bound.itemIds.join(', ') : ''
+      throw new BotRoomsError('invalidRequest', 'no single work item follows this turn; pass --item-id' + choices)
+    }
     switch (request.type) {
       case 'progress':
         await facade.dispatch.progress(asWorker(request.dispatchId), { at: now(), text: request.text, ...(request.state === undefined ? {} : { state: request.state }) })
@@ -189,18 +197,19 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         return { dispatchId: request.dispatchId }
       case 'item-update': {
         const actor = { kind: 'bot' as const, botId: asBot(request.botId) }
+        const itemId = request.itemId ?? requireBoundItem(actor.botId)
         if (request.to !== undefined) {
-          await facade.items.transition(request.itemId, request.to, actor, request.note)
+          await facade.items.transition(itemId, request.to, actor, request.note)
         } else if (request.note !== undefined) {
           // A status note without a status is a comment; like the tool's, it wakes nobody (the owner is usually the caller).
-          await facade.items.append(request.itemId, { kind: 'commented', data: { text: request.note }, mail: false }, actor)
+          await facade.items.append(itemId, { kind: 'commented', data: { text: request.note }, mail: false }, actor)
         }
-        if (request.comment !== undefined) await facade.items.append(request.itemId, { kind: 'commented', data: { text: request.comment }, mail: false }, actor)
+        if (request.comment !== undefined) await facade.items.append(itemId, { kind: 'commented', data: { text: request.comment }, mail: false }, actor)
         // Title / description change the record itself through `items.edit` (its `edited` event, its guards) — an appended `edited` event alone changes nothing.
         const edited = { ...(request.title === undefined ? {} : { title: request.title }), ...(request.description === undefined ? {} : { description: request.description }) }
-        if (Object.keys(edited).length > 0) await facade.items.edit(request.itemId, edited, actor)
-        const record = app.items.recordOf(request.itemId)
-        return record === undefined ? { itemId: request.itemId } : itemToDto(record)
+        if (Object.keys(edited).length > 0) await facade.items.edit(itemId, edited, actor)
+        const record = app.items.recordOf(itemId)
+        return record === undefined ? { itemId } : itemToDto(record)
       }
       case 'memory-write': {
         // The queue is `(botId, opKey)` idempotent (I13); a call without a key is a fresh write by definition.
@@ -208,8 +217,10 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         return { botId: request.botId }
       }
       case 'item-ask': {
-        const postId = await facade.items.ask(request.itemId, request.questions.map((question) => ({ prompt: question.prompt, options: question.options, multi: question.multi, recommended: question.recommended })), { kind: 'bot', botId: asBot(request.botId) })
-        return { itemId: request.itemId, postId }
+        const actor = { kind: 'bot' as const, botId: asBot(request.botId) }
+        const itemId = request.itemId ?? requireBoundItem(actor.botId)
+        const postId = await facade.items.ask(itemId, request.questions.map((question) => ({ prompt: question.prompt, options: question.options, multi: question.multi, recommended: question.recommended })), actor)
+        return { itemId, postId }
       }
       case 'handoff-reply':
         await facade.handoff.reply(asBot(request.botId), request.handoffId, request.accept, request.reason)

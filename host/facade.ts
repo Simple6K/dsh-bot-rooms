@@ -288,6 +288,7 @@ export interface HandoffPlan {
 }
 
 export interface HandoffFacade {
+  factsOf(mailId: string): { readonly srcTurnOpId: string; readonly fromBotId: string; readonly toBotId: string } | undefined
   /** Precondition: turn `done`, `handoffEvaluated=false`, depth < 3, targets are members of `post.roomId`. Empty targets → `{targets: []}` (caller still commits). */
   plan(post: Post, turn: Turn): Promise<HandoffPlan>
   /** Precondition: every target reserved and `mails(sent)` written. Orchestration only: calls `turns.markHanded`, then writes `mails`; idempotent. */
@@ -318,7 +319,7 @@ export interface ItemPatch {
   readonly title?: string | undefined
   readonly description?: string | undefined
   readonly doneMeans?: string | undefined
-  readonly addLink?: ItemLink | undefined
+  readonly addLink?: Exclude<ItemLink, { type: 'handoff' }> | undefined
 }
 
 /** What `ItemsFacade.detail` reads: the record fields `BotItem` does not carry plus the events. */
@@ -332,6 +333,8 @@ export interface ItemDetail {
 }
 
 export interface ItemsFacade {
+  readonly autoCreate: boolean
+  itemIdOfEvent(eventId: string): string | undefined
   get(itemId: string): BotItem | undefined
   /** Full record view for readers (`item_show`); undefined when the item does not exist. */
   detail(itemId: string): ItemDetail | undefined
@@ -341,6 +344,8 @@ export interface ItemsFacade {
   create(input: {
     readonly roomId: string
     readonly ownerBotId: string
+    readonly sourcePostId?: string | undefined
+    readonly mail?: boolean | undefined
     readonly title: string
     readonly description?: string | undefined
     readonly doneMeans?: string | undefined

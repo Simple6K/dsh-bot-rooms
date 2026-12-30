@@ -19,7 +19,8 @@ import { HoverCard, TextShimmer, Tooltip, UserMessageBubble, UserTextRun, type M
 import type { PostDto, ReplyRefDto, TurnBoardEntryDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsTranslate } from '../locale.ts'
 import { selectRunningTurns } from '../store/reducer.ts'
-import { NO_POSTS } from '../store/state.ts'
+import { itemCountIndexByPost } from '../tabs/itemGroups.ts'
+import { NO_ITEMS, NO_POSTS } from '../store/state.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { ApprovalCard, QuestionCard, WorkerCard } from '../cards/Cards.tsx'
 import { groupWorkerApprovals } from '../cards/workerApprovals.ts'
@@ -38,6 +39,8 @@ import { StopTurnButton, TurnActivityRunning, TurnActivitySummary } from './Turn
 
 export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTranslate }): ReactNode {
   const roomId = props.roomId
+  const items = useClientState(state => state.items.get(roomId) ?? NO_ITEMS)
+  const itemCountByPost = useMemo(() => itemCountIndexByPost(items), [items])
   const posts = useClientState((state) => state.posts.get(roomId) ?? NO_POSTS)
   const turns = useClientState((state) => state.turns)
   const bots = useClientState((state) => state.bots)
@@ -110,7 +113,7 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
     const dispatchId = post.card?.type === 'worker' ? post.dispatchId : undefined
     const approvals = dispatchId === undefined ? undefined : groups.approvalsOf.get(dispatchId)
     const receipt = dispatchId === undefined ? undefined : groups.receiptOf.get(dispatchId)
-    return <Message key={post.id} post={post} approvals={approvals} receipt={receipt} lineage={lineage} failedTurns={failedByPost.get(post.id) ?? NO_TURNS} clearSeq={clearSeq} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
+    return <Message key={post.id} itemCount={itemCountByPost.get(post.id) ?? 0} post={post} approvals={approvals} receipt={receipt} lineage={lineage} failedTurns={failedByPost.get(post.id) ?? NO_TURNS} clearSeq={clearSeq} t={props.t} notify={notify} store={store} nameOf={nameOf} labels={markdownLabels} />
   })
 
   return (
@@ -160,6 +163,7 @@ export function Stream(props: { readonly roomId: string; readonly t: BotRoomsTra
  * once per second per running turn.
  */
 const Message = memo(function Message(props: {
+  readonly itemCount: number
   readonly post: PostDto
   /** For a worker card: the approval posts hung on it; `undefined` for every other post. */
   readonly approvals: readonly PostDto[] | undefined
@@ -210,6 +214,11 @@ const Message = memo(function Message(props: {
         <span className="br-dim">{new Date(post.createdAt).toLocaleTimeString()}</span>
         {failed ? <span className="br-badge br-badge--failed">{t('stream.failed')}</span> : null}
       </div>
+      {bot === undefined && props.itemCount > 0 ? (
+        <span className="br-badge br-badge--items" data-bot-rooms-post-items={post.id} title={t('stream.workItemsNote')}>
+          {t('stream.workItems', { count: props.itemCount })}
+        </span>
+      ) : null}
       {bot === undefined ? <UserTextRun text={post.text} /> : <RoomMarkdown text={post.text} labels={props.labels} />}
       {post.turnOpId === undefined || bot === undefined ? null : (
         <div className="br-turnchips">

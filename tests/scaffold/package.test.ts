@@ -83,7 +83,11 @@ function inRange(version: string, range: string): boolean {
   })
 }
 
-test('the bundle layer inserts one root row under the bare package name', () => {
+test('one bare root carries the client, an auxiliary preference row supplies the task namespace', async () => {
   assert.match(patch, /- insert:\n\s+- id: bot-rooms\n\s+name: dsh-bot-rooms\n/u)
-  assert.equal(patch.match(/name:/gu)?.length, 1, 'only the root row; a subpath row would not carry the client half')
+  assert.equal(patch.match(/name: dsh-bot-rooms$/gmu)?.length, 1)
+  assert.match(patch, /id: auxiliary-model-bot-rooms-task-summary\n\s+name: dsh-bot-rooms\/auxiliary-slot/u)
+  const slot = await import(new URL('../../host/auxiliary-slot.mjs', import.meta.url).href)
+  assert.deepEqual(slot.inject, ['auxiliaryModel'])
+  assert.equal(typeof slot.Config, 'function')
 })

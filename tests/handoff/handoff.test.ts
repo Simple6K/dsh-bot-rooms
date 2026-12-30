@@ -18,6 +18,25 @@ async function roomWithTwo(h: AppHarness) {
 }
 
 describe('handoff (S4)', () => {
+  for (const mode of ['failure','closed','disabled'] as const) it('commits and delivers despite link ' + mode, async t => {
+    const h = await createAppHarness({ itemsAutoCreate: mode !== 'disabled' })
+    t.after(() => h.cleanup())
+    const { facade, items } = h.app()
+    const { alice, bob, room } = await roomWithTwo(h)
+    if (mode === 'failure') items.link = async () => { throw new Error('disk') }
+    h.backend.script = async botId => {
+      if (botId === bob.id) return 'ok'
+      if (mode === 'closed') await items.transition(items.list()[0]!.id, 'canceled', { kind: 'bot', botId })
+      return '@Bob take this'
+    }
+    await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice do it', commandId: commandId() })
+    await waitFor(() => facade.turns.list(), rows => rows.length === 2 && rows.every(r => r.handoffEvaluated))
+    assert.deepEqual(facade.turns.list().find(r => r.botId === alice.id)?.handedTo, [bob.id])
+    assert.equal(items.list().flatMap(i => i.links).length, 0)
+    if (mode === 'failure') assert.ok(h.logs.some(l => l.event === 'item.linkFailed'))
+    if (mode === 'closed') assert.ok(h.logs.some(l => l.event === 'item.linkSkipped' && l.data.reason === 'closed'))
+  })
+
   it('a reply that @-names a member wakes it once; a repeated handoff-eval adds no turn (I3 / I5)', async () => {
     const h = await createAppHarness()
     try {
@@ -33,6 +52,12 @@ describe('handoff (S4)', () => {
       assert.equal(bobTurns.length, 1)
       assert.equal(bobTurns[0]!.trigger.kind, 'handoff')
       assert.equal(bobTurns[0]!.depth, 1)
+      const item = facade.items.list(room.id)[0]!
+      const mailId = h.app().storage.mails.list()[0]!.id
+      assert.deepEqual(item.links, [{ type: 'handoff', ref: mailId, toBotId: bob.id }])
+      assert.equal(facade.handoff.factsOf(mailId)?.srcTurnOpId, aliceTurn.operationId)
+      assert.equal(item.status, 'working')
+      assert.equal(facade.items.events(item.id).find(e => e.kind === 'linked')?.mail, null)
       assert.equal(h.app().storage.mails.list().length, 1)
       assert.equal(h.app().handoff.infoOf(`turn:${posted.post.id}:${alice.id}:${bob.id}`)?.type, 'handoff')
       const bobInput = h.backend.deliveries.find((delivery) => delivery.botId === bob.id)!.input
@@ -41,6 +66,7 @@ describe('handoff (S4)', () => {
       assert.ok(bobInput.body.includes(`${HANDOFF_REPLY_TOOL}(handoff_id="${bobTurns[0]!.trigger.kind === 'handoff' ? bobTurns[0]!.trigger.mailId : ''}", accept=true)`))
       await facade.rooms.enqueue({ type: 'handoff-eval', roomId: room.id, turnOpId: aliceTurn.operationId }, 'user')
       await tick()
+      assert.equal(facade.items.events(item.id).filter(e => e.kind === 'linked').length, 1)
       assert.equal(facade.turns.list(room.id).filter((turn) => turn.botId === bob.id).length, 1)
     } finally {
       await h.cleanup()

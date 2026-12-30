@@ -132,6 +132,7 @@ describe('claude-stream-json · pure helpers', () => {
 
     const persona = personaPrompt({ soul: ` ${SOUL} `, memory: 'remembered fact', botName: 'Ada', botId: 'bot-1', cli: '## bot-rooms CLI\n- verb' })
     assert.ok(persona.startsWith(SOUL))
+    assert.match(persona, /system has already opened a work item/u)
     assert.match(persona, /## Persistent memory \(MEMORY\.md[^)]*\)\nremembered fact/u)
     assert.match(persona, /member of a bot room/u)
     assert.match(persona, /item-update, worker-done, memory-write, progress, handoff-reply/u)
@@ -600,7 +601,7 @@ describe('claude-stream-json · workers', () => {
     assert.match(prompt, /progress --dispatch-id disp_1/u)
     assert.match(prompt, /worker-done --dispatch-id disp_1/u)
     assert.match(prompt, /DSH_BOT_ROOMS_TOKEN/u)
-    assert.doesNotMatch(prompt, /item-update|memory-write|handoff-reply/u, 'a worker is not the bot: no bot verbs')
+    assert.doesNotMatch(prompt, /system has already opened a work item|item-update|memory-write|handoff-reply/u, 'a worker is not the bot: no bot verbs')
     assert.doesNotMatch(prompt, /MARLO|make the tests green/u, 'the task travels as the stdin message, not in the system prompt')
     assert.doesNotMatch(prompt, /SOUL|MEMORY/u)
     assert.match(workerPrompt({ botName: 'Ada', worktreePath: '/w', cliPath: undefined, dispatchId: 'disp_1' }), /final reply/u, 'without the CLI path the worker reports in its final text')

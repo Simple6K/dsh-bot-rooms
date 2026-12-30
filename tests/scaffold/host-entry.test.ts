@@ -23,6 +23,7 @@ interface HostPlugin {
 }
 
 interface ConfigShape {
+  items: { autoCreate: boolean }
   readonly sessions: { readonly maxOpen: number }
   readonly turns: { readonly maxWallMs: number; readonly maxForks: number }
   readonly workers: { readonly followUpRoundsMax: number }
@@ -104,6 +105,8 @@ test('exports the plugin shape dsh loads', () => {
 test('the config schema defaults turns.maxWallMs to the LIMITS ceiling, keeps a user value, and refuses one under a minute (design 008 K2)', () => {
   assert.equal(typeof plugin.Config, 'function')
   const defaults = plugin.Config!({})
+  assert.equal(defaults.items.autoCreate, true)
+  assert.equal(plugin.Config!({ items: { autoCreate: false } }).items.autoCreate, false)
   assert.equal(defaults.turns.maxWallMs, LIMITS.turnWallMaxMs)
   assert.equal(defaults.sessions.maxOpen, LIMITS.sessionsOpenMax, 'the sessions.maxOpen default is unchanged')
   assert.equal(plugin.Config!({ turns: { maxWallMs: 3_600_000 } }).turns.maxWallMs, 3_600_000)
@@ -163,6 +166,7 @@ test('apply registers the load marker, then the app effect (liveness + CLI route
     assert.equal(logs[0]?.[0], 'bot-rooms.plugin.loaded')
     assert.equal(effects[1]?.label, 'bot-rooms: app')
     await waitFor(() => logs.map((entry) => entry[0]), (events) => events.includes('bot-rooms.routes.registered'), 'routes registered', 5_000)
+    assert.deepEqual(logs.find(entry => entry[0] === 'bot-rooms.effect.summary')?.[1], { available: false })
     assert.ok(routes.includes('/dsh-bot-rooms/api/ping') && routes.includes('/dsh-bot-rooms/api/events'))
     assert.equal(routes.includes('/dsh-bot-rooms/api/cmd'), false, 'no Facade routes without storage')
     assert.equal(routes.filter((path) => path.startsWith('/dsh-bot-rooms/cli/')).length, CLI_VERBS.length, `the ${String(CLI_VERBS.length)} CLI verbs (prompt, dispatch, design 010's two and #32's item-add included) are registered without the Facade`)

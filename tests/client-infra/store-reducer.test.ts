@@ -334,3 +334,14 @@ test('design 008: a dirty refetch rebuilds the entry from the TurnDto and carrie
   assert.equal(state.turns.get('op7')?.activity, undefined)
   assert.equal('activity' in (state.turns.get('op7') ?? {}), false, 'no empty key either')
 })
+
+test('automatic items retain source and handoff through resource refresh, then disappear on reclaim', () => {
+  let state = applySnapshot(initialClientState, snapshot(1), 'r1')
+  const item = { id: 'i', roomId: 'r1', number: 1, ownerId: 'b1', ownerName: 'B', title: 'task', sourcePostId: 'p1',
+    titleSource: 'model' as const, status: 'planned' as const, description: null, doneMeans: null,
+    links: [{ type: 'handoff' as const, ref: 'm', toBotId: 'b2' }], version: 2, lastEventId: 'e', events: [], createdAt: 1, updatedAt: 2 }
+  state = applyResource(state, { kind: 'item', item })
+  assert.deepEqual(state.items.get('r1'), [item])
+  state = applyEvent(state, change(2, 'item', 'i', { removed: true }))
+  assert.deepEqual(state.items.get('r1'), [])
+})

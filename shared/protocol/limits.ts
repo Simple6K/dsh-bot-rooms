@@ -42,6 +42,10 @@ export const LIMITS = {
    */
   sessionsOpenMax: 10,
   itemsMax: 500,
+  summarySoulMax: 300,
+  summaryTimeoutMs: 8_000,
+  summaryMaxTokens: 2048,
+  summaryInputMaxBytes: 4096,
   itemTitleMax: 200,
   itemDescriptionMax: 20_000,
   itemTextMax: 8_000,

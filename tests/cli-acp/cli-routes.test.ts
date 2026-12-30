@@ -26,7 +26,7 @@ import {
   CLI_LOG_PREFIX, createCliDispatcher, createCliIdentityRegistry, generateToken, isLoopback, registerCliRoutes, removeTokenFile, tokenFilePath, tokenMatches, writeTokenFile,
   type CliDispatcher, type CliIdentity,
 } from '../../host/cli/index.ts'
-import { createAppHarness, waitFor, type AppHarness } from '../helpers/app-harness.ts'
+import { commandId, createAppHarness, waitFor, type AppHarness } from '../helpers/app-harness.ts'
 
 class FakeRequest extends EventEmitter implements ApiRequest {
   readonly headers: Record<string, string | string[]> = {}
@@ -488,6 +488,39 @@ describe('bin/bot-rooms.mjs', () => {
       child.on('exit', (code) => { resolve({ code: code ?? -1, stdout, stderr }) })
     })
   }
+
+  it('the bin omits item id and a fork identity selects its own turn', async () => {
+    const { harness: h } = await start()
+    const app = h.app()
+    const { facade } = app
+    const { id: botId } = await facade.bots.create({ name: 'Ada' })
+    const { id: roomId } = await facade.rooms.create({ name: 'bin', memberIds: [botId], replyMode: 'mentions' })
+    const argv = ['item-update', '--bot-id', botId, '--to', 'working']
+    const empty = await run(argv)
+    assert.equal(empty.code, 1)
+    assert.match(empty.stderr, /--item-id/u)
+    h.backend.forkable = true
+    h.backend.script = () => new Promise(() => {})
+    const post = () => facade.rooms.post({ roomId, authorId: 'human', text: '@Ada go', commandId: commandId() })
+    await post()
+    await waitFor(() => h.backend.deliveries.length, n => n === 1)
+    const result = await run(argv)
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(facade.items.list()[0]?.status, 'working')
+    const second = await post()
+    await waitFor(() => h.backend.deliveries.length, n => n === 2)
+    const ambiguous = await run(argv)
+    assert.match(ambiguous.stderr, /--item-id/u)
+    for (const item of facade.items.list()) assert.ok(ambiguous.stderr.includes(item.id))
+    const dispatch = createCliDispatcher({ app })
+    const identity = { botId, roomId, turnOpId: second.turns[0]!.operationId, dispatchId: undefined }
+    await dispatch('item-update', { botId, to: 'waiting' }, identity)
+    await dispatch('item-ask', { botId, questions: [{ prompt: 'ok?', options: [] }] }, identity)
+    const forkItem = facade.items.list().find(item => item.sourcePostId === second.post.id)!
+    assert.equal(forkItem.status, 'waiting')
+    assert.equal(forkItem.ask?.state, 'open')
+    assert.match((await run(['--help'])).stdout, /item-update.*\[--item-id/u)
+  })
 
   it('memory-write / item-update reach the Facade through the token route; a wrong token is refused without leaking the real one', async () => {
     const { harness, tokenFile } = await start()

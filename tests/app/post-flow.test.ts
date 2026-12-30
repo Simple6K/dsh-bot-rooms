@@ -22,6 +22,28 @@ async function roomWithBots(h: AppHarness, names: readonly string[], replyMode: 
 }
 
 describe('post flow (S2)', () => {
+  it('the designated default gets no item, explicit mentions create before reserve, full storage still delivers', async t => {
+    const h = await createAppHarness()
+    t.after(() => h.cleanup())
+    const { turns, storage, items, facade } = h.app()
+    const { room } = await roomWithBots(h, ['Alice', 'Bob'], 'bot')
+    const post = (text: string) => facade.rooms.post({ roomId: room.id, authorId: 'human', text, commandId: commandId() })
+    const reserve = turns.reserve.bind(turns)
+    const counts: number[] = []
+    turns.reserve = (...args) => {
+      counts.push(items.list().length)
+      return reserve(...args)
+    }
+    assert.equal((await post('hello')).turns.length, 1)
+    assert.equal((await post('@Alice @Bob work')).turns.length, 2)
+    Object.defineProperty(storage.items, 'size', { configurable: true, get: () => LIMITS.itemsMax })
+    const full = await post('@Alice @Bob more')
+    assert.equal(full.turns.length, 2)
+    assert.deepEqual(counts, [0, 2, 2])
+    assert.equal(h.logs.filter(l => l.event === 'item.placeholderFailed' && l.data.postId === full.post.id).length, 2)
+    await waitFor(() => h.backend.deliveries.length, n => n === 5)
+  })
+
   it('a post that @-mentions one bot lands, reserves, delivers and appends the reply; the reservation is released', async () => {
     const h = await createAppHarness()
     try {

@@ -4,3 +4,6 @@
 - insert:
     - id: bot-rooms
       name: dsh-bot-rooms
+    # The auxiliary preference has its own namespace. Only the root above carries the client.
+    - id: auxiliary-model-bot-rooms-task-summary
+      name: dsh-bot-rooms/auxiliary-slot

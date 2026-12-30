@@ -187,7 +187,7 @@ describe('rooms.clearHistory (design 004 S3, C1–C6)', () => {
       assert.ok(second !== undefined)
       assert.equal(second.seq, lastSeq + 2, 'the second point is the new lastSeq (the post and its reply)')
       assert.ok(second.seq > first.seq && second.at >= first.at, 'the point only moves forward')
-      assert.deepEqual(tablesOf(app, roomId), { ...before, posts: before.posts + 2, turns: before.turns + 1 }, 'still nothing deleted')
+      assert.deepEqual(tablesOf(app, roomId), { ...before, posts: before.posts + 2, turns: before.turns + 1, items: before.items + 1 }, 'still nothing deleted')
       await assert.rejects(facade.rooms.clearHistory('room_nobody'), code('RoomNotFound'))
     } finally {
       await h.cleanup()

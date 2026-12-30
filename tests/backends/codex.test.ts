@@ -183,6 +183,12 @@ test('Codex routes approvals and choice cards, blocks secret questions and keeps
     dispatch: async (verb: string, body: unknown) => { seen.push([verb, body]); return {} },
   }
   const member = roomTools(ctx)
+  for (const name of ['room_item_update', 'room_item_ask']) {
+    const tool = member.specs.find(s => s.name === name)!
+    assert.match(tool.description, /Omit itemId/u)
+    assert.doesNotMatch(roomTools({ ...ctx, itemsAutoCreate: false }).specs.find(s => s.name === name)!.description, /Omit itemId/u)
+    assert.ok(!tool.inputSchema.required?.includes('itemId'))
+  }
   const worker = roomTools({ ...ctx, dispatchId: 'd' })
   const params = { itemId: 'i', questions: [{ id: 'q', question: 'Color?', options: [{ label: 'red' }] }] }
   assert.deepEqual(await member.request('item/tool/requestUserInput', params, 'op'), { answers: { q: { answers: ['red'] } } })

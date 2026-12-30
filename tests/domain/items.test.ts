@@ -12,7 +12,7 @@ import { ITEM_STATUSES } from '../../shared/domain/index.ts'
 import type { BotItem, ItemQuestion } from '../../shared/domain/index.ts'
 
 const item = (fields: Partial<BotItem> = {}): BotItem => ({
-  id: 'i1', roomId: 'r1', ownerId: 'b1', title: 't', status: 'working', links: [], ask: undefined, version: 1, ...fields
+  id: 'i1', roomId: 'r1', ownerId: 'b1', title: 't', status: 'working', titleSource: 'first-line', links: [], ask: undefined, version: 1, ...fields
 })
 const OPEN = ['planned', 'working', 'waiting', 'needs_you'] as const
 const CLOSED = ['done', 'canceled'] as const

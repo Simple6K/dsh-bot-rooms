@@ -6,7 +6,7 @@
 import { z } from 'zod'
 import {
   APPROVAL_CARD_STATES, APPROVAL_DECISIONS, ASK_STATES, BOT_LIGHTS,
-  DISPATCH_STATES, ITEM_EVENT_KINDS, ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS,
+  DISPATCH_STATES, ITEM_EVENT_KINDS, ITEM_TITLE_SOURCES, ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS,
   QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES, WORKER_CARD_STATES,
 } from './enums.ts'
 import { EXTERNAL_AGENT_KINDS, type ExternalAgentKind } from './enums.ts'
@@ -222,6 +222,7 @@ export const ItemLinkDtoSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dispatch'), ref: id, title: z.string().optional(), state: z.enum(['working', 'completed', 'failed', 'stopped', 'unknown', 'missing']) }),
   z.object({ type: z.literal('pr'), ref: id, url: z.string().optional() }),
   z.object({ type: z.literal('url'), ref: z.string() }),
+  z.object({ type: z.literal('handoff'), ref: id, toBotId: id }),
   z.object({ type: z.literal('file'), ref: z.string() }),
 ])
 export type ItemLinkDto = z.infer<typeof ItemLinkDtoSchema>
@@ -257,6 +258,8 @@ export const ItemDtoSchema = z.object({
   description: z.string().nullable(),
   doneMeans: z.string().nullable(),
   status: z.enum(ITEM_STATUSES),
+  sourcePostId: id.optional(),
+  titleSource: z.enum(ITEM_TITLE_SOURCES).optional(),
   links: z.array(ItemLinkDtoSchema),
   ask: z.object({ state: z.enum(ASK_STATES), questionPostId: id.optional() }).optional(),
   questionPostId: id.optional(),

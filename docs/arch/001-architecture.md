@@ -6,7 +6,7 @@
 > 输入：`01/…` + 5 份取证 map。两者矛盾时以 map 为准。
 > 产品决定已锁定（见 A1.1），本文不再讨论其取舍，只讨论「怎么落」。
 > 2026-12-08 增补：用户拍板决定 10–13（多 @ 并行 / 指定成员移出降级 / 工作目录以 Orca 为准 / 家目录路径），Q10 / Q12 / Q13 / Q14 关闭。
-> **2026-12-26 现状索引（#9 / #10 / #11）**：本文是 2026-12-08 的架构时点。此后被设计 002（删除房间 / bot）、003（每 (bot, 房间) 一个会话、房间目录、「设置」页签）、004（清空）、005–007（调研：工作区集成 / 渲染 / 对话功能，现位于 `docs/research/`）、008（回合活动、空闲超时）、009（失败回执）、010（续活）、011（分叉回合、每会话工作副本）扩展或取代——**现状以这些设计与 `CLAUDE.md`「领域不变量与高风险约束」为准**；下文凡有「已被 00N 取代 / 修订」注记处以注记为准，`路径:行号` 均为 12-08 时点。字段一名：本文的「房间默认路径」= 003 / 004 的「房间工作目录 / 房间目录」（同一个 `Room.defaultWorkingDir`）；本文的「成员」tab = 003 起的「设置」页签。后续设计新增概念的术语见附录 C。
+> **2026-12-29 现状索引（#9 / #10 / #11）**：本文是 2026-12-08 的架构时点。此后被设计 002（删除房间 / bot）、003（每 (bot, 房间) 一个会话、房间目录、「设置」页签）、004（清空）、005–007（调研：工作区集成 / 渲染 / 对话功能，现位于 `docs/research/`）、008（回合活动、空闲超时）、009（失败回执）、010（续活）、011（分叉回合、每会话工作副本）、012（引用回复）、013（权限设置）、014（查看发送内容）、015（Codex）、016（人交办自动成单）扩展或取代——**现状以这些设计与 `CLAUDE.md`「领域不变量与高风险约束」为准**；下文凡有「已被 00N 取代 / 修订」注记处以注记为准，`路径:行号` 均为 12-08 时点。字段一名：本文的「房间默认路径」= 003 / 004 的「房间工作目录 / 房间目录」（同一个 `Room.defaultWorkingDir`）；本文的「成员」tab = 003 起的「设置」页签。后续设计新增概念的术语见附录 C。
 
 ---
 
@@ -293,7 +293,7 @@ Bot / Room 字段（决定 11 / 12 / 13 的落点）：
 | I4 | 同一 `contextVersion` 内补课快照只读；重放复用；人重试才重建并 `+1` | `Turn.context` 无 setter |
 | I5 | 一帖最多触发一次交接判定（`Turn.handoffEvaluated` 只 false → true，commit 时置）；`handedTo` 只增不减；所有目标 reserve 成功后才写 `handedTo`；`handoff_result` 唤醒的回合 `handoffEvaluated` 预置 true（不得再交接）；深度 > 3 不交接；`done` 且 `handoffEvaluated=false` 的回合由 `handoff-eval` 命令重跑判定，重跑幂等（I3）。**已被 `DECISIONS.md` O 修订（2026-12-25）**：深度上限是插件配置 `handoffs.depthMax`（默认 3，硬上限 64）；目标回合的 `depth` 由 `handoffEval` 显式传入（交接回合 depth + 1）而非预约时回读邮件——原先先预约后写邮件，回读永远得 1、上限在 host 路径从未生效 | `rooms` 执行器编排；写入经 `Facade.turns.markHanded`（turns 写自己的表） |
 | I6 | 工单 `status` ∈ {`planned`,`working`,`waiting`,`needs_you`,`done`,`canceled`}；前四为开放态；关闭前过守卫 | `items.assertOpen` / `items.close`（`orca/src/shared/bots/bot-items.ts:8-32`） |
-| I7 | bot 只能改自己名下、且开放的工单；人可改任意 | `items.assertOwnerWrite` |
+| I7 | bot 只能改自己名下、且开放的工单；人可改任意。016 的绑定仅供挂载和填 id，权限不变 | `items.assertOpenFor` / `itemTransition` |
 | I8 | 每个 `dispatchId` 的 `worker_done` 至多生效一次 | `dispatch.report` 查 state |
 | I9 | bot 名大小写不敏感唯一 | `bots.rename` |
 | I10 | `ReplyMode = bot` 时 `designatedBotId` 必须是成员；`setReplyMode` 不做隐式回退。唯一例外：指定成员被移出房间时，`rooms.removeMember` **在同一条命令内**自动把 `replyMode` 置 `mentions`、清空 `designatedBotId`，并写一条系统帖（房间头提示一次，决定 11）；崩溃在两者之间 → 启动扫 `rooms` 修正 | `rooms.setReplyMode` / `rooms.removeMember` + 启动扫描 |
@@ -301,14 +301,14 @@ Bot / Room 字段（决定 11 / 12 / 13 的落点）：
 | I12 | 房间历史标为引用资料，不与指令混排 | `domain.buildTurnBody` |
 | I13 | MEMORY.md 只有一个写者：`host/bots` 每 bot 串行队列，入口只有 `bot-rooms_memory_write` 工具 | `bots.appendMemory` |
 | I14 | Post 落盘后仅 `card` 字段可变；卡态迁移只能走 4.5 的表 | `posts.mutateCard` |
-| I15 | 四类模型的状态枚举集合相等（`Set(domain) ≡ Set(dto) ≡ …`） | 单测 `pnpm test protocol` |
+| I15 | 四类模型的状态枚举集合相等（`Set(domain) ≡ Set(dto) ≡ …`）。016 的 `ITEM_LINK_TYPES` 在领域、协议和存储三层镜像 | 单测 `pnpm test protocol` |
 | I16 | 每个 `(table,key)` 只有一个写模块；已存在块的变更只经 `KvTable.update(key, fn)`，禁止 get+put；新块创建只经 `put`，且只在 rooms 执行器内（`posts.append` 按 `seq` 判定开新块）。`update` 对缺失 key 抛 `missing-key`（`domain.ts:103,379-386`），故第 201 帖必须走 `put` | 2.2 表 + code review；自动化只锁到一半（#11 注）：`tests/storage/table.test.ts`（`update` 对缺失 key 抛 `missing-key`）、`tests/storage/posts-chunks.test.ts`（新块只经 `append` 开）；「单一写模块」本身无断言 |
 | I17 | 全局待投递计数是「多写单读、原子操作」的内存状态：任一回合计入 FIFO 前必须先原子 `add` 成功（≤ 100），写盘 / 推 FIFO 任一失败必须 `sub` 回滚；只有计数 ≤ 100 时才允许推 FIFO。**每回合恰好一次 `add`、恰好一次 `sub`**：post 路径在 1.5 步由执行器 `add(受众数)`，随后 `turns.reserve(…, {preReserved:true})` 只断言不再 `add`；wake / handoff / 重放路径由 `reserve` 入口 `add(botIds.length)`。`add` 由谁做，`sub` 就由谁做：`reserve` 自己 `add` 的在自身写盘失败时自己回滚；`preReserved` 的在写盘失败时**不** `sub`，由调用者统一释放。最终计数以该次原子预占为准 | `turns.reserve`（含 `preReserved` 断言）/ `turns.pushFifo` / 各房间执行器 / 每 bot 调度器 |
 | I18 | 房间执行器内禁止向本房间任何队列 enqueue 并 await；续链后续动作一律内联同步完成。系统队列的生产者不含「执行器自身」 | **#10 改正（2026-12-26）**：`enqueue` **没有**「调用者 ≠ 执行器」断言，靠 code review；有界性是：system 队列 16 且等待位 16，都满抛 `RoomQueueFull`（不丢弃、不无限阻塞；`host/rooms` `enqueue`；`tests/app/final-review.test.ts` 的 `RoomQueueFull` 用例） |
 | I19 | 审批 resolver 只在 `host/turns` 持有（`Map<callId, resolve>`），元数据只在 `host/approval` 审批等待表；回合进入终态时所有未决 resolver 以 `cancelled` 结算，不悬挂 | `turns.settle`（F9）。**#10 改正**：**worker** 的审批 resolver 在 `host/dispatch`（按 `dispatchId` 分流，`rooms` 的审批路由两处）；元数据仍在 `host/approval` |
 | I20 | `trigger.roomId` 必须存在且目标 bot 是该房间成员，否则 `turns.reserve` 抛 `NotMember`（post 路径在 1.5 步即拒；handoff 路径按 F31；wake 路径按 F26） | `turns.reserve` 前置 |
 | I21 | `Room.defaultWorkingDir` 只是默认值：任何路径都不得把它写入成员的 `Bot.workingDirs`；设 / 改 / 清空房间默认路径不触发 `bots` 表写入。成员 tab 的「用房间默认」是显示时派生，不是数据 | `rooms.setDefaultWorkingDir` 不调 `bots`；单测「设房间默认路径后 `bots` 表无写事件」 |
-| I22 | 一帖唤醒多个 bot = 每个 被 `@` 的 bot 恰一个回合（`turn:<postId>:<botId>`，I3），各自补课快照在同一 1.5 步冻结；各回合彼此不可见，回合内不得读同帖其它 bot 的回复 | 1.5 步按受众数一次 `add` + `turns.reserve(botIds[], snapshots, {preReserved:true})` 一次建全部回合 + `domain.fitCatchUp`（快照只含该帖之前的房间增量） |
+| I22 | 一帖唤醒多个 bot = 每个 被 `@` 的 bot 恰一个回合（`turn:<postId>:<botId>`，I3），各自补课快照在同一 1.5 步冻结；各回合彼此不可见，回合内不得读同帖其它 bot 的回复。016 在预留前给每个被 @ 且未暂停的成员各建一张占位单，失败不拦回合 | 1.5 步按受众数一次 `add` + `turns.reserve(botIds[], snapshots, {preReserved:true})` 一次建全部回合 + `domain.fitCatchUp`（快照只含该帖之前的房间增量） |
 
 G2 自查：☑ 职责一句话 ☑ 无跨模型共享可变结构 ☑ 无单场景抽象（`BotBackend` 有两个真实用例；`ToolRegistrar` 是 R4 的回调通道，不是业务抽象）。
 
@@ -541,10 +541,13 @@ G3 自查：☑ 无环（3.2 边穷举）☑ 接口有失败语义 ☑ 抽象有
        非 post 路径（wake / handoff / 重放）的同一预占在 turns.reserve 入口做；post 路径随后以 preReserved:true 调 reserve，不再重复 add（I17）
    2.  posts.append(roomId, post)              ← 已有块 KvTable.update(<roomId>#<chunk>)；块满 / 首帖 → put 新块
        失败 → 释放预占，抛 F15
+   2.5 设计 016，addressed 且启用自动建单时，对每个受众调用 items.create({sourcePostId, mail:false})
+       首行作标题，逐成员失败记 item.placeholderFailed，继续预留，不在正文写工单 id
    3.  turns.reserve({kind:'post', postId, roomId}, audience, snapshots, {preReserved:true}) ← 只写盘、不再 add（I17）；一次为全部受众建回合（turn:<postId>:<botId>）
-       失败 → 删本帖 turns 记录、帖保留、写系统帖「未唤醒任何成员，请重新 @」、抛 F15
+       失败 → 回收本轮刚建且未使用的占位单，跳过总结，删本帖 turns 记录、帖保留、写系统帖「未唤醒任何成员，请重新 @」、抛 F15
        预占由本执行器在此释放（reserve 自己不 sub，避免双释放）
    4.  turns.pushFifo(opIds)  ← 预占已保证 ≤ 100；计数断言失败 = 实现错误 → InternalError + 释放预占
+       → post.accepted 后异步排队总结，执行器不等待模型。整份结果校验通过后才逐人更新或回收
        → 返回（预占转为 FIFO 占位，由调度器 deliver 后释放）
                        │
    回合结束 / 写卡 / 交接 / 审批命令：（见续链）
@@ -586,7 +589,7 @@ handoff-eval 命令（kind：续链内联 / 启动扫描 = system；浏览器「
    3. turns.reserve({kind:'handoff', mailId, roomId, fromPostId}) 对全部目标（内含全局预占）
       任一失败 → 不 commit，handedTo 不变，写系统帖「交接未完成」（F31，人点重试 = 再投 handoff-eval）
       已 reserve 成功的目标由 F17 / 下一轮 handoff-eval 续投，不丢
-   4. 全部成功 → handoff.commit(handedTo)（内部 turns.markHanded）→ turns.pushFifo(目标) → posts.append(交接帖)
+   4. 全部成功 → handoff.commit(handedTo)（内部 turns.markHanded）→ 对源回合绑定的开放单按邮件幂等写 handoff 链接（失败仅记日志，016）→ turns.pushFifo(目标) → posts.append(交接帖)
    崩溃恢复：reserved 未 commit → F17 重放；done 且未 evaluated → 启动再投 handoff-eval；已 commit 未写帖 → 补交接帖
 ```
 
@@ -779,17 +782,20 @@ G4 自查：☑ 每个缓存有失效条件 ☑ 每个共享点有拓扑 ☑ 读
  插件 apply
   ├─ open domain（失败码 already-open / backend-not-found / version-mismatch → 抛；index.ts:103-174）
   ├─ 生成 epoch（随机串）与 CLI token
+  ├─ 016 在 F18 结算前保留启动时的回合快照，用于派工恢复后补单
   ├─ 扫 turns：reserved（attempts<3）→ 入重放队列，复用快照，每 bot 1、全局 ≤ 8，间隔 2 s / 6 s
   │            reserve 幂等 + 全局预占（满 → 本轮跳过）；opId 已 delivered / done → 丢弃不入队
   │            delivered → probeReply：{text} → done + 写回复帖 | {none} → failed + 系统帖 | {unreadable} → unknown + 系统帖（F18）
   ├─ 重建全局待投递计数 = reserved 回合数（I17）
   ├─ 扫 turns：done 且 handoffEvaluated=false → rooms.enqueue(system: handoff-eval)（F34；启动 1 次）
   ├─ 扫 turns.handedTo 非空且交接帖缺失 → 补交接帖
-  ├─ 扫 items：ask.state='opening' 且超 30 s → 重写卡（写卡重试 3 次，5 / 15 / 45 s，items 泵驱动，耗尽 → 系统帖）
-  │            Event.mail=owed 且 attempts<5 → 入 items 泵；mail=failed 且 attempts ≥ 5 → 系统帖已存在，跳过
   ├─ 扫 mails（无 handoff 泵）：owed 的 handoff_result → 直接 enqueue handoff-result（reserve 幂等补建）
   │            sent 但对应 turn（turn:mail:<mailId>）不存在 → 同样 enqueue 补建；对应 turn 已 reserved → 交给 F17，不重复入队（F35）
   ├─ 扫 dispatches：running → 查进程 / 目录 → running | unknown
+  ├─ 016 按启动快照中 reserved / delivered 的交办帖回合补缺失单，异步总结仍开放的首行单，记 item.recovered{n}
+  ├─ 016 AL-14 按源回合、同作者答复和交接结果校正自动单状态，不重复唤醒
+  ├─ 扫 items：ask.state='opening' 且超 30 s → 重写卡（写卡重试 3 次，5 / 15 / 45 s，items 泵驱动，耗尽 → 系统帖）
+  │            Event.mail=owed 且 attempts<5 → 入 items 泵；mail=failed 且 attempts ≥ 5 → 系统帖已存在，跳过
   ├─ 清孤儿（recover 第 0 步，设计 002 / 003 N6）：以 rooms / bots 两张表为准，turns → 孤儿 bot 的回合 → mails → items → dispatches → 帖子块 → backends 行的孤儿会话 → allowlist
   ├─ 扫 rooms：replyMode='bot' 但 designatedBotId ∉ memberIds → 置 mentions、清空 designatedBotId（I10 崩溃修正，不重复写系统帖）
   ├─ 重建 RoomIndex（读各房间尾部块）与 commands 查重表（最近 1000 条，只含成功结果）
@@ -1121,6 +1127,7 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | 009 失败回执 | 回执 | `Receipt` / `turn-failed` / `turn-cancelled` / `worker-failed` 通知；`RECEIPT_CANCEL_REASONS`；直接派发者得到一个 `handoff_failed` 触发的回合 |
 | 010 续活 | 续活链 | `followUpOf`（一轮指向上一轮）、同一 worktree / 分支的下一轮、`prev-round`、`workers.followUpRoundsMax` |
 | 011 分叉 / 工作副本 | 线与副本 | 主线 / 分叉线（`forks` 表，寿命一个回合，id 只在内存）；每会话工作副本 `<仓库根>/.agents/worktrees/bot-rooms-<bot>-<hex>`（行条目 `worktreePath`；替换时目录删、分支留）；`turns.maxForks` |
+| 016 | 交办 / 占位 / 绑定 | 交办帖、占位单（`sourcePostId`、`titleSource`）、绑定（`boundItemOf`，按触发链推导，不落盘）、任务总结（`bot-rooms-task-summary`） |
 | 权限 / 提问通道 | | `AgentPermissionSettings`（房间 > bot > 不下发）；`memberPermissions`；prompt 通道（随包 `prompt-server.mjs`，`AskUserQuestion` → 提问卡，其它权限请求 → 审批卡，CLI 动词 `prompt`） |
 
 ---
@@ -1147,7 +1154,7 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 | `bots` | — | ✓ 删行（提交点） | — | —（准表） |
 | `turns` | ✓ `cancelRoom` → `forgetRoom` + 逐成员 `forgetSession` → `purgeOrphans` | ✓ `cancelBot` → `forgetBot`（其它房间的回合结算 `cancelled` 并落帖；记录保留） | ✓ `cancelRoom('history cleared')`，记录保留 | ✓ `purgeOrphans` + `settleOrphanBots` |
 | `mails` | ✓ `handoff.purgeOrphans` | —（目标已不在，相关交接在 reserve 时失败） | — | ✓ `handoff.purgeOrphans` |
-| `items` | ✓ `items.purgeOrphans` | —（owner 名已在记录里） | — | ✓ `items.purgeOrphans` |
+| `items` | ✓ `items.purgeOrphans` | —（owner 名已在记录里） | 保留，含占位单，由人按需取消（016 D18） | ✓ `items.purgeOrphans` |
 | `dispatches` | ✓ `dispatch.cancelRoom` → `purgeOrphans`（链关闭时删 worktree，#4） | ✓ `dispatch.cancelBot`，记录保留 | ✓ `cancelRoom('history cleared')`，记录与 worktree 保留 | ✓ `dispatch.purgeOrphans`（先取消 worker / 审批 / 计时器） |
 | 帖子块 | ✓ `posts.removeRoom` | —（旧帖与作者名保留） | — | ✓ 对不在 `rooms` 里的房间 `removeRoom` |
 | `backends` 行 | ✓ `forgetRoom`（删该房间的 `sessions[]` 条目；带副本目录的先删目录） | ✓ `backends.forgetBot`（先删每个条目的副本目录，再删行） | ✓ `forgetRoom` 同左 | ✓ 删孤儿会话条目（房间没了 / 不是成员）；孤儿 bot 行 `forgetBot` |
@@ -1156,28 +1163,30 @@ G6 自查：☑ 每片可独立验证可回滚 ☑ 三轴齐备 ☑ 每决策有
 
 顺序（删除 / 清空都是「提交点在前」）：先写主体行，再取消运行时、关会话、清记录；清孤儿按 turns → 孤儿 bot 的回合 → mails → items → dispatches → 帖子块 → backends 会话 → backends 行 / allowlist，每类一次 try/catch（`DECISIONS.md` D-4）。
 
-## 附录 F · 日志事件索引（2026-12-26，#25；由 `grep "log('x.y'" host/` 生成，含义以调用处注释为准）
+## 附录 F · 日志事件索引（2026-12-29，#25；由 `grep "log('x.y'" host/` 生成，含义以调用处注释为准）
 
-`log(event, data)` 是主机的观测信号（`DSH_BOT_ROOMS_DEBUG=1` 时镜像到 stderr）；令牌与凭据不进日志。前缀对应模块：
+`log(event, data)` 是主机的观测信号（`DSH_BOT_ROOMS_DEBUG=1` 时镜像到 stderr）；令牌与凭据不进日志。新日志事件必须随引入它的 PR 同步登记本表。
 
 | 前缀 | 模块 / 时刻 | 个数 | 事件 |
 |---|---|---|---|
 | `app.*` | 启动 / 恢复 | 4 | `orphanPurgeFailed`, `orphanSweepSkipped`, `orphansPurged`, `recovered` |
 | `plugin.*` | 插件加载 / 卸载 | 2 | `loaded`, `unloaded` |
-| `effect.*` | 启动副作用 | 4 | `beforeCliRoutes`, `routes`, `start`, `storage` |
+| `effect.*` | 启动副作用 | 6 | `beforeCliRoutes`, `routes`, `start`, `storage`, `summary`, `summaryUnavailable` |
 | `routes.*` | 路由注册 | 1 | `registered` |
 | `command.*` | 命令去重 | 1 | `done` |
 | `ui.*` | 客户端拒绝 | 1 | `reject` |
 | `room.*` | 房间模块（删除 / 清空 / 回复模式降级） | 6 | `botNameFallback`, `historyCleared`, `purged`, `removed`, `replyModeDegraded`, `sessionCloseFailed` |
+| `bot.*` | Bot 家目录归档 | 2 | `homeArchiveFailed`, `homeArchived` |
+| `codex.*` | Codex 线程与进程 | 6 | `closeFailed`, `exitTimeout`, `resumeMissing`, `stderrFailed`, `thread`, `workerFailed` |
 | `post.*` | 帖子落盘 | 1 | `accepted` |
 | `turn.*` | 回合（预留 / 投递 / 分叉 / 超时 / 清孤儿） | 13 | `activityFailed`, `activityOrphan`, `deliverSkipped`, `delivered`, `fork`, `forkClaimed`, `forkRefused`, `openAbandoned`, `orphanBotSettled`, `purged`, `replay`, `reserved`, `timeout` |
 | `backend.*` | 适配器（打开 / 关闭 / 会话 / 提示通道 / 权限旗标 / 副本） | 51 | `accountRouteFallback`, `activitySinkFailed`, `agentDisposeFailed`, `badFrame`, `canForkFailed`, `cancelFailed`, `cancelForced`, `cancelNotifyFailed`, `closed`, `controlRequest`, `disabled`, `disposeBotFailed`, `disposeRoomFailed`, `errorBudget`, `exitForced`, `failed`, `fork`, `forkReadyFailed`, `idleDispose`, `open`, `openForgotten`, `ownedFlagDropped`, `ownedFlagKeptAsValue`, `permissionUnreadable`, `progressSinkFailed`, `prompt`, `promptAllowedByAllowlist`, `promptChannelOff`, `promptConfigFailed`, `promptConfigRemoveFailed`, `promptDenied`, `promptFailed`, `promptRefused`, `promptStaleRemoved`, `promptSweepFailed`, `promptTimedOut`, `reopenCwd`, `result`, `resumeFallback`, `sessionEvicted`, `sessionForgetFailed`, `sessionRecordFailed`, `sessionReloadFailed`, `sessionResumeFailed`, `sessionWaitTimeout`, `spawn`, `status`, `statusSinkFailed`, `stderrFailed`, `stdinFailed`, `teardownFailed` |
 | `session.*` | 会话工作副本（准备 / 记录 / 删除 / 回落） | 13 | `worktreeDiscarded`, `worktreeExcludeFailed`, `worktreeFallback`, `worktreeKindChanged`, `worktreeMissing`, `worktreeOrphanRemoved`, `worktreePrepared`, `worktreePruneFailed`, `worktreeRecordFailed`, `worktreeRecorded`, `worktreeRemoveFailed`, `worktreeSubpathMissing`, `worktreeUnavailable` |
 | `worker.*` | worker 适配器（打开 / 进度 / 结束 / 取消） | 13 | `agentError`, `cancelIncomplete`, `disposeFailed`, `disposeIncomplete`, `done`, `failed`, `open`, `prevRound`, `progressDropped`, `resumeFailed`, `sessionReportFailed`, `shell`, `statusFailed` |
-| `dispatch.*` | 派工（开始 / 结算 / 续活 / 审批 / 回执 / worktree） | 29 | `approvalCancelFailed`, `approvalCardFailed`, `approvalRefused`, `cancelFailed`, `cancelResidual`, `cancelWaitTimedOut`, `cardPatchFailed`, `done`, `failed`, `followUp`, `followUpFailed`, `followUpResumeFallback`, `followUpResumeSkipped`, `followUpTipSettled`, `itemNoteFailed`, `lineageCorrupt`, `prevRoundGitFailed`, `progressFlushFailed`, `purged`, `receiptFailed`, `receiptQueued`, `retireWaitTimedOut`, `sessionIdWriteFailed`, `settleFailed`, `settleSkipped`, `settled`, `start`, `worktreePruneFailed`, `worktreeRemoveFailed` |
+| `dispatch.*` | 派工（开始 / 结算 / 续活 / 审批 / 回执 / worktree） | 30 | `approvalCancelFailed`, `approvalCardFailed`, `approvalRefused`, `cancelFailed`, `cancelResidual`, `cancelWaitTimedOut`, `cardPatchFailed`, `done`, `failed`, `followUp`, `followUpFailed`, `followUpResumeFallback`, `followUpResumeSkipped`, `followUpTipSettled`, `itemNoteFailed`, `lineageCorrupt`, `linkSkipped`, `prevRoundGitFailed`, `progressFlushFailed`, `purged`, `receiptFailed`, `receiptQueued`, `retireWaitTimedOut`, `sessionIdWriteFailed`, `settleFailed`, `settleSkipped`, `settled`, `start`, `worktreePruneFailed`, `worktreeRemoveFailed` |
 | `handoff.*` | 交接（计划 / 提交 / 回复 / 回执 / 清孤儿） | 8 | `accepted`, `declined`, `incomplete`, `purged`, `receiptFailed`, `receiptQueued`, `reply`, `woken` |
 | `mail.*` | 工单唤醒邮件 | 4 | `failed`, `resent`, `sent`, `sentSkipped` |
-| `item.*` | 工单（创建 / 状态 / 提问 / 链接 / 清孤儿） | 7 | `add`, `ask`, `done`, `link`, `purged`, `set`, `status` |
+| `item.*` | 工单（创建 / 状态 / 提问 / 链接 / 清孤儿） | 22 | `add`, `ask`, `bindingLost`, `done`, `link`, `linkFailed`, `linkSkipped`, `linked`, `placeholderCreated`, `placeholderFailed`, `placeholderReclaimed`, `progressFailed`, `purged`, `reclaimSkipped`, `reclaimed`, `recovered`, `recoveryFailed`, `set`, `status`, `summaryApplied`, `summaryFailed`, `summarySkipped` |
 | `memory.*` | 记忆写入 | 1 | `write` |
 | `skills.*` | 技能挂载 | 6 | `invalidated`, `listed`, `mounted`, `skipped`, `truncated`, `unavailable` |
 | `tools.*` | 模型工具注册 / 失败 | 4 | `disposeFailed`, `failed`, `registerFailed`, `registered` |

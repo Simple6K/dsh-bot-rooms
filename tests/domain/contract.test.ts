@@ -8,6 +8,7 @@ import test from 'node:test'
 import * as domain from '../../shared/domain/index.ts'
 
 const FUNCTIONS = [
+  'boundItemOf', 'distinctBindingOf', 'firstNonEmptyLine', 'soulFirstParagraph', 'clipBytes', 'parseTaskSummary',
   'parseMentions', 'audience', 'draftAudience', 'formatAudience', 'replyMentions', 'handoffTargets', 'mailId', 'operationIdFor',
   'catchUpLines', 'fitCatchUp', 'withNamingReply', 'cutTailAtCodeUnits', 'buildTurnBody',
   'itemTransition', 'isOpenItem', 'closeGuard', 'validateWorkerDone', 'validateAsk', 'askText', 'quickReplyText', 'owedMail', 'nextMailAttempt',
@@ -32,7 +33,7 @@ test('exhaustive throws at runtime for a case a switch did not list', () => {
 })
 
 test('the domain layer imports no dsh package and does no IO', () => {
-  const files = ['mentions', 'catchUp', 'turnBody', 'items', 'handoff', 'hash16', 'ids', 'cards', 'permissions', 'protocol-mapping', 'types', 'dispatch-receipt', 'dispatch-lineage', 'index']
+  const files = ['itemBinding', 'taskSummary', 'mentions', 'catchUp', 'turnBody', 'items', 'handoff', 'hash16', 'ids', 'cards', 'permissions', 'protocol-mapping', 'types', 'dispatch-receipt', 'dispatch-lineage', 'index']
   for (const name of files) {
     const source = readFileSync(new URL(`../../shared/domain/${name}.ts`, import.meta.url), 'utf8')
     const imports = [...source.matchAll(/^import .*?from '([^']+)'/gmu)].map((match) => match[1] ?? '')

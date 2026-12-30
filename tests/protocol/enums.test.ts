@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  ITEM_LINK_TYPES as DOMAIN_LINKS, ITEM_TITLE_SOURCES as DOMAIN_SOURCES,
   AGENT_PERMISSION_MODES as DOMAIN_PERMISSION_MODES,
   APPROVAL_CARD_STATES as DOMAIN_APPROVAL, ITEM_OPEN_STATUSES as DOMAIN_ITEM_OPEN, ITEM_STATUSES as DOMAIN_ITEMS,
   QUESTION_CARD_STATES as DOMAIN_QUESTION, REPLY_MODES as DOMAIN_REPLY_MODES, TURN_STATES as DOMAIN_TURNS,
@@ -12,13 +13,18 @@ import {
 } from '../../shared/domain/types.ts'
 import {
   AGENT_PERMISSION_MODES, APPROVAL_CARD_STATES, ITEM_OPEN_STATUSES, ITEM_STATUSES, QUESTION_CARD_STATES, REPLY_MODES, RESOURCE_KINDS,
-  TURN_STATES, WORKER_CARD_STATES,
+  ITEM_LINK_TYPES, ITEM_TITLE_SOURCES, TURN_STATES, WORKER_CARD_STATES,
 } from '../../shared/protocol/enums.ts'
 
 const sameSet = (left: readonly string[], right: readonly string[], what: string): void => {
   assert.deepEqual([...left].sort(), [...right].sort(), what)
   assert.equal(new Set(left).size, left.length, `${what}: duplicates`)
 }
+
+test('item link types and title sources match across layers', () => {
+  sameSet(DOMAIN_LINKS, ITEM_LINK_TYPES, 'link types')
+  sameSet(DOMAIN_SOURCES, ITEM_TITLE_SOURCES, 'title sources')
+})
 
 test('item statuses are equal and split into open + closed without overlap', () => {
   sameSet(DOMAIN_ITEMS, ITEM_STATUSES, 'item statuses')

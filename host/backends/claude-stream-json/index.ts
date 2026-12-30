@@ -58,6 +58,7 @@ import {
   BackendOpenError, TurnCancelled, TurnFailed,
   type BackendSession, type BackendSink, type BackendStatus, type BotBackend, type BotBackendInput, type DisposableBackend, type ProbeReply, type ProgressStep, type QuestionOutcome, type SessionRecorder, type TurnActivityEvent, type TurnInput, type TurnOutput, type WorkerInput, type WorkerSession,
 } from '../../ports.ts'
+import { TASK_ITEMS_RULE_CLI } from '../itemRule.ts'
 import { cliSection, workerCliSection } from '../cli-prompt.ts'
 import { readNdjson } from '../ndjson.ts'
 import { causeOf, isPromiseLike, isRecord, redactor, spawnEnvOf, stripInvisible, tapStderr, toError, type EnvSource, type Log, type SpawnIdentity, type SpawnLike, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
@@ -215,6 +216,7 @@ export const CLAUDE_STREAM_JSON_LIMITS: ClaudeStreamJsonLimits = {
 }
 
 export interface ClaudeStreamJsonBackendOptions {
+  readonly itemsAutoCreate?: boolean | undefined
   /** Serve only this kind; default: both `CLAUDE_STREAM_JSON_KINDS` (the kind is read off the bot). */
   readonly kind?: ClaudeStreamJsonKind | undefined
   /** `ctx.subprocess.spawn`; undefined → every open fails `BackendOpenError('no-factory')`. */
@@ -506,7 +508,7 @@ export function userMessage(text: string, sessionId: string | undefined): Record
 }
 
 /** Persona appended to the agent's own system prompt: SOUL, memory, the room-member note, the CLI reach. */
-export function personaPrompt(parts: { readonly soul: string; readonly memory: string; readonly botName: string; readonly botId: string; readonly cli: string | undefined }): string {
+export function personaPrompt(parts: { readonly itemsAutoCreate?: boolean | undefined; readonly soul: string; readonly memory: string; readonly botName: string; readonly botId: string; readonly cli: string | undefined }): string {
   const sections: string[] = []
   if (parts.soul.trim().length > 0) sections.push(parts.soul.trim())
   if (parts.memory.trim().length > 0) sections.push(`## Persistent memory (MEMORY.md — change it only through the bot-rooms CLI)\n${parts.memory.trim()}`)
@@ -515,6 +517,7 @@ export function personaPrompt(parts: { readonly soul: string; readonly memory: s
     'Create and update work items, answer hand-offs, remember things and report worker progress / results through the bundled bot-rooms CLI (verbs: item-add, item-update, worker-done, memory-write, progress, handoff-reply, item-ask). '
       + 'The CLI is already authenticated for you: its token is in the environment variable DSH_BOT_ROOMS_TOKEN and the script path in DSH_BOT_ROOMS_CLI. Never print, quote or log the token.',
     'A hand-off names its handoff_id in the turn text: answer it with the handoff-reply verb (accept or decline) rather than only in prose.',
+    ...(parts.itemsAutoCreate === false || parts.cli?.includes(TASK_ITEMS_RULE_CLI) ? [] : [TASK_ITEMS_RULE_CLI]),
   ].join('\n'))
   if (parts.cli !== undefined) sections.push(parts.cli)
   return sections.join('\n\n')
@@ -773,7 +776,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     if (options.cliPath === undefined) return undefined
     let section = cliSections.get(botId)
     if (section === undefined) {
-      section = cliSection(botId, options.cliPath)
+      section = cliSection(botId, options.cliPath, options.itemsAutoCreate)
       cliSections.set(botId, section)
     }
     return section
@@ -1262,7 +1265,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
     personaOf: async (target) => {
       const soul = await options.readSoul(target.botId)
       const memory = options.readMemory === undefined ? '' : await options.readMemory(target.botId)
-      return personaPrompt({ soul, memory, botName: target.botName, botId: target.botId, cli: cliFor(target.botId) })
+      return personaPrompt({ itemsAutoCreate: options.itemsAutoCreate, soul, memory, botName: target.botName, botId: target.botId, cli: cliFor(target.botId) })
     },
     sleep, teardownWaitMs, forkHandshakeMs: limits.forkHandshakeMs, isUnloaded: () => unloaded,
   })
@@ -1466,7 +1469,7 @@ export function createClaudeStreamJsonBackend(options: ClaudeStreamJsonBackendOp
           const soul = await options.readSoul(target.botId)
           const memory = options.readMemory === undefined ? '' : await options.readMemory(target.botId)
           if (signal.aborted) throw new TurnCancelled(causeOf(signal.reason))
-          target.persona = personaPrompt({ soul, memory, botName: target.botName, botId: target.botId, cli: cliFor(target.botId) })
+          target.persona = personaPrompt({ itemsAutoCreate: options.itemsAutoCreate, soul, memory, botName: target.botName, botId: target.botId, cli: cliFor(target.botId) })
           const resumeId = target.sessionId ?? options.knownSession?.(target.botId, target.roomId)
           target.sessionId = resumeId
           let text: string

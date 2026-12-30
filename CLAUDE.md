@@ -39,7 +39,7 @@
 
 1. **时点性文档编号，活文档不编号**：会被 supersede 的文档用编号（设计 `docs/arch/00N-*.md`，调研 `docs/research/00N-*.md`，两套编号各自只增不复用；设计编号 005–007 曾被调研占用，挪走后也不复用），永远 current 的用明确文件名（`README.md`、`DECISIONS.md`、`VERIFICATION.md`、`CONTRACT-CHANGE-REQUESTS.md`）。
 2. 设计文档放 `docs/arch/NNN-标题.md`，调研文档放 `docs/research/NNN-标题.md`（调研不占设计编号），编号只增不复用；被取代的设计在原文加注「已被 00N 取代」，不删除。
-3. 实现时另定的细节记 `DECISIONS.md` 新节（单字母节名，取下一个未用字母）；验收清单记 `VERIFICATION.md`。条目子编号（如 `W-12`）在节内唯一，不同节不得复用同一前缀（#15）。
+3. 实现时另定的细节记 `DECISIONS.md` 新节（节名取下一个未用字母，单字母用尽后按双字母顺序 AA、AB…）；验收清单记 `VERIFICATION.md`。条目子编号（如 `W-12`）在节内唯一，不同节不得复用同一前缀（#15）。
 4. 公开仓库：文档与代码里不出现个人路径、邮箱、令牌。
 
 ## 开发工作流

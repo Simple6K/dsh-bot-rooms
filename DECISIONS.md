@@ -1247,3 +1247,20 @@ dsh 0.4 真机上 dsh-agent 主线忙时第二条 @ 一直 `trunk-busy` 排队�
 - AK-2　Codex 的动态工具由现有 CLI 请求 schema 生成。身份由宿主填入，直接走 dispatcher，避免在子进程中传递房间访问令牌。选择题的解析和大小限制与 stream-json 共用。
 - AK-3　桌面应用自带的启动脚本和 PATH 可能指向不同版本。用户可以显式选择路径，握手后通过 account/read 检查所选 CLI 是否需要登录。无需 OpenAI 账号的本地提供方可以直接使用。
 - AK-4　独立复核（2026-12-28，合入前）修了三处：① `forkReady` 按 L21 只在「线程有 rollout」时为真——本进程 `thread/start` 的新线程要等一轮完成，否则真 CLI 对 `thread/fork` 答 `no rollout found`、被拒后回队头作为主线跑，白白起一个进程；上一进程记录的线程 id 乐观视为可分叉（被拒仍由 N11 兜底）。② `thread/resume` 失败的回落匹配补上 CLI 对非 UUID id 的 `invalid session id` 措辞。③ `host/cli` 的 `requestedRoom`（绑定房间的身份按 id 取房间，不再被同名房间截走）补了测试：单独一条用例，不放进 #32——同名房间会改变后续**未绑定**按名查找的落点。变异：① 去掉 `completed` → 红；② 去掉新措辞 → 红。 | `host/backends/codex/index.ts`、`client.ts`；`tests/backends/codex.test.ts`；`tests/cli-acp/cli-routes.test.ts` |
+
+## AL · 人交办的任务自动成单（设计 016，2026-12-29）
+
+- AL-1　按[设计 016 §9](docs/arch/016-human-task-items.md#9-用户的决定2026-12-29)，人显式 @ 或引用唤醒的每个未暂停成员各有一张单。预留前建单，`made.mail=null`，避免二次唤醒。
+- AL-2　存储端为缺失的 `titleSource` 补 `first-line`，DTO 则允许缺键，兼容两个方向的版本差。手建单也有这个默认值，只有 `sourcePostId` 能证明来源。
+- AL-3　`ITEM_LINK_TYPES` 对齐领域、协议和存储。工具公开的链接仍限原四种，交接只能由宿主根据已提交的邮件写入。
+- AL-4　基础 schema 独立到 `records-primitives.ts`，工单从这个叶子模块导入，`records.ts` 再导出。这样直接加载工单 schema 也不会在循环依赖中读到未初始化的提问定义。
+- AL-5　绑定回溯固定最多三跳，保持初始房间和 owner，另有 visited 防环。可配的 `handoffs.depthMax` 最多 64，超过三跳的交接仍可执行，深层回合需要显式给出工单 id。
+- AL-6　参照 dsh 0.4.0-rc.1 的 `@deepseek-ai/dsh-session-title-llm/src/index.ts` 第 168、236–264 行，用可选的 `@deepseek-ai/dsh-auxiliary-model` 声明 `bindSlot`（auxiliary、lowest、history），另注册 Loader 设置行供插件模型页识别。正文上限 4096 字节，每人 SOUL 首段 300 字，输出上限 2048 tokens，不设温度，8 秒超时。串行处理，每帖每进程至多一次，服务缺失、断流或整体校验失败均保留占位单。已有编辑只补缺失描述，已关闭单跳过。
+- AL-7　占位逐成员容错，预留失败只回收本次新建且无人使用的单。回收在同一更新里复查事件、链接、提问和 worker，先置系统取消，删除前拦截迟到写入。F18 会立即结算 delivered，因此先留启动快照，待派工恢复后只按 reserved / delivered 补单。整帖无单时用现名和引用规则排除默认受众，改名或模式变化可能影响识别。清空保留工单，人可手动取消。
+- AL-8　派工只填 `itemId`，沿用 `openWorkOf` 和 DW4，准备工作目录期间也拦截关闭。交接经 `factsOf` 回溯，提交后按邮件幂等写链接，无邮标，专用内部入口与普通编辑权限分开。工具和主线 CLI 从正在投递的回合去重，分叉 CLI 更新和提问按身份中的回合精确匹配。无唯一结果时工具报 `ItemRequired`，CLI 要求 `--item-id`，歧义时列出候选，派工可继续但不挂单。旧版无法打开带 handoff 链接的存储域，降级前用剥除脚本只移除顶层交接链接。
+- AL-9　C-2 的唯一例外是右栏可对有来源帖的开放单发 `item.transition` 至 `canceled`，不传 force。
+- AL-10　宿主按活动派工检查 `ItemHasOpenWork`。拒绝时客户端显示原因并恢复按钮，避免按过期快照判断。
+- AL-11　消息上的「工单 ×N」仅提示数量。右栏按来源分组，点来源先展开清空折叠再滚动定位原帖。
+- AL-12　无 `sourcePostId` 的单独立展示，不显示取消，兼容旧宿主与手建单。
+- AL-13　`host/backends/itemRule.ts` 统一维护规则。dsh-agent 主线和分叉在人设之后按同级段名排序，CLI-ACP 与 Claude stream-json 共享 CLI 说明，Codex 在更新和提问工具描述中说明省略规则。worker 不接收成员规则，关闭自动建单时隐藏相应行为段。
+- AL-14　用户反馈「诗已经写完，工单还在待开始」。原 D9 依赖 Bot 显式关单，直接答复时只有 made 事件。现按来源帖、房间和 owner 匹配，投递后进入进行中，失败或无有效结果转等待。仅在非空答复落库、交接判定通过、无提问、无链接、无活动派工、无人另行维护时由系统记完成。进度不寄信，允许非任务回收，异步总结先于最终关单。启动时对已有单按同一规则校正。纯文字进度也可能满足直接答复条件，未完成时应显式维护工单。

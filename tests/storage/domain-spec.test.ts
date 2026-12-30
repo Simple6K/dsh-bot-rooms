@@ -2,6 +2,7 @@
  * A2.3: the domain declaration — name, version, layout, ten tables — and the persistence record
  * schemas (zod round-trips, additive fields, path-safe keys, record → domain mapping).
  */
+import { toItem } from '../../host/storage/records-items.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { STORAGE_DOMAIN, STORAGE_DOMAIN_VERSION } from '../../shared/protocol/constants.ts'
@@ -121,6 +122,14 @@ test('turn, mail, item, dispatch, allowlist, command and backend records validat
     links: [{ type: 'dispatch', ref: 'd1', state: 'working' }], version: 0, lastEventId: 'e0', events: [], createdAt: 1, updatedAt: 1,
   })
   assert.equal(item.ask, undefined)
+  assert.equal(item.titleSource, 'first-line')
+  assert.equal('sourcePostId' in item, false)
+  const links = [{ type: 'handoff', ref: 'm', toBotId: 'b' }]
+  const sourced = toItem(ItemRecordSchema.parse({ ...item, links, titleSource: 'model', sourcePostId: 'p' }))
+  assert.deepEqual(sourced.links, links)
+  assert.equal(sourced.sourcePostId, 'p')
+  assert.equal(sourced.titleSource, 'model')
+  assert.throws(() => ItemRecordSchema.parse({ ...item, titleSource: 'llm' }))
   const dispatch = DispatchRecordSchema.parse({
     id: 'd1', roomId: 'r1', botId: 'b1', repo: '/repo', task: 'do', branch: 'w', worktreePath: '/w', baseCommit: 'abc', state: 'running',
     worker: { pid: 42 }, startedAt: 1,

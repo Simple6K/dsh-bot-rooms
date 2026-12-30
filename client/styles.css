@@ -357,6 +357,18 @@
 .br-agent__args-hint { font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 /* A kind's option text is long; without these the select's intrinsic width pushes the create form past the rail (it then scrolls sideways). */
 .br-agent select { min-width: 0; max-width: 100%; }
+.br-item-group { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.br-item-group__head { display: flex; align-items: center; gap: 4px; color: var(--br-text3); font-size: 12px; }
+.br-item-group__head .br-link { text-decoration: none; min-width: 22px; min-height: 24px; }
+.br-item-group__head .br-item-group__count:hover { text-decoration: underline; }
+.br-item-group__count { font-weight: 500; }
+.br-item-group [data-bot-rooms-item-status="canceled"] { opacity: .65; }
+.br-item__actions { display: flex; justify-content: flex-end; color: var(--br-text3); }
+.br-item__actions .br-link { min-height: 22px; }
+.br-item__actions .br-link:hover { color: var(--br-red); }
+.br-item-group .br-link:not(:disabled) { cursor: pointer; }
+.br-lk--handoff, .br-lk--dispatch, .br-badge--items { color: var(--br-accent2); }
+.br-badge--items { display: inline-block; margin: 2px 6px 4px 0; border-color: currentColor; }
 .br-badge--catchup { cursor: pointer; color: var(--br-text3); }
 .br-badge--catchup:hover { color: var(--br-text); border-color: var(--br-line3); }
 .br-turnchips { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }

@@ -180,6 +180,8 @@ export interface AppHarness {
 const apps: BotRoomsApp[] = []
 
 export interface AppHarnessOptions {
+  readonly summary?: import('../../host/items/summary.ts').TaskSummaryModel | undefined
+  readonly itemsAutoCreate?: boolean | undefined
   readonly log?: Log | undefined
   /** The host clock (`now` of every module); default `Date.now`. A test that reads a settlement time passes a controllable one. */
   readonly now?: (() => number) | undefined
@@ -240,6 +242,7 @@ export async function createAppHarness(options: AppHarnessOptions = {}): Promise
         : options.forgetRoomSession === undefined ? {} : { forgetRoomSession: options.forgetRoomSession }),
     }, {
       log, sleep: async () => {},
+      summary: options.summary, itemsAutoCreate: options.itemsAutoCreate,
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.turnRunMaxMs === undefined ? {} : { turnRunMaxMs: options.turnRunMaxMs }),
       ...(options.turnWallMaxMs === undefined ? {} : { turnWallMaxMs: options.turnWallMaxMs }),

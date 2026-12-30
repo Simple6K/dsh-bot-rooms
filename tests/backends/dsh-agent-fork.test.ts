@@ -6,6 +6,7 @@
  * the fork's id is never reported (N4), its reply lands on its own turn, its agent is disposed when the turn ends or when it is cancelled
  * before one (L9), and `disposeRoom` ends it with its trunk (L8).
  */
+import { TASK_ITEMS_RULE } from '../../host/backends/itemRule.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -47,6 +48,7 @@ const FIRST_RUNNING = { openTurnStartSeq: 0, lastStepStartSeq: null, lastStepBou
 const NOTHING = { openTurnStartSeq: null, lastStepStartSeq: null, lastStepBoundary: null, lastTurn: 0 }
 
 interface Harness {
+  readonly sections: Array<{ name: string; text: string }>
   readonly logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }>
   readonly handles: FakeHandle[]
   readonly creates: Array<Record<string, unknown>>
@@ -64,8 +66,9 @@ function harness(): Harness {
   const creates: Array<Record<string, unknown>> = []
   const boundaries = new Map<string, Record<string, unknown>>()
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
+  const sections: Harness['sections'] = []
   const agentCtx = {
-    systemPrompt: { section: () => undefined, getSectionOrder: (anchor: string) => `after:${anchor}` },
+    systemPrompt: { section: (s: { name: string; text: string }) => { sections.push(s) }, getSectionOrder: (anchor: string) => `after:${anchor}` },
     on: (name: string, listener: (...args: unknown[]) => unknown) => { listeners.set(name, [...(listeners.get(name) ?? []), listener]); return () => undefined },
   }
   const makeHandle = (sessionId: string): FakeHandle => {
@@ -120,7 +123,7 @@ function harness(): Harness {
   // A dsh 0.3 registry: no `createFromData` (its `create` took the seed) — the fork path must refuse retryably.
   const registryLegacy = { create, resume, boundaries, turnBoundaryOf: registryWith.turnBoundaryOf }
   const state: Harness = {
-    logs, handles, creates, dataCreates, boundaries, listeners, withBoundaryOf: true, legacyRegistry: false,
+    sections, logs, handles, creates, dataCreates, boundaries, listeners, withBoundaryOf: true, legacyRegistry: false,
     ctx: {
       on: (name: string, listener: (...args: unknown[]) => unknown) => { listeners.set(name, [...(listeners.get(name) ?? []), listener]); return () => undefined },
       get: (name: string) => (name === 'agents' ? (state.legacyRegistry ? registryLegacy : state.withBoundaryOf ? registryWith : registryWithout) : name === 'sessionData' ? sessionData : undefined) as unknown,
@@ -191,6 +194,8 @@ describe('dsh-agent backend · forks (design 011 S3)', () => {
 
       assert.equal(h.creates.length, 1, 'the agent registry saw one plain create (the trunk\'s); the fork went through createFromData')
       assert.equal(h.dataCreates.length, 1, 'one stored child for the fork')
+      assert.deepEqual(h.sections.filter(s => s.name === 'bot-rooms:task-items:bot_1').map(s => s.text),
+        [TASK_ITEMS_RULE, TASK_ITEMS_RULE])
       const create = h.dataCreates[0]!
       assert.equal(create.header.cwd, '/repos/alpha', 'N5: the fork runs on the trunk cwd')
       assert.equal(create.header.parentSession, trunk.agent.session.id)

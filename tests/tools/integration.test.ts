@@ -45,7 +45,9 @@ describe('tools over the real app', () => {
       }
       await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice please track this', commandId: commandId() })
       await waitFor(() => facade.turns.list(room.id), (turns) => turns.length === 1 && turns[0]!.state === 'done', 'turn done')
-      const items = facade.items.list(room.id)
+      const all = facade.items.list(room.id)
+      assert.equal(all.filter(item => item.sourcePostId !== undefined).length, 1)
+      const items = all.filter(item => item.sourcePostId === undefined)
       assert.equal(items.length, 1)
       assert.equal(items[0]!.ownerId, alice.id)
       assert.equal(items[0]!.roomId, room.id)

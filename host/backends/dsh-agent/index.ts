@@ -26,6 +26,7 @@
  * Design 002 S4: `disposeBot` is the one place a bot's own agent scope ends — a deleted bot's workers
  * are cancelled and its agent handle disposed (`AgentHandle.dispose`, `lib/types/index.d.ts:166-176`).
  */
+import { TASK_ITEMS_RULE } from '../itemRule.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -53,6 +54,7 @@ export { isMissingCredential, isNoModelSelection, needsRoutePick } from './share
 export { workerPreamble } from './worker.ts'
 
 export interface DshAgentBackendOptions {
+  readonly itemsAutoCreate?: boolean | undefined
   readonly ctx: Context
   /** SOUL.md of the bot (persona section text). */
   readonly readSoul: (botId: string) => Promise<string>
@@ -193,6 +195,11 @@ export function createDshAgentBackend(options: DshAgentBackendOptions): DshAgent
         name: `bot-rooms:persona:${botId}`,
         order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
         text: `${soul}\n\nYour persistent memory lives in MEMORY.md in your home directory; write it only through the bot-rooms memory tool.`,
+      })
+      if (options.itemsAutoCreate !== false) agentCtx.systemPrompt.section({
+        name: `bot-rooms:task-items:${botId}`,
+        order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+        text: TASK_ITEMS_RULE,
       })
       // `approval/request`(req, next) waterfall — docs/subsystems/approval.md:152-165
       ;(agentCtx as unknown as EventSource).on('approval/request', async (req: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>) => {

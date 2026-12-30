@@ -47,9 +47,11 @@ export type BotRoomsLocaleKey =
   | 'editor.backend' | `editor.backend.${AgentKind}` | `editor.backendHint.${AgentKind}` | 'editor.backendUnavailable' | 'editor.codexMac' | 'editor.command' | 'editor.args' | 'editor.argsRefused' | 'editor.needCommand'
   | `agent.${AgentKind}`
   | 'editor.memory' | 'editor.memoryHint' | 'editor.replaceMemory' | 'editor.skillImport' | 'editor.skillName' | 'editor.importSkill' | 'editor.openHint'
+  | 'items.fromPost' | 'items.fromPostGroup' | 'items.fromPostUnloaded' | 'items.cancel' | 'items.cancelNote'
+  | 'items.expand' | 'items.collapse' | 'toast.itemCanceled' | 'stream.workItems' | 'stream.workItemsNote'
   | 'items.overviewHint' | 'items.doneMeans' | 'items.answerInStream' | 'items.answered' | 'items.postNotLoaded'
   | 'items.status.planned' | 'items.status.working' | 'items.status.waiting' | 'items.status.needs_you' | 'items.status.done' | 'items.status.canceled'
-  | 'items.link.dispatch' | 'items.link.pr' | 'items.link.url' | 'items.link.file'
+  | 'items.link.dispatch' | 'items.link.pr' | 'items.link.url' | 'items.link.file' | 'items.link.handoff'
   | 'members.setDefault' | 'members.clearDefault' | 'members.defaultHint' | 'members.followRoom' | 'members.paused' | 'members.removeHint' | 'members.remove' | 'members.add' | 'members.full'
   | 'members.roomPermission' | 'members.perm.inherit' | 'members.perm.none' | 'members.permUnsaved'
   | 'members.permGroup.source' | 'members.permGroup.mode' | 'members.permGroup.rules' | 'members.perm.rules' | 'members.permRules'
@@ -308,7 +310,17 @@ export const DICTIONARY = {
     'editor.skillName': '技能名',
     'editor.importSkill': '导入技能',
     'editor.openHint': '点击编辑 Bot',
-    'items.overviewHint': '概览：新建 / 改状态由 bot 在消息流里完成。',
+    'items.overviewHint': '点来源查看交办帖。自动创建的开放工单可以取消。',
+    'items.fromPost': '来自 #{n}',
+    'items.fromPostGroup': '来自 #{n} · {count} 个 bot',
+    'items.fromPostUnloaded': '来自更早的帖子',
+    'items.expand': '展开工单',
+    'items.collapse': '折叠工单',
+    'items.cancel': '取消',
+    'items.cancelNote': '取消这张自动创建的工单。还有 worker 在运行时无法取消。',
+    'toast.itemCanceled': '已取消工单',
+    'stream.workItems': '工单 ×{count}',
+    'stream.workItemsNote': '系统已为这条交办帖中被 @ 的每个成员创建工单。',
     'items.doneMeans': '完成标准：{text}',
     'items.answerInStream': '🙋 在消息流作答',
     'items.answered': '✓ 已答：{text}',
@@ -323,6 +335,7 @@ export const DICTIONARY = {
     'items.link.pr': 'PR',
     'items.link.url': '链接',
     'items.link.file': '文件',
+    'items.link.handoff': '交接',
     'members.setDefault': '设为默认',
     'members.clearDefault': '清空默认',
     'members.defaultHint': '设了之后，这个房间的成员都在此目录工作；没设则用成员自己的工作目录。不会写入任何 bot 的设置。',
@@ -605,7 +618,17 @@ export const DICTIONARY = {
     'editor.skillName': 'Skill name',
     'editor.importSkill': 'Import skill',
     'editor.openHint': 'Click to edit the bot',
-    'items.overviewHint': 'Overview: items are created and moved by bots in the message stream.',
+    'items.overviewHint': 'Select a source to see the request. You can cancel open items created automatically.',
+    'items.fromPost': 'From #{n}',
+    'items.fromPostGroup': 'From #{n} · Bots ×{count}',
+    'items.fromPostUnloaded': 'From an earlier post',
+    'items.expand': 'Expand work items',
+    'items.collapse': 'Collapse work items',
+    'items.cancel': 'Cancel',
+    'items.cancelNote': 'Cancel this automatic item. A running worker prevents cancellation.',
+    'toast.itemCanceled': 'Work item canceled',
+    'stream.workItems': 'Work items ×{count}',
+    'stream.workItemsNote': 'A work item was created for each bot mentioned in this request.',
     'items.doneMeans': 'Done means: {text}',
     'items.answerInStream': '🙋 Answer in the stream',
     'items.answered': '✓ Answered: {text}',
@@ -620,6 +643,7 @@ export const DICTIONARY = {
     'items.link.pr': 'PR',
     'items.link.url': 'link',
     'items.link.file': 'file',
+    'items.link.handoff': 'hand-off',
     'members.setDefault': 'Set default',
     'members.clearDefault': 'Clear default',
     'members.defaultHint': 'With one, every member of this room works in it; without one, each member uses its own working directories. Never written into a bot\'s settings.',

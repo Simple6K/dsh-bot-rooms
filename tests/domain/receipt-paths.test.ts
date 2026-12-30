@@ -73,6 +73,7 @@ const CANCEL_SITES: Readonly<Record<CancelClass, readonly string[]>> = {
   ],
   // Worker controllers (the F12 budget, `cancel(cause)`, the dispose / disposeBot of a dispatch): host/dispatch settles them (link 2), never turn-finished.
   'non-turn': [
+    'items/summary.ts: stopSummary() { shutdown.abort() },',
     'backends/cli-acp/index.ts: const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)',
     'backends/cli-acp/index.ts: controller.abort(cause)',
     'backends/claude-stream-json/index.ts: const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(limits.workerRunMaxMs)} ms`)) }, limits.workerRunMaxMs)',

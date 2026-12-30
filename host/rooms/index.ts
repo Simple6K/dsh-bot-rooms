@@ -14,6 +14,7 @@ import { askText, audience, cutTailAtCodeUnits, isOwnMessage, isQuotable, isQuot
 import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
 import type { DispatchModule } from '../dispatch/index.ts'
+import { linkHandoffs } from '../items/binding.ts'
 import { answerNote, type ItemsModule } from '../items/index.ts'
 import { resultMailId, type HandoffModule, type MailFacts } from '../handoff/index.ts'
 import type { PostsFacade } from '../facade.ts'
@@ -24,8 +25,8 @@ import type { TurnsModule } from '../turns/index.ts'
 
 export interface RoomServices {
   readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion' | 'cancelRoom' | 'purgeOrphans' | 'forgetRoom' | 'forgetSession' | 'retryRefused'>
-  readonly handoff: Pick<HandoffFacade, 'plan' | 'commit'> & Pick<HandoffModule, 'purgeOrphans' | 'infoOf'>
-  readonly items: Pick<ItemsModule, 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo' | 'purgeOrphans'>
+  readonly handoff: Pick<HandoffFacade, 'factsOf' | 'plan' | 'commit'> & Pick<HandoffModule, 'purgeOrphans' | 'infoOf'>
+  readonly items: Pick<ItemsModule, 'list' | 'link' | 'autoCreate' | 'syncTurn' | 'itemIdOfEvent' | 'placeholdersFor' | 'reclaimPlaceholders' | 'summarize' | 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo' | 'purgeOrphans'>
   readonly approval: ApprovalModule
   /** `handoff-result`: the target bot of a peer mail. */
   readonly mailTarget: (mailId: string) => string | undefined
@@ -55,6 +56,7 @@ export interface RoomsModule extends RoomsFacade {
   recover(): Promise<void>
   /** 5.3, after `turns.recover()`: re-post `handoff-eval` for done-but-unevaluated turns (F34). */
   recoverHandoffs(): Promise<void>
+  recoverItemProgress(): Promise<void>
   dispose(): Promise<void>
 }
 
@@ -421,7 +423,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     throw new BotRoomsError('invalidRequest', `${postId} is not a message, a card or a turn notice`)
   }
 
-  /** Steps 1 → 1.5 → 2 → 3 → 4 of design 4.1 (ADR-6): nothing lands before step 2. */
+  /** Steps 1 → 1.5 → 2 → 2.5 → 3 → 4 of design 4.1 (ADR-6): nothing lands before step 2. */
   async function postCommand(cmd: Extract<RoomCommand, { type: 'post' }>): Promise<PostResult> {
     const room = toRoom_(requireRoom(cmd.roomId))
     if (cmd.text.length > LIMITS.postTextMax) throw new BotRoomsError('TextTooLong', `${cmd.text.length} > ${LIMITS.postTextMax}`)
@@ -448,12 +450,16 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       turns.releasePending(resolved.botIds.length)
       throw error
     }
+    // 2.5. Only explicitly addressed bots get an item. Its made event never wakes them twice.
+    const items = services_().items
+    const created = resolved.addressed ? await items.placeholdersFor(post, resolved.botIds) : []
     // 3. one reserve for the whole audience (preReserved: no second add, I17).
     let reserved: Awaited<ReturnType<TurnsFacade['reserve']>>
     try {
       reserved = await turns.reserve({ kind: 'post', roomId: room.id, postId: post.id }, resolved.botIds, snapshots, { preReserved: true })
     } catch (error) {
       turns.releasePending(resolved.botIds.length)
+      if (created.length) await items.reclaimPlaceholders(post.id, created)
       if (resolved.botIds.length > 0) {
         await appendSystem(room.id, '未唤醒任何成员，请重新 @')
       }
@@ -463,6 +469,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     // 4. delivery is the scheduler's; the reservation becomes the FIFO slot.
     await turns.pushFifo(reserved)
     log('post.accepted', { postId: post.id, audience: resolved.botIds })
+    if (created.length) void items.summarize(post.id)
     return {
       post,
       audience: resolved.botIds,
@@ -647,6 +654,7 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const plan = await svc.handoff.plan(reply, turn)
     if (plan.targets.length === 0) {
       await svc.handoff.commit(turnOpId, [])
+      if (turn.trigger.kind === 'post') await svc.items.syncTurn({ ...turn, handoffEvaluated: true }, reply)
       return
     }
     try {
@@ -665,6 +673,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     }
     // Mails first (commit), then delivery: the target's turn body reads the mail facts (4.1 step 4).
     await svc.handoff.commit(turnOpId, plan.targets.map((target) => target.botId))
+    // The mail is committed. Neither a binding read nor a link write may undo delivery (F5).
+    await linkHandoffs(svc, turn, plan.mails, log).catch(() => log('item.linkFailed', { turnOpId, error: 'binding' }))
     await pushReservedHandoffTargets(turn, plan, reply.id)
     const names = plan.targets.map((target) => deps.bots.get(target.botId)?.name ?? target.botId)
     // A hand-off to exactly one bot names its target's turn, so quoting 「已交接给 X」 reaches X (2026-12-18).
@@ -1006,6 +1016,19 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
               .catch((error: unknown) => { console.error(`bot-rooms.rooms: cancelling a stale question card ${post.id} failed: ${String(error)}`) })
           }
         }
+      }
+    },
+
+    async recoverItemProgress() {
+      // Reconcile existing rows only. Never recreate a reclaimed item or infer success from turn.state alone.
+      const { items, turns } = services_()
+      for (const item of items.list()) {
+        if (!item.sourcePostId || item.status === 'done' || item.status === 'canceled') continue
+        const op = operationIdFor({ kind: 'post', postId: item.sourcePostId, roomId: item.roomId }, item.ownerId)
+        const turn = turns.get(op)
+        if (!turn) continue
+        const replyId = replyOf.get(op)
+        await items.syncTurn(turn, replyId ? deps.posts.get(replyId) : undefined)
       }
     },
 

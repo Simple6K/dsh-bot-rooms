@@ -107,4 +107,10 @@ const client: UserConfig = {
   },
 }
 
-export default defineConfig([host, client])
+// Standalone offline rollback entry. A separate build avoids shared chunks in the host plugin.
+const rollback: UserConfig = {
+  name: `${id}/rollback`, entry: { rollback: 'host/storage/rollback.ts' },
+  outDir: 'lib', platform: 'node', target: 'node24', format: 'esm', clean: false, dts: false,
+  deps: host.deps!, outExtensions: () => ({ js: '.js' }),
+}
+export default defineConfig([host, client, rollback])

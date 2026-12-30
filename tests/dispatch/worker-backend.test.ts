@@ -6,6 +6,7 @@
  * the cli-acp worker (process on the worktree, CLI contract in the prompt, `onStatus` idle after
  * its turn). The bot session path is covered for the two scope mounts (tools + home skills).
  */
+import { TASK_ITEMS_RULE } from '../../host/backends/itemRule.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -177,6 +178,7 @@ describe('dsh-agent worker session', () => {
     assert.equal((bindings[0]!.binding as { sessionId: string; workerDispatchId: string }).workerDispatchId, 'disp_1')
     assert.equal((bindings[0]!.binding as { sessionId: string }).sessionId, creates[0]!.sessionId)
     assert.equal(bindings[0]!.scope, contexts[0], 'the tools went into the worker agent scope')
+    assert.ok(!contexts[0]!.sections.some(s => s.text.includes(TASK_ITEMS_RULE)))
     const section = contexts[0]!.sections[0]!
     assert.equal(section.name, 'bot-rooms:worker:disp_1')
     assert.equal(section.order, 'after:DEPLOYMENT_PERSONA_PREFIX')
@@ -367,6 +369,8 @@ describe('dsh-agent worker session', () => {
     void session
     assert.deepEqual(mounts.map((mount) => [mount.scope === contexts[0], mount.botId]), [[true, bot.id]])
     assert.equal(contexts[0]!.sections[0]!.name, `bot-rooms:persona:${bot.id}`)
+    assert.equal(contexts[0]!.sections[1]?.name, `bot-rooms:task-items:${bot.id}`)
+    assert.equal(contexts[0]!.sections[1]?.text, TASK_ITEMS_RULE)
   })
 
   it('design 010 S3: a worker\'s scope gets bot-rooms_worker_prev_round (no parameters — the dispatch is the binding) and never the follow-up tool; a bot session the reverse', async (t) => {

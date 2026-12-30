@@ -11,6 +11,7 @@ import { sessionKey } from '../session-key.ts'
 import { createCodexClient } from './client.ts'
 
 export interface CodexOptions {
+  readonly itemsAutoCreate?: boolean | undefined
   readonly spawn?: SpawnLike | undefined
   readonly dispatch?: CliDispatcher | undefined
   readonly knownSession?: ((botId: string, roomId: string | undefined) => string | undefined) | undefined
@@ -83,7 +84,7 @@ export function createCodexBackend(options: CodexOptions): BotBackend & Disposab
     }
     const client = createCodexClient(child, {
       cwd, model, instructions: instructions.join('\n\n'), sink, botId: bot.id, roomId: worker?.roomId ?? roomId,
-      dispatchId: worker?.dispatchId, turnOpId: fork?.turnOpId, dispatch: options.dispatch, isAllowed: options.isAllowed,
+      itemsAutoCreate: options.itemsAutoCreate, dispatchId: worker?.dispatchId, turnOpId: fork?.turnOpId, dispatch: options.dispatch, isAllowed: options.isAllowed,
       log, handshakeMs: options.handshakeMs ?? 30_000,
     })
     line.client = client

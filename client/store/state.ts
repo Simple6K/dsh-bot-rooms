@@ -62,6 +62,7 @@ export interface ExpandedClear {
  * a fresh `[]` per read crashed the whole `main` slot with React #185 on the real dsh the first
  * time a room without posts was opened.
  */
+export const NO_ITEMS: readonly ItemDto[] = Object.freeze([])
 export const NO_POSTS: readonly PostDto[] = Object.freeze([])
 
 /** The same rule for the dispatch list of the selected room: one frozen empty array, never a fresh `[]` per read. */

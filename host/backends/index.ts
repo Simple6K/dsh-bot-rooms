@@ -166,6 +166,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
   const defaultFallbackCwd = (bot: BotBackendInput['bot']): string => dataPath('dsh-bot-rooms', 'cwd', bot.id)
   const cliAcpBackend = (): ReturnType<typeof createCliAcpBackend> => {
     cliAcp ??= createCliAcpBackend({
+      itemsAutoCreate: options.itemsAutoCreate,
       spawn: options.cliAcp?.spawn,
       env: options.cliAcp?.env,
       cliPath: options.cliAcp?.cliPath,
@@ -185,6 +186,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
   }
   const streamJsonBackend = (): ReturnType<typeof createClaudeStreamJsonBackend> => {
     streamJson ??= createClaudeStreamJsonBackend({
+      itemsAutoCreate: options.itemsAutoCreate,
       spawn: options.claudeStreamJson?.spawn,
       env: options.claudeStreamJson?.env,
       cliPath: options.claudeStreamJson?.cliPath,
@@ -218,6 +220,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     if (kind === 'codex') {
       if (cliEnabled) {
         codex ??= createCodexBackend({
+          itemsAutoCreate: options.itemsAutoCreate,
           ...options.codex, spawn: options.cliAcp?.spawn, fallbackCwd: options.cliAcp?.fallbackCwd ?? defaultFallbackCwd,
           readSoul: options.readSoul, readMemory: options.readMemory, isAllowed: options.isAllowed,
           workerRunMaxMs: options.workerRunMaxMs, log,

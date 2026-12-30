@@ -10,8 +10,8 @@
  *   progress       --dispatch-id <id> --text "<step>" [--state running|done|failed]
  *   worker-done    --dispatch-id <id> --subject "<summary>" --body "<details>" [--outcome failed]
  *   item-add       --bot-id <id> --room-id <roomId | exact room name> --title "<title>" [--description "<what it is about>"]
- *   item-update    --bot-id <id> --item-id <id> [--to <status>] [--note "<text>"] [--comment "<text>"] [--title "<t>"] [--description "<d>"]
- *   item-ask       --bot-id <id> --item-id <id> --questions '<json array of {prompt, options}>'
+ *   item-update    --bot-id <id> [--item-id <id>] [--to <status>] [--note "<text>"] [--comment "<text>"] [--title "<t>"] [--description "<d>"]
+ *   item-ask       --bot-id <id> [--item-id <id>] --questions '<json array of {prompt, options}>'
  *   memory-write   --bot-id <id> --text "<note>" [--op-key <key>]
  *   handoff-reply  --bot-id <id> --handoff-id <id> --accept <true|false> [--reason "<text>"]
  *   dispatch       --bot-id <id> --room-id <roomId | exact room name> --task "<complete task>" [--repo <path>] [--item-id <id>]
@@ -38,8 +38,9 @@ verbs:
   worker-done    --dispatch-id <id> --subject "<summary>" --body "<details>" [--outcome failed]
   prev-round     --dispatch-id <id>        (the previous round of a follow-up worker's task; null for a first round)
   item-add       --bot-id <id> --room-id <roomId | exact room name> --title "<title>" [--description "<what it is about>"]   (a work item you own, planned; the answer carries its id)
-  item-update    --bot-id <id> --item-id <id> [--to <status>] [--note "<text>"] [--comment "<text>"] [--title "<t>"] [--description "<d>"]
-  item-ask       --bot-id <id> --item-id <id> --questions '<json array of {prompt, options}>'
+  人 @ 交办的那一轮可省 --item-id。
+  item-update    --bot-id <id> [--item-id <id>] [--to <status>] [--note "<text>"] [--comment "<text>"] [--title "<t>"] [--description "<d>"]
+  item-ask       --bot-id <id> [--item-id <id>] --questions '<json array of {prompt, options}>'
   memory-write   --bot-id <id> --text "<note>" [--op-key <key>]
   handoff-reply  --bot-id <id> --handoff-id <id> --accept <true|false> [--reason "<text>"]
   dispatch       --bot-id <id> --room-id <roomId | exact room name> --task "<complete task>" [--repo <path>] [--item-id <id>]
@@ -107,7 +108,7 @@ export function bodyFor(verb, raw) {
       return { dispatchId: options.dispatchId, subject: options.subject, body: options.body, ...(options.outcome === undefined ? {} : { outcome: options.outcome }) }
     }
     case 'item-update': {
-      required(options, ['botId', 'itemId'])
+      required(options, ['botId'])
       const body = { botId: options.botId, itemId: options.itemId }
       for (const key of ['to', 'note', 'comment', 'title', 'description']) if (options[key] !== undefined) body[key] = options[key]
       return body
@@ -117,7 +118,7 @@ export function bodyFor(verb, raw) {
       return { botId: options.botId, roomId: options.roomId, title: options.title, ...(options.description === undefined ? {} : { description: options.description }) }
     }
     case 'item-ask': {
-      required(options, ['botId', 'itemId', 'questions'])
+      required(options, ['botId', 'questions'])
       let questions
       try {
         questions = JSON.parse(options.questions)

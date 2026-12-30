@@ -47,6 +47,7 @@ describe('quote reply (「引用 = 隐式 @」)', () => {
       const result = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '第二段展开讲讲', commandId: commandId(), replyToPostId: reply.id })
       assert.deepEqual(result.audience, [alice.id], 'the quoted bot is woken with no @ in the text')
       assert.deepEqual(result.paused, [])
+      assert.deepEqual(facade.items.list(room.id).filter(i => i.sourcePostId === result.post.id).map(i => i.ownerId), [alice.id])
       assert.deepEqual(result.post.replyTo, { postId: reply.id, botId: alice.id, name: 'Alice', excerpt: 'first answer' })
       assert.equal(result.post.author.kind, 'human')
 

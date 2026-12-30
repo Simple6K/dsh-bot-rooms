@@ -14,6 +14,7 @@ import type { PromptRequestInfo } from '../backends/claude-stream-json/index.ts'
 import { createBots } from '../bots/index.ts'
 import { createDispatch, type DispatchModule } from '../dispatch/index.ts'
 import { createHandoff, type HandoffModule } from '../handoff/index.ts'
+import { bindingOf } from '../items/binding.ts'
 import { createItems, type ItemsModule } from '../items/index.ts'
 import { createPosts } from '../posts/index.ts'
 import { createRooms, type RoomsModule } from '../rooms/index.ts'
@@ -65,6 +66,8 @@ export interface BackendRegistry {
 }
 
 export interface AppOptions {
+  readonly summary?: import('../items/summary.ts').TaskSummaryModel | undefined
+  readonly itemsAutoCreate?: boolean | undefined
   readonly now?: (() => number) | undefined
   readonly sleep?: Sleeper | undefined
   readonly log?: Log | undefined
@@ -248,7 +251,8 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
       await itemsRef.append(itemId, event, { kind: 'system' })
     },
     // Design 009 DW4: `dispatch.start`'s Orca guard reads the linked item (items is built right below; start is only called later).
-    itemOf: (itemId) => itemsRef?.get(itemId),
+    itemOf: (itemId) => itemsRef?.isDeleting(itemId) ? undefined : itemsRef?.get(itemId),
+    bindingOf: options.itemsAutoCreate === false ? undefined : (botId, roomId) => bindingOf(facade, botId, roomId, undefined, log),
     // Design 011 N12: a dispatch's default repo is the session's worktree root; no explicit repo may lie inside any session worktree.
     sessionWorktreeOf: (botId, roomId) => storage.backends.get(botId)?.sessions.find((entry) => entry.roomId === roomId)?.worktreePath,
     sessionWorktreesOf: () => storage.backends.list().flatMap((record) => record.sessions.flatMap((entry) => entry.worktreePath === undefined ? [] : [entry.worktreePath])),
@@ -264,6 +268,7 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
   dispatchRef = dispatch
 
   const items = createItems({
+    summary: options.summary, itemsAutoCreate: options.itemsAutoCreate,
     storage,
     bots,
     rooms,
@@ -275,6 +280,12 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     log,
   })
   itemsRef = items
+  // 'done' alone is too early. The room must persist the reply and decide hand-offs first.
+  const unsubscribeProgress = turns.subscribe((id, state) => {
+    if (!items.autoCreate || state === 'reserved' || state === 'done') return
+    const turn = turns.get(id)
+    if (turn?.trigger.kind === 'post') void items.syncTurn(turn)
+  })
 
   const approval = createApproval({ storage, enqueueSystem, retry })
 
@@ -418,15 +429,20 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
       // Index + I10 + stale approval cards first; the pending count is rebuilt by turns before any
       // handoff-eval reserves a turn (I17); the F34 handoff scan runs after the replay is queued.
       await rooms.recover()
+      // F18 immediately settles delivered turns, so retain their startup states for design 016 F1.
+      const startupTurns = options.itemsAutoCreate === false ? [] : turns.list()
       await turns.recover()
       await rooms.recoverHandoffs()
       await handoff.recover()
       await dispatch.recover()
+      await items.recoverPlaceholders(startupTurns).catch(() => log('item.recoveryFailed', {}))
+      if (items.autoCreate) await rooms.recoverItemProgress().catch(() => log('item.recoveryFailed', {}))
       await items.recover()
       items.start()
       log('app.recovered', {})
     },
     async dispose() {
+      unsubscribeProgress()
       items.stop()
       await dispatch.dispose()
       await turns.dispose()

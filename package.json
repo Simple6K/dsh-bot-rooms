@@ -11,6 +11,7 @@
   },
   "exports": {
     ".": "./lib/index.js",
+    "./auxiliary-slot": "./host/auxiliary-slot.mjs",
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
@@ -19,6 +20,9 @@
     "lib/index.js",
     "lib/client.js",
     "lib/prompt-server.mjs",
+    "lib/rollback.js",
+    "host/auxiliary-slot.mjs",
+    "scripts/strip-design-016.mjs",
     "lib/**/*.js.map",
     "bin/bot-rooms.mjs",
     "cordis.patch.yml"
@@ -53,6 +57,7 @@
     "zod": "4.6.6"
   },
   "peerDependencies": {
+    "@deepseek-ai/dsh-auxiliary-model": ">=0.2.2-rc.3 <0.5.0",
     "@deepseek-ai/cordis": "^4.1.0",
     "@deepseek-ai/dsh-brand": ">=0.2.2-rc.3 <0.5.0",
     "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.3 <0.5.0",
@@ -62,11 +67,15 @@
     "react-dom": "^19.3.1"
   },
   "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-auxiliary-model": {
+      "optional": true
+    },
     "dsh-better-sidebar": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-auxiliary-model": "0.4.0-rc.1",
     "@deepseek-ai/cordis": "4.3.0",
     "@deepseek-ai/dsh-agent": "0.4.0-rc.1",
     "@deepseek-ai/dsh-brand": "0.4.0-rc.1",

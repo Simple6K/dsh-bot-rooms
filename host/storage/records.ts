@@ -7,18 +7,21 @@
  */
 import { z } from 'zod'
 import {
-  AGENT_PERMISSION_MODES, APPROVAL_CARD_STATES, APPROVAL_DECISIONS, ASK_STATES, BACKEND_KINDS, DISPATCH_STATES, EXTERNAL_AGENT_KINDS,
-  ITEM_EVENT_KINDS, ITEM_STATUSES, MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS, QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES,
+  AGENT_PERMISSION_MODES, APPROVAL_CARD_STATES, APPROVAL_DECISIONS, BACKEND_KINDS, DISPATCH_STATES, EXTERNAL_AGENT_KINDS,
+  MAIL_STATES, PEER_MAIL_TYPES, POST_KINDS, QUESTION_CARD_STATES, REPLY_MODES, TURN_STATES,
   WORKER_CARD_STATES,
 } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import type {
-  Bot, BotItem, Card, Dispatch, ItemEvent, Post, Room, Turn,
+  Bot, Card, Dispatch, Post, Room, Turn,
 } from '../../shared/domain/types.ts'
 import { SAFE_KEY_RE } from './kv-adapter.ts'
-
-const id = z.string().min(1)
-const ms = z.number().int().nonnegative()
+import { id, ms, QuestionRecordSchema } from './records-primitives.ts'
+export { QuestionRecordSchema, type QuestionRecord } from './records-primitives.ts'
+export {
+  ItemLinkRecordSchema, ItemActorRecordSchema, ItemMailRecordSchema, ItemEventRecordSchema, ItemRecordSchema,
+  type ItemEventRecord, type ItemRecord, toItem, toItemEvent,
+} from './records-items.ts'
 
 /* ---------------------------------------------------------------------------------------------
  * permission settings (bot level, and a room's setting for one member)
@@ -103,16 +106,6 @@ const StepRecordSchema = z.object({
   text: z.string(),
   state: z.enum(['running', 'done', 'failed']).optional(),
 })
-
-export const QuestionRecordSchema = z.object({
-  prompt: z.string(),
-  options: z.array(z.string()),
-  multi: z.boolean().optional(),
-  recommended: z.number().int().nonnegative().optional(),
-  descriptions: z.array(z.string()).optional(),
-  header: z.string().optional(),
-})
-export type QuestionRecord = z.infer<typeof QuestionRecordSchema>
 
 export const CardRecordSchema = z.discriminatedUnion('type', [
   z.object({
@@ -295,74 +288,6 @@ export const MailRecordSchema = z.object({
 export type MailRecord = z.infer<typeof MailRecordSchema>
 
 /* ---------------------------------------------------------------------------------------------
- * items — item + append-only events in one record
- * ------------------------------------------------------------------------------------------- */
-export const ItemLinkRecordSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('dispatch'),
-    ref: id,
-    title: z.string().optional(),
-    state: z.enum(['working', 'completed', 'failed', 'stopped', 'unknown', 'missing']),
-  }),
-  z.object({ type: z.literal('pr'), ref: id, url: z.string().optional() }),
-  z.object({ type: z.literal('url'), ref: z.string() }),
-  z.object({ type: z.literal('file'), ref: z.string() }),
-])
-
-export const ItemActorRecordSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('bot'), botId: id }),
-  z.object({ kind: z.literal('human') }),
-  z.object({ kind: z.literal('system') }),
-])
-
-export const ItemMailRecordSchema = z.object({
-  state: z.enum(MAIL_STATES),
-  attempts: z.number().int().nonnegative(),
-  nextAt: ms.optional(),
-})
-
-export const ItemEventRecordSchema = z.object({
-  id,
-  kind: z.enum(ITEM_EVENT_KINDS),
-  actor: ItemActorRecordSchema,
-  data: z.record(z.string(), z.unknown()),
-  at: ms,
-  /** `null` for events that never wake the owner (ADR-8). */
-  mail: ItemMailRecordSchema.nullable(),
-})
-export type ItemEventRecord = z.infer<typeof ItemEventRecordSchema>
-
-export const ItemRecordSchema = z.object({
-  id,
-  /** Human-facing item number, unique within the room; allocated by host/items. */
-  number: z.number().int().positive(),
-  roomId: id,
-  ownerId: id,
-  ownerName: z.string(),
-  title: z.string(),
-  description: z.string().nullable(),
-  doneMeans: z.string().nullable(),
-  status: z.enum(ITEM_STATUSES),
-  links: z.array(ItemLinkRecordSchema),
-  /** `questions` is kept so a card write that was interrupted (`opening`) can be re-run at startup. */
-  ask: z.object({
-    state: z.enum(ASK_STATES),
-    questionPostId: id.optional(),
-    questions: z.array(QuestionRecordSchema).optional(),
-  }).optional(),
-  questionPostId: id.optional(),
-  version: z.number().int().nonnegative(),
-  lastEventId: id,
-  events: z.array(ItemEventRecordSchema),
-  createdAt: ms,
-  updatedAt: ms,
-  closedAt: ms.optional(),
-  /** Who closed it; a bot may not reopen what its human canceled (domain itemTransition). */
-  closedBy: ItemActorRecordSchema.optional(),
-})
-export type ItemRecord = z.infer<typeof ItemRecordSchema>
-
-/* ---------------------------------------------------------------------------------------------
  * dispatches
  * ------------------------------------------------------------------------------------------- */
 export const DispatchRecordSchema = z.object({
@@ -485,23 +410,6 @@ export function toTurn(record: TurnRecord): Turn {
     handedTo: record.handedTo,
     depth: record.depth,
   }
-}
-
-export function toItem(record: ItemRecord): BotItem {
-  return {
-    id: record.id,
-    roomId: record.roomId,
-    ownerId: record.ownerId,
-    title: record.title,
-    status: record.status,
-    links: record.links,
-    ask: record.ask,
-    version: record.version,
-  }
-}
-
-export function toItemEvent(record: ItemEventRecord): ItemEvent {
-  return { ...record, mail: record.mail === null ? null : { ...record.mail, nextAt: record.mail.nextAt } }
 }
 
 export function toDispatch(record: DispatchRecord): Dispatch {

@@ -71,7 +71,7 @@
 
 | # | 不变量 | 守卫 |
 |---|---|---|
-| N1 | 清空不删任何记录（帖子 / 回合 / 工单 / 邮件 / 派工 / 设置 / 成员 / SOUL·MEMORY）；I1 的 seq 连续性保持 | app 测试：清空前后 `posts.all` 长度、items / dispatches / turns 行数不变，下一帖 seq = 清空点 + 1 |
+| N1 | 清空不删任何记录（帖子 / 回合 / 工单 / 邮件 / 派工 / 设置 / 成员 / SOUL·MEMORY）；I1 的 seq 连续性保持。016 D18 的占位工单也保留，清空不会取消它 | app 测试：清空前后 `posts.all` 长度、items / dispatches / turns 行数不变，下一帖 seq = 清空点 + 1 |
 | N2 | 清空点提交之后 reserve / retry 的回合，`context` 只含 `seq > clearPoint.seq` 的行（seen 自然为 -1） | `tests/app/clear-history.test.ts`（「a post after the point reserves a turn whose catch-up holds nothing from before it」「quoting a pre-clear bot reply … the catch-up holds only the post-clear lines」「a bot with no reply after the point gets every line after it」）；`tests/domain/catch-up.test.ts` 那一条只是形状示意、去掉过滤不会红（S4） |
 | N3 | 清空命令返回后，本房间每个成员的会话已关、行内条目已删；下一轮 open 不带旧 session id——**包括清空时仍在 `backend.open` 里的那个**（§4.2；stream-json 的「行内条目」依赖「被 abort 的投递不吐 init 帧」，见 §4.2） | `tests/turns/remove-room-bot.test.ts` 旁新增用例；`tests/backends` 一条 |
 | N4 | 清空前后按 id 找帖的路径（审批 / 提问 / 派工卡 patch、引用、交接、重试）全部照常 | 具名守卫：`tests/app/clear-history.test.ts` 的「replyOf survives the clear …」（交接评估在清空后照跑）、「quoting a pre-clear bot reply …」（引用）、「F13: retry of a turn triggered before the point …」（重试守卫）；审批 / 提问卡按 id patch 由 `tests/app/clear-history.test.ts` 第一条（清空后卡仍可答）与 `tests/app/approval-*.test.ts` 的按 id 路径覆盖——原文「既有测试不动即证」无具名，作废 |
@@ -278,7 +278,7 @@ storage.posts.all(roomId).filter((post) => post.author.kind !== 'bot' && (clearP
 | 1 | Orca 式：不删任何东西；房间得到一个清空点（分割线「聊天记录已清空 · 时间」）；之前的消息默认折叠成「以上 N 条，点击展开」，点击展开 |
 | 2 | bot 在**本房间**的对话上下文重置：CLI 会话关闭、存的 session id 忘掉，下一轮新会话（设计 003 的每 (bot, 房间) 会话） |
 | 3 | 补课只覆盖清空点之后的帖子 |
-| 4 | 工单与派工记录原地不动（它们的卡是帖子，这正是帖子不删的原因）；房间设置、成员、SOUL / MEMORY 不动 |
+| 4 | 工单与派工记录原地不动（它们的卡是帖子，这正是帖子不删的原因）。人可在右栏取消仍开放的自动工单，来源跳转先展开清空折叠（016 D18）；房间设置、成员、SOUL / MEMORY 不动 |
 | 5 | 入口：「设置」页签底部的按钮，确认层像「删除房间」 |
 | 6 | 运行中的回合先取消（像删房间那样）；seq 继续编号、永不重置 |
 | 7 | 砍掉：破坏性的「删除清空点之前的一切」、撤销 |

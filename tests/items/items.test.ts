@@ -26,6 +26,8 @@ describe('items (S5)', () => {
       const { alice, room } = await setup(h)
       h.backend.script = () => 'on it'
       const item = await facade.items.create({ roomId: room.id, ownerBotId: alice.id, title: 'Write the report', actor: human })
+      assert.equal(item.titleSource, 'first-line')
+      assert.equal('sourcePostId' in item, false)
       await waitFor(() => facade.turns.list(room.id), (turns) => turns.length === 1 && turns[0]!.state === 'done', 'wake turn done')
       const turn = facade.turns.list(room.id)[0]!
       assert.equal(turn.trigger.kind, 'wake')

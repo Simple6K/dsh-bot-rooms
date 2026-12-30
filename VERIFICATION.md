@@ -1112,3 +1112,52 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - 临时 Chrome 配置下操作 AgentFields，选择 Codex、填入 ChatGPT.app 内置启动路径、切回 Claude Code，命令随之恢复为 claude。
 - CC Switch 共用配置核验。以房间使用的启动脚本启动 app-server，account/read 返回无需 OpenAI 登录。临时空线程的模型、提供方和推理强度与本机配置一致，配置的本地端口有服务监听。没有发起推理请求。
 - 待真机验证。⌘Q 重开 DeepSeek Harness，创建 Codex Bot，加入房间，发送两次消息验证上下文，再试命令审批和派工。本轮没有调用线上模型。
+
+## 设计 016 · 人交办的任务自动成单（2026-12-29）
+
+在隔离的临时 `DSH_HOME` 内验证。Node 26.14，pnpm 10.34.3，dsh 0.4.0-rc.1 的本机包。先构建，宿主入口测试和离线脚本使用构建产物。以下全量命令覆盖 S3 和 S4 的目录，未调用真实模型或真实 CLI 后端。
+
+```sh
+export DSH_HOME="$(mktemp -d)"
+perl -e 'alarm 120; exec @ARGV' -- pnpm typecheck
+perl -e 'alarm 120; exec @ARGV' -- pnpm build
+perl -e 'alarm 120; exec @ARGV' -- node --test tests/domain tests/protocol tests/storage tests/items tests/client-infra
+perl -e 'alarm 180; exec @ARGV' -- node --test tests/items tests/app tests/scaffold tests/storage
+perl -e 'alarm 300; exec @ARGV' -- node --test tests/api tests/app tests/backends tests/bots tests/cli-acp tests/client-infra tests/dispatch tests/domain tests/handoff tests/items tests/posts tests/protocol tests/scaffold tests/storage tests/tools tests/turns
+git diff --check
+```
+
+类型检查、三个构建入口和空白检查通过。两组定向回归分别为 453/453、156/156。最终全量 148 个套件、1178/1178 通过，无跳过，约 30 秒。HTTP 测试需本机回环监听。另在临时源码副本逐个引入 29 个变异，均被对应测试检出，未把变异留在项目里。
+
+### 设计 016 · S1
+
+- 验证旧行默认值、DTO 缺键、交接链接往返、owner 与房间、三跳上限、防环、wake 和歧义，以及八种总结解析错误。手建单经 CLI dispatcher 的 `item-add` 和工具 `item_show` 往返。CLI 无 `item-show` 动词，保持原动词表。
+- 11 个变异分别涉及协议枚举、DTO 交接成员与缺省、存储默认值与交接成员、toItem 输出、owner 过滤、深度、绑定去重、围栏与 missingBot。
+
+### 设计 016 · S2
+
+- 断言预留前已建两单、未重复唤醒、回复模式默认受众不建、暂停与禁用、引用、500 张上限、预留失败回收、清空保留、启动补扫。F18 会结算 delivered，因此用恢复前快照。删除两张自动单后重启测试宿主，补回两张，结束和隐式受众的帖子未补。
+- 可控模型覆盖拆题、非任务、坏响应、不可用、超时、单张写失败、迟到结果和取消。真实 SDK 的 bindSlot、prepareCall 调用约定和 BlockAssembler 通过本地服务假件验证，含缺少 finish 帧。缺可选依赖时设置行代理可加载。
+- 11 个变异覆盖 made 邮标、回收条件、编辑优先、终态、补扫、预留失败清理、总结去重、缺结束帧、上限边界、删除期间迟到写入和准备派工时的回收保护。
+
+### 设计 016 · S3
+
+- 在一次性目录使用真实 JsonStorageBackend、DomainFacility 和项目组合根，bot 回复、git 与 worker 使用假件。@Ada @Bob 后核对资源，工具派工省 id，运行中取消被拒，CLI 更新、交接、手建单和人的取消通过。CLI 路由测试另经 bin 验证省略、分叉和错误文案。
+- 隔离数据上执行 `node scripts/strip-design-016.mjs` 预览，再执行 `--apply`，1 行 1 条链接变为 0，再执行无改动。上一版插件成功启动，`/state` 仍含 3 张单。测试还核对两种 JSON 存储信封、未知字段及事件不变。
+- 3 个变异覆盖交接链接去重、CLI 必填 id、派工漏填绑定 id。
+
+### 设计 016 · S4
+
+- 回归覆盖四种提示面、worker 隔离、列表更新、双语文案、分组和取消命令。4 个变异覆盖取消门控改用 titleSource、升序排列、强制取消和移除 CLI 规则。
+- 隔离 Chrome 使用真实 Stream、ItemsTab、ToastProvider 和 dsh UI 组件，输入取自上述宿主快照。测试 store 校验命令并模拟首次拒绝，再应用实际取消后的快照。实点通过，涵盖工单 ×2、两行分组与折叠、跳转高亮、清空后展开、未加载来源提示、交接 → Bob、拒绝后按钮恢复、取消后 toast 与行变暗、手建单不成组且无取消。样式由浏览器验证，未加载完整桌面主题。
+
+### 真实环境待验
+
+- 宿主变更需 ⌘Q 退出再重开 dsh，确认「设置 → 模型 → 插件」出现机器人房间任务总结，检查成员提示和 CLI 可省 id 说明。客户端单独刷新可用 ⌘R。
+- 经用户同意后仅用一条 @ 两个成员的帖子观察真实模型能否分别拆题，再核对分组、跳转、交接、取消和手建单。没有运行 `tests/real`，没有修改日常使用的 dsh 数据。
+- 关闭 `items.autoCreate` 可停用自动流程。降级须先停机、备份目标 DSH_HOME，用当前版本脚本预览、执行、再次预览为零，才启动旧插件。
+
+### 设计 016 · 直接交付后仍显示待开始（2026-12-29）
+
+- 复核反馈对应的单，回合已完成且无交接，存在 Bot 消息，工单仅有 made。只读提取最小相关记录，替换回复正文，去除上下文与运行参数，使用一次性 DSH_HOME、真实 JSON 存储和新构建的插件连续启动两次。首次 /state 即为 done，第二次仍只有创建和系统完成两条事件，邮标为空。Chrome 加载该快照，验证来源 #1、已完成、无取消按钮且开放计数归零。实际桌面进程未重启，原数据未写入。
+- `tests/app/item-progress.test.ts` 覆盖排队、投递、直接回复、重启校正、失败重试、空答复、提问和显式状态。补测辅助模型迟到、交接、活动派工。运行 `perl -e 'alarm 60; exec @ARGV' -- node --test tests/app/item-progress.test.ts tests/app/placeholder-summary.test.ts tests/handoff tests/dispatch/dispatch.test.ts`，79/79 通过。类型检查、构建、隔离回滚与 Chrome 交互通过。使用上面的 16 目录全量命令复测，1186/1186 通过，148 个套件，无跳过。

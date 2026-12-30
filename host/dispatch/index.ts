@@ -60,6 +60,7 @@ export interface DispatchDeps {
    * face for the CLI too). Late-bound like `noteItem`; the owner must be the dispatching bot because a failed worker's
    * event owes no mail — only its receipt turn wakes the bot.
    */
+  readonly bindingOf?: ((botId: string, roomId: string) => import('../../shared/domain/index.ts').ItemBinding) | undefined
   readonly itemOf: (itemId: string) => { readonly ownerId: string; readonly roomId: string } | undefined
   /** F12 budget; default `LIMITS.workerRunMaxMs` (tests inject a short one). */
   readonly workerRunMaxMs?: number | undefined
@@ -156,6 +157,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
    * and 8 global. Released when the record exists (running or failed) or the start gave up.
    */
   const reservedSlots = new Map<string, string>()
+  // A new worker already blocks reclamation and cancellation while git prepares its worktree.
+  const pendingItems = new Map<string, string>()
   /**
    * Design 010 L13 (c): per dispatch, a promise settled with the session once it is registered, and rejected only after a
    * stray session was cancelled or the record failed open. Set in the same synchronous step as the record's creation, so a
@@ -551,6 +554,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       }
       // Design 009 DW4 (the tool path's Orca rule, `host/tools/botTools.ts`, now for every caller): a failed worker's item
       // event owes no mail, so the item's owner must be the bot the receipt turn goes to; an item of another room is a wrong argument.
+      const binding = input.itemId === undefined ? deps.bindingOf?.(botId, input.roomId) : undefined
+      if (binding?.kind === 'item') input = { ...input, itemId: binding.itemId }
       if (input.itemId !== undefined) {
         const item = deps.itemOf(input.itemId)
         if (item === undefined) throw new BotRoomsError('ItemNotFound', input.itemId)
@@ -563,6 +568,8 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
       if (live.length + reservedSlots.size >= LIMITS.workersGlobalMax) throw new BotRoomsError('TooManyWorkers', `global >= ${LIMITS.workersGlobalMax}`)
       if (deps.worktree === undefined) throw new BotRoomsError('WorktreeFailed', 'no git worktree backend is configured')
       const id = newId('disp')
+      if (binding && binding.kind !== 'item') log('dispatch.linkSkipped', { dispatchId: id, reason: binding.kind })
+      if (input.itemId !== undefined) pendingItems.set(id, input.itemId)
       const branch = `bot-rooms/${id}`
       // The pool slot is taken in memory before the first await; the record only counts once it exists.
       reservedSlots.set(id, botId)
@@ -592,6 +599,7 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
         }
         throw error
       } finally {
+        pendingItems.delete(id)
         reservedSlots.delete(id)
       }
     },
@@ -642,11 +650,13 @@ export function createDispatch(deps: DispatchDeps): DispatchModule {
     },
 
     openWorkOf(itemId) {
-      return {
-        workers: table.list()
-          .filter((record) => record.itemId === itemId && (record.state === 'running' || record.state === 'unknown'))
-          .map((record) => ({ dispatchId: record.id, state: record.state === 'running' ? 'working' as const : 'unknown' as const })),
+      const workers: Array<OpenWork['workers'][number]> = table.list()
+        .filter(record => record.itemId === itemId && (record.state === 'running' || record.state === 'unknown'))
+        .map(record => ({ dispatchId: record.id, state: record.state === 'running' ? 'working' : 'unknown' }))
+      for (const [dispatchId, pending] of pendingItems) {
+        if (pending === itemId && !table.has(dispatchId)) workers.push({ dispatchId, state: 'working' })
       }
+      return { workers }
     },
 
     async cancel(dispatchId, reason) {
