@@ -95,9 +95,10 @@ test('the 「生效」 line names the source, then what it holds; only the two C
     permissionSourceLine({ kind: 'settings', from: 'room', mode: 'plan', allow: ['Edit'] }, t),
     'members.permEffective.room · editor.permissionSummaryMode:mode=plan · editor.permissionSummaryAllow:count=1',
   )
-  assert.deepEqual([...PERMISSION_SETTINGS_KINDS], ['claude-code', 'ccb-dev'])
+  assert.deepEqual([...PERMISSION_SETTINGS_KINDS], ['claude-code', 'ccb-dev', 'antigravity'])
   assert.equal(permissionAppliesTo('claude-code'), true)
   assert.equal(permissionAppliesTo('ccb-dev'), true)
+  assert.equal(permissionAppliesTo('antigravity'), true)
   assert.equal(permissionAppliesTo('dsh-agent'), false)
   assert.equal(permissionAppliesTo('cli-acp'), false, 'storable, not sent')
 })

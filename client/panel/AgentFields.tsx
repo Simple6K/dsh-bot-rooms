@@ -7,7 +7,7 @@
  */
 import type { ReactNode } from 'react'
 import type { BotRoomsTranslate } from '../locale.ts'
-import { CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
+import { ANTIGRAVITY_REFUSED_FLAGS, CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
 import { agentDraftOfKind, agentRefOf, AGENT_KIND_LIST, CHATGPT_MAC_CODEX, isAgentKind, isExternalAgentKind, type AgentDraft } from './agentDraft.ts'
 
 export function AgentFields(props: { readonly draft: AgentDraft; readonly onChange: (next: AgentDraft) => void; readonly t: BotRoomsTranslate }): ReactNode {
@@ -49,9 +49,11 @@ export function AgentFields(props: { readonly draft: AgentDraft; readonly onChan
             placeholder={props.t('editor.args')}
             onChange={(event) => { props.onChange({ ...draft, argsText: event.target.value }) }}
           />
-          {/* S6: the host refuses these at save time; saying so here spares a person the error. */}
+          {/* S6 / 016: the host refuses these at save time; saying so here spares a person the error. */}
           {draft.kind === 'claude-code' || draft.kind === 'ccb-dev' ? (
             <div className="br-dim br-agent__args-hint" data-bot-rooms-agent-args-hint={draft.kind}>{props.t('editor.argsRefused', { flags: CLAUDE_STREAM_JSON_REFUSED_FLAGS.join(', ') })}</div>
+          ) : draft.kind === 'antigravity' ? (
+            <div className="br-dim br-agent__args-hint" data-bot-rooms-agent-args-hint={draft.kind}>{props.t('editor.antigravityArgsRefused', { flags: ANTIGRAVITY_REFUSED_FLAGS.join(', ') })}</div>
           ) : null}
           {agentRefOf(draft) === undefined ? <div className="br-hint br-hint--warn" data-bot-rooms-agent-reason="command">{props.t('editor.needCommand')}</div> : null}
         </>

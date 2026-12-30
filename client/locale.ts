@@ -44,7 +44,7 @@ export type BotRoomsLocaleKey =
   | 'editor.permissionBypassWarn' | 'editor.permissionAllow' | 'editor.permissionRuleInvalid' | 'editor.permissionTooMany' | 'editor.permissionInvalid'
   | 'editor.permissionSave' | 'editor.permissionClear' | 'editor.permissionCurrent' | 'editor.permissionSummaryMode' | 'editor.permissionSummaryAllow'
   | 'editor.paused' | 'editor.workingDirs' | 'editor.homeDir' | 'editor.saveProfile' | 'editor.soul' | 'editor.soulCount' | 'editor.saveSoul'
-  | 'editor.backend' | `editor.backend.${AgentKind}` | `editor.backendHint.${AgentKind}` | 'editor.backendUnavailable' | 'editor.codexMac' | 'editor.command' | 'editor.args' | 'editor.argsRefused' | 'editor.needCommand'
+  | 'editor.backend' | `editor.backend.${AgentKind}` | `editor.backendHint.${AgentKind}` | 'editor.backendUnavailable' | 'editor.codexMac' | 'editor.command' | 'editor.args' | 'editor.argsRefused' | 'editor.antigravityArgsRefused' | 'editor.needCommand'
   | `agent.${AgentKind}`
   | 'editor.memory' | 'editor.memoryHint' | 'editor.replaceMemory' | 'editor.skillImport' | 'editor.skillName' | 'editor.importSkill' | 'editor.openHint'
   | 'items.fromPost' | 'items.fromPostGroup' | 'items.fromPostUnloaded' | 'items.cancel' | 'items.cancelNote'
@@ -254,7 +254,7 @@ export const DICTIONARY = {
     'card.previousRoundJump': '跳到上一轮卡',
     'card.previousRoundSuperseded': '已被本轮修订接替；它已做的工作留在 worktree 里',
     'editor.permission': '权限',
-    'editor.permissionKindOnly': '当前仅 Claude Code / CCB Dev 生效',
+    'editor.permissionKindOnly': '当前仅 Antigravity / Claude Code / CCB Dev 生效',
     'editor.permissionUnset': '未设置：不下发任何权限，使用该 CLI 本地的权限配置',
     'editor.permissionMode': '权限模式',
     'editor.permissionMode.unset': '未设置',
@@ -277,6 +277,9 @@ export const DICTIONARY = {
     'editor.paused': '暂停（不进受众、不交接）',
     'editor.backend': '后端（只绑 agent，不选模型）',
     'editor.backend.dsh-agent': 'DSH 自带 agent',
+    'editor.backend.antigravity': 'Antigravity（本地 agy CLI，ACP）',
+    'editor.backendHint.antigravity': 'Antigravity：本地 agy acp（自动传 acp 子命令，参数留空即可；支持权限设置、审批卡与提问卡）',
+    'editor.antigravityArgsRefused': 'Antigravity 由适配器管理传输与权限，拒绝这些手写参数：{flags}',
     'editor.codexMac': '填入 ChatGPT.app 内置路径（macOS）',
     'editor.backend.codex': 'Codex（本地 Codex CLI）',
     'editor.backendHint.codex': '参数留空即可使用本机 Codex 配置（含 CC Switch）。如需指定模型，填 --model=模型名。使用工作区写入沙箱，按需审批。',
@@ -293,6 +296,7 @@ export const DICTIONARY = {
     'editor.argsRefused': 'Claude Code / CCB Dev 拒绝这些参数（它们会让 CLI 绕过房间的审批卡 / 提问卡）：{flags}',
     'editor.needCommand': '外部 agent 需要一个启动命令',
     'agent.dsh-agent': 'DSH 自带',
+    'agent.antigravity': 'Antigravity',
     'agent.codex': 'Codex',
     'agent.claude-code': 'Claude Code',
     'agent.ccb-dev': 'CCB Dev',
@@ -562,7 +566,7 @@ export const DICTIONARY = {
     'card.previousRoundJump': 'Jump to the previous round\'s card',
     'card.previousRoundSuperseded': 'Superseded by this revision; its work stays in the worktree',
     'editor.permission': 'Permissions',
-    'editor.permissionKindOnly': 'Currently applies to Claude Code / CCB Dev only',
+    'editor.permissionKindOnly': 'Currently applies to Antigravity / Claude Code / CCB Dev only',
     'editor.permissionUnset': 'Not set: nothing is sent; the CLI runs on its own local permission configuration',
     'editor.permissionMode': 'Permission mode',
     'editor.permissionMode.unset': 'Not set',
@@ -585,6 +589,9 @@ export const DICTIONARY = {
     'editor.paused': 'Paused (never in an audience, never handed off to)',
     'editor.backend': 'Backend (an agent binding, never a model)',
     'editor.backend.dsh-agent': 'DSH built-in agent',
+    'editor.backend.antigravity': 'Antigravity (local agy CLI, ACP)',
+    'editor.backendHint.antigravity': 'Antigravity: local agy acp (the adapter passes acp; leave arguments empty by default; supports permissions, approvals, and question cards)',
+    'editor.antigravityArgsRefused': 'Antigravity manages transport and permissions itself and refuses these arguments: {flags}',
     'editor.codexMac': 'Use ChatGPT.app path (macOS)',
     'editor.backend.codex': 'Codex (local Codex CLI)',
     'editor.backendHint.codex': 'Leave arguments empty to use your local Codex configuration, including CC Switch. To override the model, enter --model=NAME. Uses workspace-write with on-request approval.',
@@ -601,6 +608,7 @@ export const DICTIONARY = {
     'editor.argsRefused': 'Claude Code / CCB Dev refuse these arguments (they would make the CLI bypass the room\'s approval / question cards): {flags}',
     'editor.needCommand': 'An external agent needs a start command',
     'agent.dsh-agent': 'DSH built-in',
+    'agent.antigravity': 'Antigravity',
     'agent.codex': 'Codex',
     'agent.claude-code': 'Claude Code',
     'agent.ccb-dev': 'CCB Dev',

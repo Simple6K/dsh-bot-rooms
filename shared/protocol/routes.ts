@@ -59,3 +59,6 @@ export type CliVerb = (typeof CLI_VERBS)[number]
 export function cliRoutePath(verb: CliVerb): string {
   return `${CLI_PREFIX}/${verb}`
 }
+
+/** Session-scoped Streamable HTTP MCP endpoint for local external-agent sessions (design 016). */
+export const CLI_MCP_ROUTE = `${CLI_PREFIX}/mcp`

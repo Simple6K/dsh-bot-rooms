@@ -13,8 +13,8 @@ import { DICTIONARY, type BotRoomsTranslate } from '../../client/locale.ts'
 
 const t: BotRoomsTranslate = (key) => key
 
-test('the selector lists the five kinds in a fixed order — DSH 自带, Codex, Claude Code, CCB Dev, ACP CLI — and the wire union is the same set', () => {
-  assert.deepEqual([...AGENT_KIND_LIST], ['dsh-agent', 'codex', 'claude-code', 'ccb-dev', 'cli-acp'])
+test('the selector lists the six kinds in a fixed order — DSH 自带, Antigravity, Codex, Claude Code, CCB Dev, ACP CLI — and the wire union is the same set', () => {
+  assert.deepEqual([...AGENT_KIND_LIST], ['dsh-agent', 'antigravity', 'codex', 'claude-code', 'ccb-dev', 'cli-acp'])
   assert.deepEqual([...AGENT_KIND_LIST].sort(), [...AGENT_KINDS].sort())
   assert.equal(AGENT_KIND_LIST.length, new Set(AGENT_KIND_LIST).size)
   assert.ok(Object.isFrozen(AGENT_KIND_LIST))
@@ -56,6 +56,8 @@ test('I1 · Claude Code and CCB Dev are separate kinds: each round-trips as itse
 test('I1 · picking a kind pre-fills its own default: Claude Code → claude, CCB Dev → ccb-dev, ACP CLI → typed by hand; a hand-typed command survives a kind switch', () => {
   const codex = agentDraftOfKind('codex', { kind: 'claude-code', command: 'claude', argsText: '--verbose' })
   assert.deepEqual(codex, { kind: 'codex', command: 'codex', argsText: '' })
+  const agy = agentDraftOfKind('antigravity', { kind: 'cli-acp', command: '', argsText: 'acp' })
+  assert.deepEqual(agy, { kind: 'antigravity', command: 'agy', argsText: '' }, 'switching from cli-acp clears transport args like acp')
   assert.equal(agentDraftOfKind('claude-code', { ...codex, command: CHATGPT_MAC_CODEX }).command, 'claude')
   assert.deepEqual(agentRefOf(codex), { kind: 'codex', command: 'codex', args: [] })
   assert.deepEqual(agentDraftOfKind('claude-code', BUILTIN_AGENT), { kind: 'claude-code', command: 'claude', argsText: '' })
@@ -77,9 +79,10 @@ test('kind guards: the listed kinds and the external subset are typed predicates
   assert.equal(isAgentKind('unknown-cli'), false)
   assert.equal(isAgentKind(''), false)
   assert.equal(isExternalAgentKind('dsh-agent'), false)
-  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex'] as const) assert.equal(isExternalAgentKind(kind), true, kind)
+  for (const kind of ['cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'] as const) assert.equal(isExternalAgentKind(kind), true, kind)
   assert.equal(AGENT_DEFAULT_COMMANDS['claude-code'], 'claude')
   assert.equal(AGENT_DEFAULT_COMMANDS['ccb-dev'], 'ccb-dev')
+  assert.equal(AGENT_DEFAULT_COMMANDS.antigravity, 'agy')
 })
 
 test('I1 · the display name of a binding is the kind\'s own name (Claude Code / CCB Dev), one locale key per kind, present in both locales', () => {

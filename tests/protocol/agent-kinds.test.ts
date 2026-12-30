@@ -12,14 +12,15 @@ import { AGENT_DEFAULT_COMMANDS, AGENT_KINDS, BACKEND_KINDS, CLAUDE_STREAM_JSON_
 const commandId = 'cmd-0123456789'
 const bot = { id: 'b1', name: 'Ada', avatarColor: '#123456', homeDir: '/data/dsh-bot-rooms/bots/b1/', workingDirs: [], paused: false }
 
-test('the kinds: five agent kinds, four external ones sharing { kind, command, args }, two of them stream-json; every backend kind is an agent kind', () => {
-  assert.deepEqual([...AGENT_KINDS], ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex'])
-  assert.deepEqual([...EXTERNAL_AGENT_KINDS], ['cli-acp', 'claude-code', 'ccb-dev', 'codex'])
+test('the kinds: six agent kinds, five external ones sharing { kind, command, args }, two of them stream-json; every backend kind is an agent kind', () => {
+  assert.deepEqual([...AGENT_KINDS], ['dsh-agent', 'cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'])
+  assert.deepEqual([...EXTERNAL_AGENT_KINDS], ['cli-acp', 'claude-code', 'ccb-dev', 'codex', 'antigravity'])
   assert.deepEqual([...CLAUDE_STREAM_JSON_KINDS], ['claude-code', 'ccb-dev'])
   assert.deepEqual([...BACKEND_KINDS].sort(), [...AGENT_KINDS].sort())
   assert.equal(new Set(AGENT_KINDS).size, AGENT_KINDS.length, 'no duplicate kind')
   assert.equal(AGENT_DEFAULT_COMMANDS['claude-code'], 'claude')
   assert.equal(AGENT_DEFAULT_COMMANDS['ccb-dev'], 'ccb-dev')
+  assert.equal(AGENT_DEFAULT_COMMANDS.antigravity, 'agy')
 })
 
 test('AgentRefDto: each external kind parses with its own kind and defaults args to []; dsh-agent takes nothing else that survives', () => {
@@ -49,6 +50,7 @@ test('AgentRefDto rejects an unknown kind, a blank command, non-string args, and
 
 test('bot.create / bot.update carry each kind unchanged; the DTO reports the stored kind', () => {
   const refs = [
+    { kind: 'antigravity', command: 'agy', args: [] },
     { kind: 'codex', command: 'codex', args: [] },
     { kind: 'dsh-agent' }, { kind: 'cli-acp', command: 'ws', args: ['acp'] },
     { kind: 'claude-code', command: 'claude', args: [] }, { kind: 'ccb-dev', command: 'ccb-dev', args: ['--model', 'x'] },

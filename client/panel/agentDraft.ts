@@ -18,10 +18,10 @@ export interface AgentDraft {
 export const BUILTIN_AGENT: AgentDraft = Object.freeze({ kind: 'dsh-agent', command: '', argsText: '' })
 
 /**
- * The selector's order (product decision): DSH 自带, Codex, Claude Code, CCB Dev, ACP CLI. A kind added to
+ * The selector's order (product decision): DSH 自带, Antigravity, Codex, Claude Code, CCB Dev, ACP CLI. A kind added to
  * the enum without a row here turns `SelectorListsEveryAgentKind` into `never`.
  */
-const SELECTOR_ORDER = ['dsh-agent', 'codex', 'claude-code', 'ccb-dev', 'cli-acp'] as const
+const SELECTOR_ORDER = ['dsh-agent', 'antigravity', 'codex', 'claude-code', 'ccb-dev', 'cli-acp'] as const
 export type SelectorListsEveryAgentKind = [Exclude<AgentKind, (typeof SELECTOR_ORDER)[number]>] extends [never] ? true : never
 export const AGENT_KIND_LIST: readonly AgentKind[] = Object.freeze([...SELECTOR_ORDER])
 
@@ -48,13 +48,14 @@ function isPristineCommand(command: string, kind: ExternalAgentKind): boolean {
   return trimmed === '' || (trimmed !== AGENT_DEFAULT_COMMANDS[kind] && PREFILLED_COMMANDS.includes(trimmed))
 }
 
-/** The draft after a person picks `kind` in the selector: `claude-code` → `claude`, `ccb-dev` → `ccb-dev`, `cli-acp` → typed by hand. */
+/** The draft after a person picks `kind` in the selector: `antigravity` → `agy`, `claude-code` → `claude`, `ccb-dev` → `ccb-dev`, `cli-acp` → typed by hand. */
 export function agentDraftOfKind(kind: AgentRefDto['kind'], current: AgentDraft = BUILTIN_AGENT): AgentDraft {
   if (kind === 'dsh-agent') return BUILTIN_AGENT
+  const resetArgs = (kind === 'codex') !== (current.kind === 'codex') || (kind === 'antigravity') !== (current.kind === 'antigravity')
   return {
     kind,
     command: isPristineCommand(current.command, kind) ? AGENT_DEFAULT_COMMANDS[kind] : current.command,
-    argsText: (kind === 'codex') !== (current.kind === 'codex') ? '' : current.argsText,
+    argsText: resetArgs ? '' : current.argsText,
   }
 }
 

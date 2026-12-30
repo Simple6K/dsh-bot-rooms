@@ -6,7 +6,7 @@
  */
 import { codexModel } from '../../shared/domain/codex.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
-import { CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
+import { ANTIGRAVITY_REFUSED_FLAGS, CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
 import { AgentPermissionSettingsSchema } from '../../shared/protocol/permission.ts'
 import { exhaustive } from '../../shared/domain/protocol-mapping.ts'
@@ -57,6 +57,11 @@ export function refusedStreamJsonFlag(args: readonly string[]): string | undefin
   return args.find((arg) => CLAUDE_STREAM_JSON_REFUSED_FLAGS.includes(arg.includes('=') ? arg.slice(0, arg.indexOf('=')) as string : arg))
 }
 
+/** Transport and permission flags `antigravity` owns itself (`ANTIGRAVITY_REFUSED_FLAGS`), refused in both `--flag` and `--flag=value` forms. */
+export function refusedAntigravityFlag(args: readonly string[]): string | undefined {
+  return args.find((arg) => ANTIGRAVITY_REFUSED_FLAGS.includes(arg.includes('=') ? arg.slice(0, arg.indexOf('=')) as string : arg))
+}
+
 /**
  * The stored form of a binding. Every external kind keeps its own kind, command and a copied `args`
  * (an unknown kind never collapses into dsh-agent); the Facade is also called without the wire's zod
@@ -64,7 +69,7 @@ export function refusedStreamJsonFlag(args: readonly string[]): string | undefin
  */
 export function agentRecordOf(agent: AgentRef): BotRecord['agent'] {
   if (agent.kind === 'dsh-agent') return { kind: 'dsh-agent' }
-  if (agent.kind !== 'codex' && agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
+  if (agent.kind !== 'codex' && agent.kind !== 'antigravity' && agent.kind !== 'cli-acp' && agent.kind !== 'claude-code' && agent.kind !== 'ccb-dev') return exhaustive(agent.kind)
   const command = agent.command.trim()
   if (command === '') throw new BotRoomsError('invalidRequest', `agent kind '${agent.kind}' needs a start command`)
   if (!Array.isArray(agent.args) || agent.args.some((arg) => typeof arg !== 'string')) {
@@ -72,6 +77,12 @@ export function agentRecordOf(agent: AgentRef): BotRecord['agent'] {
   }
   if (agent.kind === 'codex') {
     try { codexModel(agent.args) } catch (error) { throw new BotRoomsError('invalidRequest', String(error)) }
+  }
+  if (agent.kind === 'antigravity') {
+    const refused = refusedAntigravityFlag(agent.args)
+    if (refused !== undefined) {
+      throw new BotRoomsError('invalidRequest', `agent kind 'antigravity' does not take ${refused}: the adapter owns the ACP transport and structured permission settings (refused: ${ANTIGRAVITY_REFUSED_FLAGS.join(', ')})`)
+    }
   }
   if (agent.kind === 'claude-code' || agent.kind === 'ccb-dev') {
     const refused = refusedStreamJsonFlag(agent.args)

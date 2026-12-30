@@ -1113,6 +1113,15 @@ Setup: isolated profile restarted (`DSH_BOT_ROOMS_DEBUG=1 dsh --profile bot-room
 - CC Switch 共用配置核验。以房间使用的启动脚本启动 app-server，account/read 返回无需 OpenAI 登录。临时空线程的模型、提供方和推理强度与本机配置一致，配置的本地端口有服务监听。没有发起推理请求。
 - 待真机验证。⌘Q 重开 DeepSeek Harness，创建 Codex Bot，加入房间，发送两次消息验证上下文，再试命令审批和派工。本轮没有调用线上模型。
 
+## 设计 016 · Antigravity 房间成员（2026-12-29）
+
+- `pnpm typecheck` 0 错误、`pnpm build`（`lib/client.js` + `lib/index.js`）通过，非真实全量 **1149 / 1149** 通过（覆盖协议枚举、三级权限设置适用范围、被拒旗标保存与 spawn 双重拦截、裸 `agy` 的 `$HOME/.local/bin/agy` 回退、每轮投递一进程生命周期、内置 `bot_rooms` / `bot_rooms_worker` MCP 免弹卡自动放行与外部 MCP `mcp:<Server>/<Tool>` 作用域、`session/set_mode` 与 `auto` 降级（PI-4）、`dontAsk`、`-32000` 未登录提示、`-32002` 会话丢失回退、跨进程 `session/fork`、worker 续轮回落及 `/dsh-bot-rooms/cli/mcp` 鉴权与 `room_ask_user` 提问卡回路）。
+- 真实 `agy acp`（`agy 1.6.2` / `Antigravity ACP Server 1.6.5`）端到端测试 `tests/real/antigravity.test.ts` **1 / 1 通过**（约 53 s）：
+  1. 首轮：`_meta.antigravity.systemPrompt.append` 人设生效，通过回环 Streamable HTTP MCP 调用 `room_memory_write` 写入 `MEMORY.md`（未触发任何终端审批卡），`sessionId` 持久化至 `backends` 表；
+  2. 次轮：`session/resume` 恢复同 `sessionId`，调用 `room_ask_user` 在房间生成选择题提问卡，经 `question-answer` 作答后模型收到所选项并结合首轮上下文回复；
+  3. 分叉：独立子进程调用 `session/fork` 继承前两轮对话历史回答刚选的选项，且不覆盖主线 `sessionId`，回合结束自动 `session/close`。
+- 桌面客户端真机验收（2026-12-29）：用户 ⌘Q 重开 DeepSeek Harness 后验收通过。
+
 ## 设计 016 · 人交办的任务自动成单（2026-12-29）
 
 在隔离的临时 `DSH_HOME` 内验证。Node 26.14，pnpm 10.34.3，dsh 0.4.0-rc.1 的本机包。先构建，宿主入口测试和离线脚本使用构建产物。以下全量命令覆盖 S3 和 S4 的目录，未调用真实模型或真实 CLI 后端。

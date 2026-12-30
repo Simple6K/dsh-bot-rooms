@@ -17,7 +17,7 @@ import { CLI_TOKEN_HEADER, type CliTokenFile } from '../../shared/protocol/cli.t
 import { CLI_PREFIX } from '../../shared/protocol/constants.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
-import { CLI_VERBS } from '../../shared/protocol/routes.ts'
+import { CLI_MCP_ROUTE, CLI_VERBS } from '../../shared/protocol/routes.ts'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { ApiRequest, ApiResponse } from '../../host/api/routes.ts'
 import { WorktreeFailed } from '../../host/ports.ts'
@@ -129,7 +129,7 @@ describe('host/cli routes', () => {
   it('registers every verb as an anonymous exact route under /dsh-bot-rooms/cli', () => {
     const logs: Array<{ readonly event: string; readonly data: Record<string, unknown> }> = []
     const { web, dispose } = registered(async () => undefined, logs)
-    assert.deepEqual([...web.routes.keys()].sort(), CLI_VERBS.map((verb) => `${CLI_PREFIX}/${verb}`).sort())
+    assert.deepEqual([...web.routes.keys()].sort(), [...CLI_VERBS.map((verb) => `${CLI_PREFIX}/${verb}`), CLI_MCP_ROUTE].sort())
     for (const route of web.routes.values()) assert.equal(route.auth, 'anonymous')
     dispose()
     assert.equal(web.routes.size, 0)

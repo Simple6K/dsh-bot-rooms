@@ -18,7 +18,7 @@ import { BotRoomsError, httpStatusOf } from '../../shared/protocol/errors.ts'
 import { roundOf } from '../../shared/domain/dispatch-lineage.ts'
 import { CLI_TOKEN_FILE, CLI_TOKEN_HEADER, parseCliRequest, type CliPromptReply } from '../../shared/protocol/cli.ts'
 import { CLI_PREFIX, LOG_PREFIX } from '../../shared/protocol/constants.ts'
-import { CLI_VERBS, type CliVerb } from '../../shared/protocol/routes.ts'
+import { CLI_MCP_ROUTE, CLI_VERBS, type CliVerb } from '../../shared/protocol/routes.ts'
 import type { Room } from '../../shared/domain/types.ts'
 import type { RoomsFacade } from '../facade.ts'
 import type { BotRoomsApp } from '../app/index.ts'
@@ -27,6 +27,7 @@ import { bindingOf } from '../items/binding.ts'
 import { itemToDto } from '../api/dto.ts'
 import { readBody, type ApiRequest, type ApiResponse } from '../api/routes.ts'
 import { resolveDshHome, type Env } from '../storage/dsh-home.ts'
+import { createMcpRouteHandler, type McpQuestionHandler } from './mcp.ts'
 
 export const CLI_LOG_PREFIX = `${LOG_PREFIX}cli.`
 
@@ -282,6 +283,8 @@ export interface CliRouteDeps {
   /** Subprocess tokens → identity; absent when no ACP backend runs (every call is the local user). */
   readonly resolveIdentity?: ((token: string) => CliIdentity | undefined) | undefined
   readonly dispatch: CliDispatcher
+  /** Design 016: `room_ask_user` calls arriving on `/dsh-bot-rooms/cli/mcp` for a live turn session. */
+  readonly onMcpQuestion?: McpQuestionHandler | undefined
   readonly log?: ((event: string, data: Record<string, unknown>) => void) | undefined
 }
 
@@ -344,7 +347,16 @@ export function registerCliRoutes(webServer: Pick<WebServer, 'register'>, deps: 
     }
   }) as WebRoute['handler']
 
-  const disposers = CLI_VERBS.map((verb) => webServer.register({ kind: 'exact', path: `${CLI_PREFIX}/${verb}`, auth: 'anonymous', handler: handler(verb) }))
+  const disposers = [
+    ...CLI_VERBS.map((verb) => webServer.register({ kind: 'exact', path: `${CLI_PREFIX}/${verb}`, auth: 'anonymous', handler: handler(verb) })),
+    webServer.register({
+      kind: 'exact', path: CLI_MCP_ROUTE, auth: 'anonymous',
+      handler: createMcpRouteHandler({
+        globalToken: deps.token, resolveIdentity: deps.resolveIdentity, dispatch: deps.dispatch,
+        onQuestion: deps.onMcpQuestion, log,
+      }),
+    }),
+  ]
   return () => {
     for (const dispose of disposers.reverse()) dispose()
   }

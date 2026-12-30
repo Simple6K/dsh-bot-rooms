@@ -18,6 +18,7 @@ import type { MemberPermission } from '../../shared/domain/types.ts'
 import { BackendOpenError, type BotBackend, type BotBackendInput, type DisposableBackend, type SessionRecorder, type WorkerInput, type WorkerSession } from '../ports.ts'
 import { dataPath } from '../storage/dsh-home.ts'
 import type { SkillFile } from '../storage/home.ts'
+import { createAntigravityBackend, type AntigravityBackendOptions } from './antigravity/index.ts'
 import { createClaudeStreamJsonBackend, type ClaudeStreamJsonLimits, type PromptRequestInfo } from './claude-stream-json/index.ts'
 import { createCliAcpBackend, type CliAcpLimits, type EnvSource, type Log as CliAcpLog, type SpawnLike } from './cli-acp/index.ts'
 import { createCodexBackend, type CodexOptions } from './codex/index.ts'
@@ -26,6 +27,7 @@ import { createGitWorktree } from './git/index.ts'
 import { causeOf, type SpawnIdentity } from './process.ts'
 import { createSkillsHome, type SkillsHome } from './skills-home/index.ts'
 import type { BackendRegistry, Log } from '../app/index.ts'
+import type { McpQuestionHandler } from '../cli/mcp.ts'
 
 export type { BackendRegistry }
 
@@ -106,6 +108,7 @@ export interface BackendsOptions extends Omit<DshAgentBackendOptions, 'ctx' | 'l
   readonly log?: Log | undefined
   readonly worktree?: Parameters<typeof createGitWorktree>[0] | undefined
   readonly codex?: Pick<CodexOptions, 'knownSession' | 'onSession' | 'dispatch'> | undefined
+  readonly antigravity?: (Pick<AntigravityBackendOptions, 'spawn' | 'env' | 'pathEnv' | 'mcpUrl' | 'knownSession' | 'onSession' | 'issueToken' | 'revokeToken' | 'fallbackCwd' | 'effectivePermission' | 'limits'> & { readonly enabled?: boolean | undefined }) | undefined
   readonly cliAcp?: CliAcpOptions | undefined
   readonly claudeStreamJson?: ClaudeStreamJsonOptions | undefined
   /** Home skills mount (`backends/skills-home`); absent → the dsh-agent adapter mounts nothing. */
@@ -148,15 +151,19 @@ export interface BackendsRegistry extends BackendRegistry {
   forgetRoomSession(botId: string, roomId: string): Promise<void>
   /** Design 011 §4.4 「换绑后端种类」: `disposeRoom` of the one adapter built for `kind` (`claude-code` / `ccb-dev` share theirs); never throws. */
   disposeRoomOfKind(kind: BackendKind, botId: string, roomId: string): Promise<void>
+  /** Design 016: question-card callback for `/dsh-bot-rooms/cli/mcp` `room_ask_user`. */
+  readonly askMcpQuestion?: McpQuestionHandler | undefined
 }
 
 export function createBackends(options: BackendsOptions): BackendsRegistry {
   const log = options.log ?? (() => undefined)
   let dshAgent: BotBackend | undefined
   const cliEnabled = options.cliAcp?.enabled !== false
+  const antigravityEnabled = (options.antigravity?.enabled ?? options.cliAcp?.enabled) !== false
   const streamJsonEnabled = options.claudeStreamJson?.enabled !== false
   let hasPending: (botId: string, roomId?: string | undefined) => boolean = () => false
   let codex: ReturnType<typeof createCodexBackend> | undefined
+  let antigravity: ReturnType<typeof createAntigravityBackend> | undefined
   let cliAcp: ReturnType<typeof createCliAcpBackend> | undefined
   let streamJson: ReturnType<typeof createClaudeStreamJsonBackend> | undefined
   const skills: SkillsHome | undefined = options.skillsHome === undefined
@@ -210,6 +217,27 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     })
     return streamJson
   }
+  const antigravityBackend = (): ReturnType<typeof createAntigravityBackend> => {
+    antigravity ??= createAntigravityBackend({
+      spawn: options.antigravity?.spawn ?? options.cliAcp?.spawn,
+      env: options.antigravity?.env,
+      pathEnv: options.antigravity?.pathEnv,
+      mcpUrl: options.antigravity?.mcpUrl,
+      knownSession: options.antigravity?.knownSession,
+      onSession: options.antigravity?.onSession,
+      issueToken: options.antigravity?.issueToken ?? options.cliAcp?.issueToken,
+      revokeToken: options.antigravity?.revokeToken ?? options.cliAcp?.revokeToken,
+      readSoul: options.readSoul,
+      readMemory: options.readMemory,
+      isAllowed: options.isAllowed,
+      effectivePermission: options.antigravity?.effectivePermission ?? options.effectivePermission,
+      fallbackCwd: options.antigravity?.fallbackCwd ?? options.cliAcp?.fallbackCwd ?? defaultFallbackCwd,
+      workerRunMaxMs: options.workerRunMaxMs,
+      limits: options.antigravity?.limits,
+      log: log as CliAcpLog,
+    })
+    return antigravity
+  }
   const backendFor = (bot: BotBackendInput['bot']): BotBackend | undefined => {
     const kind = bot.agent.kind
     if (kind === 'dsh-agent') {
@@ -227,6 +255,8 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
         })
         return codex
       }
+    } else if (kind === 'antigravity') {
+      if (antigravityEnabled) return antigravityBackend()
     } else if (kind === 'cli-acp') {
       if (cliEnabled) return cliAcpBackend()
     } else if (kind === 'claude-code' || kind === 'ccb-dev') {
@@ -244,6 +274,9 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     prompt: streamJsonEnabled
       ? (botId: string, request: PromptRequestInfo) => streamJsonBackend().prompt(botId, request)
       : async () => denyPrompt('the external CLI backends are disabled'),
+    askMcpQuestion: antigravityEnabled
+      ? (identity, request) => antigravityBackend().askQuestion(identity, request)
+      : async () => undefined,
     // Each adapter runs its own workers (design 3.5); the adapter is built lazily per bot kind.
     openWorker: async (input: BotBackendInput, worker: WorkerInput): Promise<WorkerSession> => {
       const backend = backendFor(input.bot)
@@ -260,6 +293,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
       const failures: unknown[] = []
       await (dshAgent as (BotBackend & Partial<DisposableBackend>) | undefined)?.dispose?.().catch((error: unknown) => { failures.push(error) })
       await codex?.dispose().catch((error: unknown) => { failures.push(error) })
+      await antigravity?.dispose().catch((error: unknown) => { failures.push(error) })
       await cliAcp?.dispose().catch((error: unknown) => { failures.push(error) })
       await (streamJson as (BotBackend & Partial<DisposableBackend>) | undefined)?.dispose?.().catch((error: unknown) => { failures.push(error) })
       if (failures.length === 1) throw failures[0]
@@ -267,7 +301,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     },
     async forgetBot(botId) {
       // Only a built adapter can own anything of the bot's; the kinds are routed per bot, so the one(s) that never served it hold nothing and are no-ops.
-      for (const adapter of [dshAgent, cliAcp, streamJson, codex]) {
+      for (const adapter of [dshAgent, cliAcp, streamJson, codex, antigravity]) {
         if (adapter?.disposeBot === undefined) continue
         try {
           await adapter.disposeBot(botId)
@@ -285,7 +319,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     },
     async disposeRoom(botId, roomId) {
       // The same rule as `forgetBot`: only a built adapter can hold the session; a throwing adapter does not stop the others.
-      for (const adapter of [dshAgent, cliAcp, streamJson, codex]) {
+      for (const adapter of [dshAgent, cliAcp, streamJson, codex, antigravity]) {
         if (adapter?.disposeRoom === undefined) continue
         try {
           await adapter.disposeRoom(botId, roomId)
@@ -302,7 +336,7 @@ export function createBackends(options: BackendsOptions): BackendsRegistry {
     },
     async disposeRoomOfKind(kind, botId, roomId) {
       // Only the adapter built for that kind can hold the session; one never built holds nothing.
-      const adapter = kind === 'dsh-agent' ? dshAgent : kind === 'codex' ? codex : kind === 'cli-acp' ? cliAcp : kind === 'claude-code' || kind === 'ccb-dev' ? streamJson : undefined
+      const adapter = kind === 'dsh-agent' ? dshAgent : kind === 'codex' ? codex : kind === 'antigravity' ? antigravity : kind === 'cli-acp' ? cliAcp : kind === 'claude-code' || kind === 'ccb-dev' ? streamJson : undefined
       if (adapter?.disposeRoom === undefined) return
       try {
         await adapter.disposeRoom(botId, roomId)
