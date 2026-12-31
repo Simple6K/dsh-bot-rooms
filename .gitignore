@@ -1,5 +1,7 @@
 node_modules/
-lib/
+# lib/*.js is committed (DECISIONS AN-1): the desktop profile installs this package from GitHub, where nothing builds it.
+# Source maps stay out (2.3 MB, regenerable).
+lib/*.js.map
 *.tsbuildinfo
 .DS_Store
 

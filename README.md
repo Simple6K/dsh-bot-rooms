@@ -112,12 +112,21 @@ Rules: TypeScript strict, ESM, `.ts` extensions in imports (Node strips types fo
 Prerequisites: Node `>=24.22.3`, pnpm, and dsh `0.4.0-rc.1` (or `0.3.0-rc.1`) or another release inside `engines.dsh` (for the desktop app, open it once so the `desktop` profile exists). The agent CLIs you want as bots must be installed and logged in on that machine (see the prerequisites above).
 
 ```sh
+dsh plugin --profile desktop add dsh-better-sidebar@0.37.0              # on dsh 0.4.x (0.34.1 on 0.3.x); see the pairing note below
+dsh plugin --profile desktop add github:Simple6K/dsh-bot-rooms#main    # the built plugin straight from GitHub; nothing to clone or build
+```
+
+Or, for development, from a checkout (pnpm links it; `pnpm build` after every change, ⌘Q to reload):
+
+```sh
 git clone https://github.com/Simple6K/dsh-bot-rooms.git
 cd dsh-bot-rooms
 pnpm install && pnpm build            # published npm deps only — no dsh source checkout needed
-dsh plugin --profile desktop add dsh-better-sidebar@0.37.0   # on dsh 0.4.x (0.34.1 on 0.3.x); see the pairing note below
+dsh plugin --profile desktop add dsh-better-sidebar@0.37.0
 dsh plugin --profile desktop add "$PWD"
 ```
+
+**Updating from GitHub** (after a push to `main`): `dsh plugin --profile desktop update dsh-bot-rooms`, then ⌘Q. This works because `lib/*.js` is committed (`tests/scaffold/lib-committed.test.ts` rebuilds and fails when the committed output is stale; `DECISIONS.md` AN). A git dependency cannot be built on install here: pnpm 10 runs a git package's `prepare` only when the profile's `onlyBuiltDependencies` names the exact `name@source#commit`, which changes with every push.
 
 Then fully quit and reopen DeepSeek Harness — plugins load at startup. In dsh 0.3.0-rc.1 the left sidebar starts collapsed: open it, and the 「机器人房间」 entry is in its global panel. For a CLI-only profile instead of `desktop`, create it from the web template first (`dsh --profile bot-rooms --from-default-profile web --dump-config`) and use that profile name in the two `dsh plugin` lines.
 
