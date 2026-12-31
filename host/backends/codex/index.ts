@@ -1,5 +1,5 @@
 import { mkdir } from 'node:fs/promises'
-import { codexModel } from '../../../shared/domain/codex.ts'
+import { codexOptions } from '../../../shared/domain/codex.ts'
 import { LIMITS } from '../../../shared/protocol/limits.ts'
 import type { CliDispatcher } from '../../cli/index.ts'
 import {
@@ -58,7 +58,7 @@ export function createCodexBackend(options: CodexOptions): BotBackend & Disposab
     const { bot, roomId, fork } = input
     if (!options.spawn) throw new BackendOpenError('no-factory', false, 'Codex needs ctx.subprocess.spawn')
     if (bot.agent.kind !== 'codex') throw new BackendOpenError('config', false, 'Expected a Codex bot')
-    const model = codexModel(bot.agent.args)
+    const { model, effort } = codexOptions(bot.agent.args)
     const cwd = worker?.worktreePath ?? input.cwd ?? options.fallbackCwd?.(bot)
     if (!cwd) throw new BackendOpenError('config', false, 'Codex needs a working directory')
     if (!worker && !input.cwd) await mkdir(cwd, { recursive: true, mode: 0o700 })
@@ -83,7 +83,7 @@ export function createCodexBackend(options: CodexOptions): BotBackend & Disposab
       throw new BackendOpenError('spawn', false, 'Codex stdio pipes unavailable')
     }
     const client = createCodexClient(child, {
-      cwd, model, instructions: instructions.join('\n\n'), sink, botId: bot.id, roomId: worker?.roomId ?? roomId,
+      cwd, model, effort, instructions: instructions.join('\n\n'), sink, botId: bot.id, roomId: worker?.roomId ?? roomId,
       itemsAutoCreate: options.itemsAutoCreate, dispatchId: worker?.dispatchId, turnOpId: fork?.turnOpId, dispatch: options.dispatch, isAllowed: options.isAllowed,
       log, handshakeMs: options.handshakeMs ?? 30_000,
     })

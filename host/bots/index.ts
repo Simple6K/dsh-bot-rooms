@@ -4,7 +4,7 @@
  * `LIMITS.memoryQueueMax` with `(botId, opKey)` idempotency (F28). Room membership is queried
  * through a callback so this module never imports `host/rooms` (3.2 edge table).
  */
-import { codexModel } from '../../shared/domain/codex.ts'
+import { codexOptions } from '../../shared/domain/codex.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { ANTIGRAVITY_REFUSED_FLAGS, CLAUDE_STREAM_JSON_REFUSED_FLAGS } from '../../shared/protocol/enums.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
@@ -76,7 +76,7 @@ export function agentRecordOf(agent: AgentRef): BotRecord['agent'] {
     throw new BotRoomsError('invalidRequest', `agent kind '${agent.kind}' takes arguments as an array of strings`)
   }
   if (agent.kind === 'codex') {
-    try { codexModel(agent.args) } catch (error) { throw new BotRoomsError('invalidRequest', String(error)) }
+    try { codexOptions(agent.args) } catch (error) { throw new BotRoomsError('invalidRequest', String(error)) }
   }
   if (agent.kind === 'antigravity') {
     const refused = refusedAntigravityFlag(agent.args)

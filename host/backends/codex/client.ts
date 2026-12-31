@@ -8,6 +8,8 @@ import { roomTools, type ToolContext } from './tools.ts'
 interface ClientOptions extends ToolContext {
   readonly cwd: string
   readonly model: string | undefined
+  /** `--effort=<level>` on the bot: a per-thread `model_reasoning_effort` override (DECISIONS AO-3). */
+  readonly effort?: string | undefined
   readonly instructions: string
   readonly log: Log
   readonly handshakeMs: number
@@ -140,6 +142,9 @@ export function createCodexClient(child: SubprocessHandleLike, options: ClientOp
         // DECISIONS AO-1 (user 2026-12-31): no approval cards and no sandbox — the git metadata of a
         // session worktree lives under the main repository's .git, outside any workspace-write root.
         approvalPolicy: 'never', sandbox: 'danger-full-access',
+        // thread/start and thread/resume both take a `-c key=value` style override map; the effort is the one
+        // session-static setting the bot may choose (the catalog decides which levels exist, e.g. `persistent`).
+        ...(options.effort === undefined ? {} : { config: { model_reasoning_effort: options.effort } }),
       }
       let response
       if (fork) {

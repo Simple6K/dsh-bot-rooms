@@ -10,7 +10,7 @@ import type { Bot } from '../../shared/domain/types.ts'
 
 const bot: Bot = {
   id: 'ada', name: 'Ada', avatarColor: '#123456', homeDir: '/bot', workingDirs: [], paused: false,
-  agent: { kind: 'codex', command: '/local path/codex', args: ['--model=local'] },
+  agent: { kind: 'codex', command: '/local path/codex', args: ['--model=local', '--effort=persistent'] },
 }
 const input = { bot, roomId: 'a', cwd: '/work' }
 const turn = { body: 'question', operationId: 'op', trigger: { kind: 'post' as const, postId: 'p', roomId: 'a' }, catchUp: '' }
@@ -106,6 +106,7 @@ test('Codex selects the final answer, resumes by room, forks without replacing t
   assert.equal(config.model, 'local')
   assert.equal(config.approvalPolicy, 'never') // DECISIONS AO-1: no cards
   assert.equal(config.sandbox, 'danger-full-access')
+  assert.deepEqual(config.config, { model_reasoning_effort: 'persistent' }) // DECISIONS AO-3: --effort reaches the thread
   assert.match(String(config.developerInstructions), /soul.*memory/s)
   assert.equal(backend.forkReady?.('ada', 'a'), true)
   const f = await backend.open({ ...input, fork: { turnOpId: 'fork' } }, sink)
