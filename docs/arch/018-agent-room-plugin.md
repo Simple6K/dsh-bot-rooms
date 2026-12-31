@@ -1,6 +1,8 @@
 # Code Agent 房间协作
 
-设计 017 · 功能说明 · 2026-12-31 · [阅读 Wiki](017-agent-room-plugin.html)
+设计 018 · 功能说明 · 2026-12-31 · [阅读 Wiki](018-agent-room-plugin.html)
+
+> 编号说明：本稿在房间评审期间按 017 编写；合回分支时 `main` 的 017 已被 `017-human-task-items.md` 占用，改为 018（2026-12-31）。
 
 用户在当前 Code Agent 会话里说「请去房间协作」或输入 `$rooms`。Code Agent 先选房或建房、邀请已有成员，再把目标交给房间内的协作 Bot。协作 Bot 组织讨论，随时向发起方提问、反馈进度，最后汇总房间意见。是否达到用户的目标，由 Code Agent 判断。
 

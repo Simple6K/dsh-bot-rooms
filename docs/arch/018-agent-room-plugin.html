@@ -6,7 +6,7 @@
 <title>Code Agent 房间协作 · DSH Bot Rooms Wiki</title>
 <meta name="description" content="用户在当前 Code Agent 会话里说「请去房间协作」或输入 $rooms。Code Agent 先选房或建房、邀请已有成员，再把目标交给房间内的协作 Bot。协作 Bot 组织讨论，随时向发起方提问、反馈进度，最后汇总房间意见。是否达到用户的目标，由 Code Agent 判断。">
 <meta name="theme-color" content="#ffffff">
-<!-- 设计 017 的离线阅读版。正文对应同目录下的 017-agent-room-plugin.md。 -->
+<!-- 设计 018 的离线阅读版。正文对应同目录下的 018-agent-room-plugin.md。 -->
 <style>
 *{box-sizing:border-box}:root{--ink:#172c31;--text:#34464c;--sub:#5b6c72;--line:#e0e7e7;--teal:#086554;--wash:#e8f5f0;--bar:65px;--offset:calc(var(--bar) + 28px);--max:1176px;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}html{scroll-padding-top:var(--offset)}body{margin:0;color:var(--text);background:#fff;font:16px/1.85 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}a{color:var(--teal);text-decoration:none}
 button,input{font:inherit;color:inherit}button{border:0;background:transparent;padding:0;cursor:pointer}.note a,.room-id{white-space:nowrap}a:hover,button:hover{color:var(--teal)}:focus-visible{outline:3px solid #238979;outline-offset:3px}
@@ -71,7 +71,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <span class="category">产品 Wiki</span>
 <div class="actions">
 <button id="search" type="button" aria-label="搜索文档" aria-keyshortcuts="/" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#search-icon"/></svg><span>搜索文档</span><kbd>/</kbd></button>
-<a href="017-agent-room-plugin.md" aria-label="查看 Markdown 源文档" title="查看 Markdown 源文档"><svg aria-hidden="true"><use href="#file-icon"/></svg><span>Markdown</span></a>
+<a href="018-agent-room-plugin.md" aria-label="查看 Markdown 源文档" title="查看 Markdown 源文档"><svg aria-hidden="true"><use href="#file-icon"/></svg><span>Markdown</span></a>
 <button type="button" id="print" aria-label="打印文档" title="打印文档" hidden><svg aria-hidden="true"><use href="#print-icon"/></svg><span>打印</span></button>
 </div>
 </div>
@@ -91,7 +91,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <main>
 <article>
 <section id="overview" aria-labelledby="title-overview">
-<div class="meta"><span>设计 017</span><b>功能说明</b><time datetime="2026-12-31">2026-12-31</time></div>
+<div class="meta"><span>设计 018</span><b>功能说明</b><time datetime="2026-12-31">2026-12-31</time></div>
 <h1 id="title-overview">Code Agent 房间协作</h1>
 <p class="lead">用户在当前 Code Agent 会话里说「请去房间协作」或输入 <code>$rooms</code>。Code Agent 先选房或建房、邀请已有成员，再把目标交给房间内的协作 Bot。协作 Bot 组织讨论，随时向发起方提问、反馈进度，最后汇总房间意见。是否达到用户的目标，由 Code Agent 判断。</p>
 <figure aria-label="双向交流路径。Code Agent 只和 DSH 房间中的协作 Bot 交流，由协作 Bot 组织房间成员。">
@@ -482,7 +482,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <tr><th scope="row">成员资料与上下文</th><td data-label="已确定的部分">选人区分配置、近期活动和未知信息。可补充摘要、追问或提供会话 ID。</td><td data-label="尚未约定的部分">新插件按房间 ID 查进度时，能否读取 DSH 中的实时工具活动？各宿主能核实哪些能力、实际模型和工作副本信息？哪些宿主支持按会话 ID 查阅背景？能否只开放获准分享的片段，如何确认对方实际能读到的范围？</td></tr>
 <tr><th scope="row">新旧插件如何对接</th><td data-label="已确定的部分">各自独立，兼容现有 DSH 房间，Code Agent 侧不需要 MCP。</td><td data-label="尚未约定的部分">新插件怎样交付和通信？DSH 如何识别独立的外部发起人，区分只读查询和需要授权的建房、邀请操作，并核对本次授权范围？房间 ID 在哪里展示，怎样邀请协作 Bot？</td></tr></tbody></table></section>
 </article>
-<footer><span>DSH Bot Rooms　/　设计 017</span><a href="#overview">返回顶部 ↑</a></footer>
+<footer><span>DSH Bot Rooms　/　设计 018</span><a href="#overview">返回顶部 ↑</a></footer>
 </main>
 </div>
 <dialog aria-label="搜索文档">
