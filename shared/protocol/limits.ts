@@ -61,7 +61,7 @@ export const LIMITS = {
    * Design 008 K1: the SILENCE budget of a delivered turn — no activity signal for this long (and no tool
    * call open) ends it `failed 'timeout'`. No longer a wall clock: the ceiling is `turnWallMaxMs`.
    */
-  turnRunMaxMs: 30 * 60_000,
+  turnRunMaxMs: 2 * 3600_000,
   turnAttemptsMax: 3,
   /** Design 008 K2: the absolute ceiling of one delivery (per attempt, a human's pause excluded); `Config.turns.maxWallMs` overrides it. The session-capacity wait (design 003 #8, K11) is bounded by the same number. */
   turnWallMaxMs: 6 * 3600_000,
@@ -87,7 +87,12 @@ export const LIMITS = {
   handoffReceiptStepsMax: 10,
   workerReceiptStepsMax: 5,
   workerReceiptStepMax: 200,
-  workerRunMaxMs: 2 * 3600_000,
+  /**
+   * DECISIONS AO-2 (user 2026-12-31): "temporarily unbounded". The budget is armed as one `setTimeout` at every
+   * worker site (the six `worker run exceeded` lines), and Node fires a delay above 2^31 − 1 ms at once, so the
+   * longest armable value is the ceiling: 2 147 483 647 ms ≈ 24.8 days. A worker is cancelled only after that.
+   */
+  workerRunMaxMs: 2 ** 31 - 1,
   /**
    * Design 010 D5: rounds one follow-up lineage may have (round 1 + 4 revisions); the plugin config `workers.followUpRoundsMax`
    * overrides it. A lineage one round longer is still read (and refused as over the limit); anything deeper is corrupt (N5).

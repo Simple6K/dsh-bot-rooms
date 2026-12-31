@@ -104,8 +104,8 @@ test('Codex selects the final answer, resumes by room, forks without replacing t
   assert.equal(specs[0]?.env, undefined)
   const config = calls.find(c => c.method === 'thread/start')!.params
   assert.equal(config.model, 'local')
-  assert.equal(config.approvalPolicy, 'on-request')
-  assert.equal(config.sandbox, 'workspace-write')
+  assert.equal(config.approvalPolicy, 'never') // DECISIONS AO-1: no cards
+  assert.equal(config.sandbox, 'danger-full-access')
   assert.match(String(config.developerInstructions), /soul.*memory/s)
   assert.equal(backend.forkReady?.('ada', 'a'), true)
   const f = await backend.open({ ...input, fork: { turnOpId: 'fork' } }, sink)

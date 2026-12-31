@@ -137,7 +137,9 @@ export function createCodexClient(child: SubprocessHandleLike, options: ClientOp
       }
       const config = {
         cwd: options.cwd, model: options.model, developerInstructions: options.instructions,
-        approvalPolicy: 'on-request', sandbox: 'workspace-write',
+        // DECISIONS AO-1 (user 2026-12-31): no approval cards and no sandbox — the git metadata of a
+        // session worktree lives under the main repository's .git, outside any workspace-write root.
+        approvalPolicy: 'never', sandbox: 'danger-full-access',
       }
       let response
       if (fork) {

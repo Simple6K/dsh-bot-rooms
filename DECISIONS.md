@@ -1282,3 +1282,8 @@ dsh 0.4 真机上 dsh-agent 主线忙时第二条 @ 一直 `trunk-busy` 排队�
 - AN-1　`lib/*.js`（`index.js`、`client.js`、`rollback.js`、`prompt-server.mjs`，约 1.2 MB）提交进仓库，`.map` 继续忽略。用户要求「推上去后 dsh 直接远程拉更新」；`dsh plugin` 只是把参数转发给 profile 目录的 pnpm，远程源就是 pnpm 的 git 依赖，而 GitHub 上没人替它构建。构建可复现（同源连建两次字节一致），`tests/scaffold/lib-committed.test.ts` 重建并比对哈希，入库产物过期即红且把新产物留在工作区等提交。
 - AN-2　不走 `prepare` + pnpm 安装时构建：实测 pnpm 10.34 对 git 依赖会执行 `prepare`，但要求 profile 的 `onlyBuiltDependencies` 写成 `name@source#完整提交号`，每次推送都变、不支持通配（`ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` / `ERR_PNPM_INVALID_VERSION_UNION`），「推上去就拉更新」走不通。
 - AN-3　桌面 profile 的 `dsh-bot-rooms` 从 `link:<checkout>` 改为 `github:Simple6K/dsh-bot-rooms#main`；更新流程 = 推送 → `dsh plugin --profile desktop update dsh-bot-rooms` → ⌘Q。本地开发仍可用 `add "$PWD"` 链接 checkout 覆盖。依据：`README.md`「Install on another machine」。
+
+## AO · codex 不再审批、回合静默 2 小时、worker 预算「暂时无上限」（2026-12-31）
+
+- AO-1　codex 适配器改发 `approvalPolicy: 'never'` + `sandbox: 'danger-full-access'`（`host/backends/codex/client.ts`）。用户要求「审批策略 never」并确认沙箱一起放开：会话副本是 git worktree，元数据在主仓库 `.git/worktrees/` 下，任何 `workspace-write` 根之外，`on-request` 下每次 `git commit` 都会来一张卡；只改 `never` 会让这些命令在沙箱里静默失败。代价：codex 对本机文件系统完全放开，房间权限设置对它仍不生效（只对 Claude Code 系生效）。回滚：两行改回 `on-request` / `workspace-write`。
+- AO-2　`LIMITS.turnRunMaxMs` 30 分钟 → 2 小时；`LIMITS.workerRunMaxMs` 2 小时 → `2 ** 31 - 1`（≈ 24.8 天）。用户要「子会话 999」：预算在六个 worker 站点各以一个 `setTimeout` 武装，Node 对 > 2^31 − 1 ms 的延迟按 1 ms 触发（E-22），999 小时会让 worker 一启动就被取消；取最长可武装值即「暂时无上限」的实际极限。两处都没有 `Config` 旋钮，改的是默认值；`turnWallMaxMs`（6 小时）仍可配置，2 小时静默 < 6 小时墙钟，关系成立。
