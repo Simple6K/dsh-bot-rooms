@@ -167,7 +167,9 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <p>在 Bot 管理中，用标识区分哪些 Bot 能与外部 Code Agent 通信。基础模板帮助配置 Bot，使用模板本身不会授予对外通信资格、房间权限或本次任务的授权。</p>
 <p>用户说「就甲和乙两位」，两人都能对外通信时，优先按用户指定的分工选一位收发消息，避免给两人重复交办。负责对外联系的人可以和主持讨论的人不同。</p>
 <p>交办前若甲暂停或失去标识，就不向甲发送。撤销标识不会把甲移出房间。若乙也不符合条件，保留两人的名单，说明尚未发出。用户可在 DSH 调整设置、允许补邀已有成员，或只查房间记录。</p>
-<p>要求发出后才发现甲暂停或失去标识，先说明已确认的进度。不能据此认定甲没收到、房内工作已停止或回传一定失败。若乙符合条件且用户授权允许改由乙联系，先说明变更，只向乙提供获准分享的必要背景。双方原有往返不会自动转给乙，也不重复下达原任务。</p>
+<p>要求发出后才发现甲暂停、已被移出房间或失去对外通信标识，先说明能确认的进度。仅凭这些变化，无法判断甲此前是否收到要求。若乙符合条件且用户允许改由乙联系，先向用户说明变更，只向乙提供获准分享的必要背景。换人联系不会自动撤回原要求、转交甲的工单或把双方原文转给乙，也不重复下达原任务。</p>
+<p>甲暂停后，新的用户帖和房间交接会跳过甲。已经排队或开始的回合仍可能继续，工单和派工也不会因暂停而取消。例如，用户回答甲的工单提问时，这条答复仍可能唤醒甲。</p>
+<p>甲被移出房间后，房间会关闭甲在这里的会话。排队的回合在投递前检查到甲已不在房间就会取消，已经开始的回合仍可能完成。旧帖和工单保留，已有派工也不会因此自动取消。甲不在房间期间，新的工单通知无法唤醒它。要看工作进行到哪一步，仍需核对回复、工单和派工记录。</p>
 <h3 id="access-2"><a href="#access-2">在普通房间查阅或参与</a></h3><table aria-labelledby="title-access" class="cols-3"><thead><tr><th scope="col">场景</th><th scope="col">接入过程</th><th scope="col">结果</th></tr></thead><tbody>
 <tr><th scope="row">从 Code Agent 补邀</th><td data-label="接入过程">用户指定 <span class="room-id">R-1024</span> 参与讨论。房间里只有普通成员。Code Agent 在授权范围内把协作 Bot 邀请进来，再向它说明目标。</td><td data-label="结果">沿用原房间及已有讨论，不需要用户另建房间、复制历史或直接联系普通成员。</td></tr>
 <tr><th scope="row">从 DSH 预先邀请</th><td data-label="接入过程">用户在原有 DSH 房间中主动邀请协作 Bot。此时外部 Code Agent 可以尚未运行。用户稍后在任意会话中明确指定该房间。</td><td data-label="结果">预先邀请不会自动唤醒外部会话。Code Agent 接入后可向协作 Bot 了解上下文或说明新要求。</td></tr>
@@ -260,9 +262,9 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <blockquote><p><strong>用户</strong> 新开一间「退款页独立评审」，只请甲和乙。把这次的页面改动发给他们评审。</p><p><strong>Code Agent</strong> 建房请求已发出，还没收到结果。我还没发材料。</p></blockquote>
 <p>以下三种情况分别从上面的建房请求开始。</p>
 <p><strong>只有同名候选，用户先查再指定</strong></p>
-<blockquote><p><strong>Code Agent</strong> 我查到同名的 <span class="room-id">R-1021</span>，目录和成员也都对得上，但无法确认是这次建的。我先不发材料，也不再建一间。</p><p><strong>用户</strong> 先只看看 <span class="room-id">R-1021</span> 里有什么。</p><p><strong>Code Agent</strong> 只有甲和乙，暂时没查到评审回复。我没有联系他们。</p><p><strong>用户</strong> <span class="room-id">R-1021</span> 是我手动建的。就用这间，现在发吧。</p><p><strong>Code Agent</strong> 我重新核对了 <span class="room-id">R-1021</span>，成员仍是甲和乙。甲有对外通信标识，当前未暂停。我已把材料发给甲，请它和乙一起评审，还没收到甲的确认。</p></blockquote>
-<p><strong>创建结果迟到，原房间已不存在</strong></p>
-<blockquote><p><strong>Code Agent</strong> 这次请求的结果回来了，当时建成的是 <span class="room-id">R-1020</span>。我按 ID 核实过，<span class="room-id">R-1020</span> 已不存在。现在同名的是 <span class="room-id">R-1021</span>，我没有往里发材料，也没有再建房。</p></blockquote>
+<blockquote><p><strong>Code Agent</strong> 我查到同名的 <span class="room-id">R-1021</span>，目录和成员也都对得上，但无法确认是这次建的。我先不发材料，也不再提交建房请求。原来的请求可能还在处理，稍后若收到结果，我会按返回的 ID 核对。</p><p><strong>用户</strong> 先只看看 <span class="room-id">R-1021</span> 里有什么。</p><p><strong>Code Agent</strong> 只有甲和乙，暂时没查到评审回复。我没有联系他们。</p><p><strong>用户</strong> <span class="room-id">R-1021</span> 是我手动建的。就用这间，现在发吧。</p><p><strong>Code Agent</strong> 我重新核对了 <span class="room-id">R-1021</span>，成员仍是甲和乙。甲有对外通信标识，当前未暂停。我已把材料发给甲，请它和乙一起评审，还没收到甲的确认。</p></blockquote>
+<p><strong>创建结果迟到，按原 ID 查不到房间</strong></p>
+<blockquote><p><strong>Code Agent</strong> 这次请求的结果回来了，当时建成的是 <span class="room-id">R-1020</span>。我按这个 ID 查不到房间，还不能确认它是否已删除。现在同名的是 <span class="room-id">R-1021</span>，我没有往里发材料，也没有再建房。</p></blockquote>
 <p><strong>用户改为只查进度后才收到创建结果</strong></p>
 <blockquote><p><strong>用户</strong> 先别发了，只查一下进度。</p><p><strong>Code Agent</strong> 刚收到这次建房成功的结果，房间是 <span class="room-id">R-1020</span>。我按 ID 查了，甲和乙都在，暂时没查到评审回复。我没有发材料，也没有再加人或改动房间。</p></blockquote>
 <p>用户指定 <span class="room-id">R-1021</span> 后，Code Agent 可以按用户的要求使用它，仍不能把它记为本会话创建。用户只要求查进度时，迟到的建房结果只用来核实进度，不恢复发送。</p></section>
@@ -283,10 +285,11 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <h3 id="open-2"><a href="#open-2">可选能力</a></h3><ul><li><strong>工作目录中的插件记录。</strong> 需要时可在工作目录里记录创建过和使用过的房间，帮助理解「继续上次的评审」「看看之前那几个房间」。比如「<span class="room-id">R-1012</span>，支付评审，本会话创建」和「<span class="room-id">R-1031</span>，订单号规则，曾经使用」都能用于查找，只有前者说明创建关系。多个会话共用目录时，不能仅凭目录一致认定创建者。记录的文件名、内容格式和继承规则尚未确定。即使完全没有这份记录，按 ID 查阅和明确介入仍然可用。</li><li><strong>独立的新建 Bot 功能。</strong> 将来可考虑让用户显式发起 Bot 管理操作。它不属于本轮核心交付。任何协作授权都不包含在协调任务时自行创建新 Bot 的能力。</li></ul>
 <h3 id="open-3"><a href="#open-3">尚未确定的细节</a></h3><table aria-labelledby="title-open" class="cols-3"><thead><tr><th scope="col">议题</th><th scope="col">已确定的部分</th><th scope="col">尚未约定的部分</th></tr></thead><tbody>
 <tr><th scope="row">协作 Bot 的模板与实例</th><td data-label="已确定的部分">提供基础模板，在 Bot 管理中标明对外通信能力。主持人按任务安排。</td><td data-label="尚未约定的部分">是否内置可直接邀请的实例？在什么条件下复用已有实例？同房多个协作如何区分，何时退出，如何获取历史上下文？不预设全局单例或每会话一个。</td></tr>
+<tr><th scope="row">撤销对外通信标识</th><td data-label="已确定的部分">撤销标识后不再向该成员发起新的交办，成员仍留在房间。</td><td data-label="尚未约定的部分">已发出但尚未确认收到的消息、正在处理的任务和仍在等答的问题分别怎样处理？原联系人还能否回传？</td></tr>
 <tr><th scope="row">外部交办与工单</th><td data-label="已确定的部分">现有自动成单规则不会仅因外部会话发来要求就为成员建单。</td><td data-label="尚未约定的部分">若要在 DSH 追踪，怎样在不公开双方原文的前提下标明来源、协作 Bot 和收件情况？经确认发布的摘要能否作为来源帖，如何关联工单？</td></tr>
 <tr><th scope="row">房间摘要</th><td data-label="已确定的部分">双方往返默认仅双方可见。发起方按用户授权确认后，才可另发摘要。</td><td data-label="尚未约定的部分">以什么方式发布摘要，怎样标明任务和发布者？如何避免意外唤醒或交接？摘要是否进入自动补课？</td></tr>
 <tr><th scope="row">回传对象</th><td data-label="已确定的部分">能向本次发起方反向发送进度、问题和汇总。允许失败。</td><td data-label="尚未约定的部分">宿主怎样定位正在运行的主会话或子 Agent？两次任务并行时怎样确保不串消息？哪些宿主支持这条路径？</td></tr>
-<tr><th scope="row">提问等答</th><td data-label="已确定的部分">仅暂停依赖答复的工作。外部等答与房间内的用户审批、提问卡分开处理。</td><td data-label="尚未约定的部分">子 Agent 转请主会话判断后，谁能直接回答原问题？等待期限怎样确定？取消或到期后如何告知双方，何时重新询问？答复到达后如何让协作 Bot 继续处理？</td></tr>
+<tr><th scope="row">提问等答</th><td data-label="已确定的部分">仅暂停依赖答复的工作。外部等答与房间内的用户审批、提问卡分开处理。</td><td data-label="尚未约定的部分">子 Agent 转请主会话判断后，谁能直接回答原问题？等待期限怎样确定？取消或到期后如何告知双方，何时重新询问？协作 Bot 暂停期间如何投递答复？答复到达后如何让它继续处理？</td></tr>
 <tr><th scope="row">自主复用与记录</th><td data-label="已确定的部分">当前会话自建房间才属于自主复用候选。明确查房和介入不受这条限制。</td><td data-label="尚未约定的部分">如何确认房间由本会话创建？未收到结果时，怎样查到原请求对应的房间 ID，又避免重复创建？是否需要工作目录记录？暂不规定主子会话统一归属、跨会话继承或所有权转移。</td></tr>
 <tr><th scope="row">授权细节</th><td data-label="已确定的部分">用户主动发起，优先确认方案，已有授权按范围使用。</td><td data-label="尚未约定的部分">单次、任务级、会话级是否需要产品化？授权如何表达、撤销或失效？同一任务继续和新任务复用如何区分？</td></tr>
 <tr><th scope="row">成员资料与上下文</th><td data-label="已确定的部分">选人区分配置、近期活动和未知信息。可补充摘要、追问或提供会话 ID。</td><td data-label="尚未约定的部分">各宿主能核实哪些能力、实际模型和工作副本信息？哪些环境允许根据会话 ID 查阅背景？</td></tr>
