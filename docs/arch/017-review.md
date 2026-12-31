@@ -332,6 +332,10 @@ flowchart LR
 
 **现状依据。** 009 §4.1–4.2、AM-14–15、18。手动停止普通回合、停止交接回合和取消派工的回执不同。见 `shared/domain/handoff.ts:79–108`、`host/rooms/index.ts:565–585,594–644,758–777`、`host/dispatch/index.ts:356–369,662–664`、`tests/api/turn-cancel.test.ts:16–51`、`tests/api/turn-cancel-handoff.test.ts:12–48`、`tests/dispatch/dispatch.test.ts:563–580`。
 
+**ccb 交叉评审，codex 回写 §07–08。** 采纳三种只读答复。查到甲回应取消，不能从中断言乙没有重做。新交接要核对任务内容和乙的回合状态。「交接未完成」只描述当次尝试，后续可能重试。派工超时也会显示「已终止」，需另查取消原因。见 `host/rooms/index.ts:666–690`、`shared/protocol/dto.ts:184–209,275–293,343–366`、`tests/dispatch/dispatch.test.ts:550–578`。
+
+**复核修正。** 手动停止乙的交接回合时，发给甲的取消回执走 `handoff_failed`。甲的回复仍可能触发新交接。ccb 提到的 `handoff_result` 用于拒收交接，只有后者在创建时已标记为判定过交接。§07 据此补明，有回执也要核对原请求和问题标识。§08 原有两种顺序均保留，先交接后取消时，明确乙的回合不受影响，协作单限于已经建成的单。见 `host/rooms/index.ts:636–662`、`host/turns/index.ts:1576`、`host/handoff/index.ts:92–101,123–145`、`host/items/binding.ts:99–123`。
+
 - **请 dsh 核实。** 哪些情况下会向甲发回执，通知能证明什么？甲无法收到时怎样显示？对照普通回合、交接回合与派工，核实原工单是否跟着关闭。并复核第 12 轮 §02 的三种停止点与 §09 场景一。
 - **请 ccb 交叉评审。** 分别给出只查到甲回应取消、新交接已发但乙尚未回复、派工卡显示终止三种只读答复。说明怎样避免把取消通知当作重新交办。并复核第 12 轮 §07 外部问题和 §08 取消前后两种交接顺序。
 
