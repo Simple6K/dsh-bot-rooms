@@ -212,7 +212,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <h3 id="dialogue-wait"><a href="#dialogue-wait">发完就继续，还是等到答复再做</a></h3>
 <p>协作 Bot 可以异步汇报「已复现重复写入」，发出后就能继续检查日志，无需对方回复。发出只说明这次发送的进度，不能据此认定对方已读。</p>
 <p>如果协作 Bot 问「可以修改支付代码吗」，修改这一步要等到明确许可。等待期间仍可做已获准的独立检查，也可以先汇总已知结果，注明哪些工作还没做。协作 Bot 无需一直占住房间回合，发问的回合正常结束后，问题仍可等待答复。</p>
-<p>负责跟进的子 Agent 可以按已有授权回答。用户已说「别改支付代码」时，子 Agent 应直接转达这条限制。确需用户作新决定时，子 Agent 把问题带回主会话请用户判断，不同时在房间再开一张卡问同一件事。外部答复不能代替用户处理 DSH 中的审批或提问卡，也不能提高成员在房间里的操作权限。</p>
+<p>协作 Bot 向子 Agent 提问时，只由被问的子 Agent 在授权范围内回答。用户已说「别改支付代码」时，子 Agent 应直接转达这条限制。确需用户作新决定时，子 Agent 把问题带回主会话请用户判断。主会话把决定交给子 Agent，由子 Agent 答复协作 Bot。房间里不再另开一张卡问同一件事。外部答复不能代替用户处理 DSH 中的审批或提问卡，也不能提高成员在房间里的操作权限。</p>
 <h3 id="dialogue-4"><a href="#dialogue-4">组织方式由任务决定</a></h3><p>Code Agent 可以提出组织要求，协作 Bot 安排具体交流。支持把以下方式组合使用，无需插件实现固定的工作流引擎。</p>
 <table aria-labelledby="title-dialogue" class="cols-2"><thead><tr><th scope="col">方式</th><th scope="col">实例</th></tr></thead><tbody>
 <tr><th scope="row">集体讨论</th><td data-label="实例">把同一方案交给房间内成员，共同找遗漏。</td></tr>
@@ -220,7 +220,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <tr><th scope="row">独立执行与交叉验证</th><td data-label="实例">两组先独立形成意见，再对照结果。必要时由 Code Agent 准备两个房间。</td></tr>
 <tr><th scope="row">串行配合</th><td data-label="实例">让后一组根据前一组的设计做验证。跨房间时由 Code Agent 在授权范围内转达必要信息。</td></tr></tbody></table></section>
 <section id="async" aria-labelledby="title-async"><h2 id="title-async"><a href="#async"><span>07</span> 多房间与中断</a></h2>
-<h3 id="async-1"><a href="#async-1">主会话和子 Agent 怎样配合</a></h3><p>用户希望边协作边继续当前工作时，主会话可以把整段房间协作交给子 Agent。子 Agent 可以按已有授权准备房间、交代目标、接收协作 Bot 的主动反馈、回答追问和整理结果。主会话不需要逐条转发。遇到需要用户判断的分歧，子 Agent 可以把问题带回主会话。</p><p>例如，主会话在房间 A 参与架构讨论，一个子 Agent 在房间 B 跟进代码评审，另一个在房间 C 协调问题复现。启动几个子 Agent、哪些房间交给谁，由 Code Agent 自主安排。没有要求一间房固定对应一个子 Agent。</p>
+<h3 id="async-1"><a href="#async-1">主会话和子 Agent 怎样配合</a></h3><p>用户希望边协作边继续当前工作时，主会话可以把整段房间协作交给子 Agent。子 Agent 可以按已有授权准备房间、交代目标、接收协作 Bot 的主动反馈、回答追问和整理结果。主会话不需要逐条转发。遇到需要用户判断的分歧，子 Agent 可以把问题带回主会话。即使主会话已拿到用户的决定，也只有被问的子 Agent 能回答原问题。</p><p>例如，主会话在房间 A 参与架构讨论，一个子 Agent 在房间 B 跟进代码评审，另一个在房间 C 协调问题复现。启动几个子 Agent、哪些房间交给谁，由 Code Agent 自主安排。没有要求一间房固定对应一个子 Agent。</p>
 <table aria-labelledby="title-async" class="cols-4"><thead><tr><th scope="col">示例房间</th><th scope="col">当前请求</th><th scope="col">房间侧反馈</th><th scope="col">Code Agent 如何处理</th></tr></thead><tbody>
 <tr><th scope="row">A · 方案讨论</th><td data-label="当前请求">对比两个备选方案</td><td data-label="房间侧反馈">协作 Bot 发回争议点</td><td data-label="Code Agent 如何处理">主会话补充已确定的约束，必要时找用户决策。</td></tr>
 <tr><th scope="row">B · 代码评审</th><td data-label="当前请求">只查风险，不改代码</td><td data-label="房间侧反馈">协作 Bot 已给出问题清单</td><td data-label="Code Agent 如何处理">子 Agent 把评审意见带回。主会话可以继续其他工作。</td></tr>
@@ -245,7 +245,8 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <p>查看进度时要再核对工单状态。比如，甲的回合被取消后，关联的自动工单可能转为「等待中」。用户仍可回答保持开放的工单提问。随回合或派工一起终止的提问和审批，即使能看到旧卡片，也不能继续作答。</p>
 <p>删除房间会停止该房间的工作，移除房间及其帖子、工单、回合和派工等记录。不能再按原 ID 查阅或继续交流。外部会话若保留了曾经收到的汇总，只能据此说明当时的进度，无法再从原房间核对。</p>
 <h3 id="async-answer"><a href="#async-answer">一次提问何时结束</a></h3>
-<p>每次提问有独立标识。答复只有来自有权回答的发起方，能对应到具体房间、协作请求和仍在等答的那一次提问，才有效。首个有效答复到达后就结束等待，明确回答「不可以」也算答复。执行前仍要核对用户最新的授权。</p>
+<p>每次提问有独立标识。协作 Bot 收到答复时，要核对答复来自当初被问的主会话或子 Agent，并且对应同一房间、同一协作请求和仍在等答的那次提问。首个有效答复到达后就结束等待，明确回答「不可以」也算答复。执行前仍要核对用户最新的授权。</p>
+<p>如果被问的子 Agent 在答复前退出，主会话可以按用户授权另行联系协作 Bot 继续工作，但不能代答旧问题。主会话另行发起协作后，协作 Bot 若仍需确认同一件事，可以用新标识向主会话提问。主会话的答复只对新问题有效。</p>
 <p>只交办就退出时，发起方无需留下来等问题。没有回信或连接暂时中断时，协作 Bot 只能说「尚未收到有效答复」，不能推断对方同意、拒绝或取消了任务。若确认问题无法送达、任一方明确取消这次提问，或约定的等待期限已到，就按未获答复结束等待。依赖答复的工作仍缺少依据，其他工作照常继续。</p>
 <p>房间被删除，或这次提问所依赖的工作被取消时，原问题随之失效。判断工作是否已取消，要先核实取消记录与原协作请求及这次提问的对应关系。仅看到一张房间工单被取消，或暂时没有后续回合，都无法判断外部提问是否还有效。即使协作 Bot 又回复了，也可能只是在回应取消通知。要按问题标识核对当前状态。无法确认时，不凭回信执行相关操作。</p>
 <p>重复或迟到的答复不会重启工作。例如，取消第一次提问后用新标识再问一遍「可以修改支付代码吗」，即使两次措辞相同，第一次的「可以」也不能用于第二次。新会话查房不会接手旧问题。</p>
@@ -301,8 +302,8 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <p>如果在查到这条记录前会话就要结束，只说明最后确认到哪一步。例如「甲答应发布，但我还没核实结论是否已在 <span class="room-id">R-1008</span> 发布。」不能只凭甲的承诺或私下汇总就报告已经发布，也不承诺退出后继续查房。</p>
 <h3 id="examples-2"><a href="#examples-2">场景二　原会话继续开发，子 Agent 跟进房间</a></h3>
 <blockquote><p><strong>用户</strong> <code>$rooms</code> 去之前的支付评审房间确认一下重复提交的风险。让子 Agent 跟进这件事，我们继续改页面。</p><p><strong>Code Agent</strong> 我们之前创建的支付评审房间是 <span class="room-id">R-1012</span>，已有协作 Bot 和两位评审成员。我会让子 Agent 在原房间跟进。</p><p><strong>用户</strong> 可以。我们约定，同一订单重试时沿用原订单号。可以把这条规则告诉协作 Bot，请它按需转告房里的两位评审。别发真实订单号，也别改支付代码。</p><p><strong>主会话 → 子 Agent</strong> 请跟进这次评审。用户确认重试沿用原订单号。你只联系协作 Bot，由它按需转告两位评审。不发真实号码，不改代码。</p><p><strong>子 Agent → 协作 Bot</strong> 请两位评审分别检查重复点击和超时重试。保留现有接口，不修改代码。</p><p><strong>协作 Bot → 子 Agent</strong> 重复点击已经有前端防护。我们继续查超时重试。</p><p><strong>协作 Bot → 子 Agent</strong> 两位成员对重试有分歧。按业务约定，第二次请求会复用订单号吗？</p><p><strong>子 Agent → 协作 Bot</strong> 用户说，同一订单重试时应沿用原订单号。可以把这条规则告诉两位评审。我没查过实际请求记录，不能确认某次重试是否照做了。</p><p><strong>协作 Bot → 子 Agent</strong> 两位评审都认为，第一次写入成功但响应超时，客户端就可能再次提交。还要核对服务端能否拦住重复写入。</p><p><strong>子 Agent → 主会话</strong> 据协作 Bot 汇总，前端的点击防护挡不住自动重试。服务端如何处理同一订单的重试还没核实。</p><p><strong>Code Agent → 用户</strong> <span class="room-id">R-1012</span> 提醒，响应超时可能导致同一订单被再次提交。目前还不能确认发生过重复写入。这次没有修改支付代码。</p></blockquote>
-<p>第一条进度无需回复。第二条问的是业务约定，子 Agent 有依据也有权转述，直接回答即可，无需提供会话 ID。若掌握的背景不同，可以这样处理。</p>
-<ul><li><strong>只有主会话掌握规则。</strong> 子 Agent 把问题带回主会话后，可以先告知协作 Bot「我已请主会话确认，其他不依赖这条规则的检查可以继续。」这条进度不会结束等待。拿到获准转述的答案后，子 Agent 核对原问题仍有效，再答复「主会话已确认，按约定重试应沿用原订单号。」</li><li><strong>获准分享背景，但对方读不到会话。</strong> 若子 Agent 能核对原讨论，可在授权范围内补充「我核对了原讨论，约定是同一订单重试时沿用原订单号。我还没核实这次请求实际用了什么号码。」若自己也无法核对，就说明还缺哪项依据，不猜答案。</li></ul>
+<p>第一条进度无需回复。第二条问的是业务约定，子 Agent 有依据也有权转述，直接回答即可，无需提供会话 ID。如果需要主会话协助，或背景会话无法读取，可以这样处理。</p>
+<ul><li><strong>只有主会话掌握规则。</strong> 子 Agent 把问题带回主会话后，可以先告知协作 Bot「我已请主会话确认，其他不依赖这条规则的检查可以继续。」这条进度不会结束等待。拿到获准转述的答案后，子 Agent 核对原问题仍有效，再答复「主会话已确认，按约定重试应沿用原订单号。」</li><li><strong>子 Agent 转交问题后，在答复前退出。</strong> 主会话可以告诉用户「我已经确认了重试规则，但不能替退出的子 Agent 回答原问题。我可以按你的要求另行跟进，仍然不发真实订单号、不改支付代码。」另行跟进时，若协作 Bot 再次询问重试规则，主会话可以按授权回答新问题。</li><li><strong>获准分享背景，但对方读不到会话。</strong> 若子 Agent 能核对原讨论，可在授权范围内补充「我核对了原讨论，约定是同一订单重试时沿用原订单号。我还没核实这次请求实际用了什么号码。」若自己也无法核对，就说明还缺哪项依据，不猜答案。</li></ul>
 <h3 id="examples-3"><a href="#examples-3">场景三　两个房间得出不同结果</a></h3>
 <blockquote><p><strong>用户</strong> 请建两个房间，一组评审代码，一组复现重复下单。选人和建房你决定。两组先独立检查，最后你来判断。别改代码。</p><p><strong>Code Agent</strong> <span class="room-id">R-1024</span> 负责评审，<span class="room-id">R-1025</span> 负责复现。我分别交代了任务。</p><p><strong><span class="room-id">R-1025</span> 协作 Bot</strong> 这次连续点击没有复现重复下单。</p><p><strong><span class="room-id">R-1024</span> 协作 Bot</strong> 服务端写入成功后，客户端可能等不到响应。超时重试有重复写入风险。</p><p><strong>Code Agent → 用户</strong> 两组查的是不同情况。可以把超时重试的风险告诉复现组，请他们补查吗？要在两间房里分别留一条结论吗？</p><p><strong>用户</strong> 可以。复现组可以在房里讨论这条风险，补充重试过程。两组各在自己的房间留一条结论摘要，不贴原对话、会话 ID 或订单号。</p><p><strong>Code Agent → <span class="room-id">R-1025</span> 协作 Bot</strong> 评审组提示，第一次写入成功后，客户端可能收不到响应。请验证这时自动重试会不会再次写入，别改代码。</p><p><strong><span class="room-id">R-1025</span> 协作 Bot</strong> 我们模拟了响应超时，自动重试后观察到第二次写入。</p><p><strong>Code Agent → 用户</strong> 连续点击这次没复现。两组给出初步意见后，我把超时风险转给了复现组，他们据此补查，复现了重复写入。我建议优先处理超时重试。</p></blockquote>
 <p>Code Agent 按用户授权分别确认摘要内容和发布房间，请两位协作 Bot 各自发布，并查到两条记录。<span class="room-id">R-1024</span> 的摘要写明超时重试的风险，<span class="room-id">R-1025</span> 的摘要区分了连续点击的初次检查和根据评审组提示做的补充验证。</p>
@@ -337,7 +338,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <tr><th scope="row">选人</th><td data-label="新的 Code Agent 插件">从已有 Bot 中按点名或任务需要选择，说明谁已在场、还想邀请谁及理由。</td><td data-label="现有 DSH Bot Rooms 插件">提供可查的成员配置、对外通信标识和近期活动，说明哪些角色、工具权限和模型信息尚未核实。</td></tr>
 <tr><th scope="row">房间准备</th><td data-label="新的 Code Agent 插件">根据方案新建或选用房间，邀请已有成员，取得实际的房间 ID 和加入情况。</td><td data-label="现有 DSH Bot Rooms 插件">沿用普通房间的成员、目录和管理规则。允许从 Code Agent 补邀协作 Bot，也允许用户在 DSH 先行邀请。</td></tr>
 <tr><th scope="row">身份与对话</th><td data-label="新的 Code Agent 插件">Code Agent 以独立发起人身份交代目标、提供摘要或自己的会话 ID。继续提问和调整方向时也只找协作 Bot。</td><td data-label="现有 DSH Bot Rooms 插件">区分外部发起人与用户本人，不能借用用户身份代发外部要求。协作 Bot 自行选择关注的消息、联系的成员和组织交流的方式。</td></tr>
-<tr><th scope="row">异步与多房间</th><td data-label="新的 Code Agent 插件">由主会话或子 Agent 跟进各房进度、答复问题，按用户授权确认哪些摘要可发到哪个房间。</td><td data-label="现有 DSH Bot Rooms 插件">协作 Bot 可异步发送进展和汇总，也可向对应发起方提问等答。双方往返默认不入房间历史，回传失败也不自动公开。</td></tr>
+<tr><th scope="row">异步与多房间</th><td data-label="新的 Code Agent 插件">由主会话或子 Agent 跟进各房进度，各自回答协作 Bot 发给自己的问题，按用户授权确认哪些摘要可发到哪个房间。</td><td data-label="现有 DSH Bot Rooms 插件">协作 Bot 可异步发送进展和汇总，也可向对应发起方提问等答。双方往返默认不入房间历史，回传失败也不自动公开。</td></tr>
 <tr><th scope="row">中断后继续</th><td data-label="新的 Code Agent 插件">新旧会话按 ID 直接读取已有信息，按需向协作 Bot 追问上下文或继续工作。</td><td data-label="现有 DSH Bot Rooms 插件">保留原房间的正常使用方式。无需原会话在线、办理接管或为新会话重建房间。</td></tr>
 <tr><th scope="row">结果汇总</th><td data-label="新的 Code Agent 插件">由 Code Agent 比较各房间反馈，结合原始目标决定是否继续，并向用户说明。</td><td data-label="现有 DSH Bot Rooms 插件">协作 Bot 汇总房间意见。房间内的工单进度和外部任务的最终判断各自保留。</td></tr></tbody></table></section>
 <section id="open" aria-labelledby="title-open"><h2 id="title-open"><a href="#open"><span>11</span> 功能边界与待讨论事项</a></h2>
@@ -350,7 +351,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <tr><th scope="row">不同任务的专属背景</th><td data-label="已确定的部分">即使由同一位协作 Bot 跟进，也不能把一方的专属资料用于另一方的任务。只有获准在房间里公开的背景资料，才能写入房间回合的发送正文。</td><td data-label="尚未约定的部分">哪些内容可以交给房间里的会话处理？怎样防止专属资料随会话复用、分叉、共享文件或长期记忆进入其他任务？无法隔离时，怎样告知发起方哪些核对暂时做不了？</td></tr>
 <tr><th scope="row">房间摘要</th><td data-label="已确定的部分">双方往返默认仅双方可见。发起方按用户授权确认后，才可另发摘要。</td><td data-label="尚未约定的部分">以什么方式发布摘要，怎样标明任务和发布者？如何避免意外唤醒或交接？摘要是否进入自动补课？</td></tr>
 <tr><th scope="row">回传对象</th><td data-label="已确定的部分">能向本次发起方反向发送进度、问题和汇总。允许失败。</td><td data-label="尚未约定的部分">宿主怎样定位正在运行的主会话或子 Agent？两次任务并行时怎样确保不串消息？哪些宿主支持这条路径？</td></tr>
-<tr><th scope="row">提问等答</th><td data-label="已确定的部分">仅暂停依赖答复的工作。外部等答与房间内的用户审批、提问卡分开处理。</td><td data-label="尚未约定的部分">子 Agent 转请主会话判断后，谁能直接回答原问题？等待期限怎样确定？取消或到期后如何告知双方，何时重新询问？协作 Bot 暂停期间如何投递答复？答复到达后如何让它继续处理？</td></tr>
+<tr><th scope="row">提问等答</th><td data-label="已确定的部分">仅暂停依赖答复的工作。向子 Agent 提问时，只有被问的子 Agent 能答复原问题。它退出后，主会话可另行继续协作，不能代答。外部等答与房间内的用户审批、提问卡分开处理。</td><td data-label="尚未约定的部分">怎样确认被问的子 Agent 已退出？等待期限怎样确定？取消或到期后如何告知双方，何时重新询问？协作 Bot 暂停期间如何投递答复？答复到达后如何让它继续处理？</td></tr>
 <tr><th scope="row">自主复用与记录</th><td data-label="已确定的部分">当前会话自建房间才属于自主复用候选。明确查房和介入不受这条限制。</td><td data-label="尚未约定的部分">如何确认房间由本会话创建？未收到结果时，怎样查到原请求对应的房间 ID，又避免重复创建？是否需要工作目录记录？暂不规定主子会话统一归属、跨会话继承或所有权转移。</td></tr>
 <tr><th scope="row">授权细节</th><td data-label="已确定的部分">用户主动发起，优先确认方案，已有授权按范围使用。</td><td data-label="尚未约定的部分">单次、任务级、会话级是否需要产品化？授权如何表达、撤销或失效？同一任务继续和新任务复用如何区分？</td></tr>
 <tr><th scope="row">成员资料与上下文</th><td data-label="已确定的部分">选人区分配置、近期活动和未知信息。可补充摘要、追问或提供会话 ID。</td><td data-label="尚未约定的部分">各宿主能核实哪些能力、实际模型和工作副本信息？哪些宿主支持按会话 ID 查阅背景？能否只开放获准分享的片段，如何确认对方实际能读到的范围？</td></tr>
