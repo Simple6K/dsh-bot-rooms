@@ -139,15 +139,18 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <blockquote><p><strong>Code Agent</strong>　这个会话之前建过「支付系统架构评审」房间，已有协作 Bot、Claude 和 Gemini，保留了上次关于重试的讨论。建议复用它，再邀请一位熟悉支付流程的现有成员。可以这样做吗？</p><p><strong>用户</strong>　沿用那个房间，不要加人。先让他们讨论，不改代码。</p><p><strong>Code Agent</strong>　我会在原房间通过协作 Bot 请现有成员评审，只讨论方案。</p></blockquote>
 <p>用户回复「可以」，通常只针对眼前这份安排。「这次任务你自己安排」可能延伸到同一目标的后续协调。「以后这个会话发起的协作你自己决定」表达了更长范围的授权。讨论过单次、任务级和会话级授权，尚未确定是否提供三档设置、如何保存或何时失效。<strong>没有确定默认授权级别。</strong></p></section>
 <section id="members" aria-labelledby="title-members"><h2 id="title-members"><a href="#members"><span>04</span> 成员发现与邀请</a></h2>
-<h3 id="members-1"><a href="#members-1">选择成员时需要的六类信息</a></h3><p>用户主动要求房间协作后，可以点名「让 Claude 和 Gemini 一起评审」，也可以说「找几个擅长前端的同事看看这个页面」。前者先核对指定成员，后者允许 Code Agent 从已有 Bot 中选择。成员信息用于做选择和解释方案。</p>
+<h3 id="members-1"><a href="#members-1">选择成员时需要的六类信息</a></h3><p>用户主动要求房间协作后，可以点名「让 Claude 和 Gemini 一起评审」，也可以说「找几个擅长前端的同事看看这个页面」。前者先核对指定成员，后者允许 Code Agent 从已有 Bot 中选择。选人时要说清哪些来自配置，哪些是最近观察到的活动。六类资料不一定都能查到，无法核实的部分标明未知。</p>
 <table aria-labelledby="title-members" class="cols-3"><thead><tr><th scope="col">信息</th><th scope="col">选人时解决的问题</th><th scope="col">使用示例或限制</th></tr></thead><tbody>
-<tr><th scope="row">名称与角色</th><td data-label="选人时解决的问题">是谁，通常负责什么？</td><td data-label="使用示例或限制">区分前端开发、测试和架构评审。可以按用户给的名字定位已有 Bot。</td></tr>
-<tr><th scope="row">能力描述</th><td data-label="选人时解决的问题">能否解决这次问题？</td><td data-label="使用示例或限制">例如关注并发正确性、页面可用性或性能。不要求列出所有 Skills。</td></tr>
-<tr><th scope="row">工作目录</th><td data-label="选人时解决的问题">能在哪个项目或工作副本中处理问题？</td><td data-label="使用示例或限制">评审当前改动前核对目录。路径相同不保证能看到尚未提交的改动。</td></tr>
-<tr><th scope="row">工具及权限</th><td data-label="选人时解决的问题">能读代码、运行检查或修改文件吗？</td><td data-label="使用示例或限制">仅评审时可以选择只读成员。选择有写权限的成员也不改变「先别改代码」的要求。</td></tr>
-<tr><th scope="row">在线状态</th><td data-label="选人时解决的问题">现在是否可参与？</td><td data-label="使用示例或限制">用于安排成员。在线、忙闲、暂停和后端是否可用的具体映射需要核实。</td></tr>
-<tr><th scope="row">底层模型</th><td data-label="选人时解决的问题">是否希望获得不同模型的判断？</td><td data-label="使用示例或限制">可以按模型组合做交叉评审。不能仅凭成员名字判断底层模型。</td></tr></tbody></table>
-<p><strong>邀请的限制</strong>　用户可以点名已有 Bot，或让 Code Agent 选择。协作期间禁止创建新 Bot，包括能力不足时临时创建、任务结束后再释放。独立的 Bot 管理功能列为可选，不能用它绕过这条限制。</p><p><strong>选人与分工。</strong> 先看原房间里已有谁，再判断还缺什么角色。已在房间中的人可以直接参与。点名某位成员表达的是希望谁参与，Code Agent 仍通过协作 Bot 转达任务和追问。成员在房间里怎样分工，由协作 Bot 根据目标组织。</p><p><strong>资料不全或没有合适人选。</strong> 未知的模型、工具权限或在线状态应如实说明。可以向用户介绍其他已有成员，或说明保持原人选会影响什么。用户已指定人选时，不擅自换人。完整 Skills 清单、负载排名和历史表现评分均不在已确认的六类资料内。</p></section>
+<tr><th scope="row">名称与角色</th><td data-label="选人时解决的问题">是谁，通常负责什么？</td><td data-label="使用示例或限制">按名称查找已有 Bot。角色可参考用户说明或成员自述，不能仅凭名字认定专长。</td></tr>
+<tr><th scope="row">能力描述</th><td data-label="选人时解决的问题">能否解决这次问题？</td><td data-label="使用示例或限制">例如，成员说明里提到无障碍评审，可以据此推荐。能否检查当前页面，还要核实工具和访问条件。</td></tr>
+<tr><th scope="row">工作目录</th><td data-label="选人时解决的问题">能在哪个项目或工作副本中处理问题？</td><td data-label="使用示例或限制">优先看房间目录，未指定时看成员的首个工作目录。即便路径相同，不同会话也可能使用各自的工作副本。评审前要核对能否看到这次改动，尤其是尚未提交的文件。</td></tr>
+<tr><th scope="row">工具及权限</th><td data-label="选人时解决的问题">能读代码、运行检查或修改文件吗？</td><td data-label="使用示例或限制">结合房间里的成员设置、Bot 自身设置和后端支持判断。没下发设置不能推定只读。有写权限也要遵守「先别改代码」。</td></tr>
+<tr><th scope="row">在线状态</th><td data-label="选人时解决的问题">现在是否可参与？</td><td data-label="使用示例或限制">分别说明是否暂停、最近的活动和宿主是否支持相应后端。即使显示空闲，也可能因未登录或模型不可用而启动失败。</td></tr>
+<tr><th scope="row">底层模型</th><td data-label="选人时解决的问题">是否希望获得不同模型的判断？</td><td data-label="使用示例或限制">后端类型不能确定模型。若只知道启动时指定了哪个模型，就说明这是配置，实际使用的模型尚未核实。</td></tr></tbody></table>
+<h3 id="members-availability"><a href="#members-availability">怎样判断成员能否参与</a></h3>
+<p><strong>成员名单和状态灯。</strong> 甲已入房，但如果它已暂停，用户发帖点名甲或其他成员向甲交接都不会唤醒它。暂停也不能证明先前的工作已经停止。甲显示「等待」时，可能在别的房间等用户回答。显示「空闲」只说明界面当前没看到待答、执行中或出错等情况。</p>
+<p><strong>权限与授权。</strong> 在支持下发权限设置的后端，房间可以让成员继承 Bot 设置、改用本房间的设置或不下发设置。不下发时仍要看后端自身的配置。把成员请进房间不会自动让它获得所需工具，也不会扩大用户授权。</p>
+<p><strong>邀请的限制</strong>　用户可以点名已有 Bot，或让 Code Agent 选择。协作期间禁止创建新 Bot，包括能力不足时临时创建、任务结束后再释放。独立的 Bot 管理功能列为可选，不能用它绕过这条限制。</p><p><strong>选人与分工。</strong> 先核对房间里已有谁，再判断还缺什么角色。说明由谁与发起方通信。主持和评审可以由同一成员兼任，也可以交给协作 Bot 按任务安排。即使用户点名了主持人，Code Agent 仍只向本次选定的协作 Bot 交代要求和追问。</p><p><strong>资料不全或没有合适人选。</strong> 未知的模型、工具权限或在线状态应如实说明。可以向用户介绍其他已有成员，或说明保持原人选会影响什么。用户已指定人选时，不擅自换人。完整 Skills 清单、负载排名和历史表现评分均不在已确认的六类资料内。</p></section>
 <section id="access" aria-labelledby="title-access"><h2 id="title-access"><a href="#access"><span>05</span> 房间准备与接入</a></h2>
 <h3 id="access-1"><a href="#access-1">新建或复用房间的顺序</a></h3><ol><li><strong>理解目标。</strong> Code Agent 从本次请求提取要做什么、希望跟进到哪一步、是否指定成员或房间，以及有哪些限制。</li><li><strong>发现房间与成员。</strong> 查看房间的 ID、名称、已有成员、相关讨论和任务进展。结合上下文了解用途，从已有 Bot 中选择合适成员。</li><li><strong>拟定方案。</strong> 决定房间数量、选房理由、需要邀请的人和各房间的目标。优先在当前会话中确认授权，按用户的修正调整方案。</li><li><strong>完成准备。</strong> Code Agent 创建或选定房间，得到可供后续定位的房间 ID，安排成员加入。已有成员可以沿用。交办前从已入房、具有对外通信标识且未暂停的成员中选定这次联系的协作 Bot。</li><li><strong>开始协作。</strong> 房间与成员准备好后，Code Agent 将任务和必要背景交给协作 Bot。接下来房间内的具体交流由协作 Bot 组织。</li><li><strong>按要求跟进。</strong> 只交办时，说明要求是否已发出、对方是否确认收到，再返回房间 ID。需要协调时继续双向问答。需要自主推进时，Code Agent 可以组织多房间工作、评估反馈并调整下一步。</li></ol>
 <p>建房时可以一并指定成员，也可以建好房间再邀请。即使协作 Bot 早已在房间里，它也在本次准备完成并收到要求后才开始组织这次工作。</p><p>建好房间就可以告诉用户房间 ID。若指定成员还没加入，说明谁已在场、还缺谁，以及是否已发出要求。即使暂时无法交办，仍可按房间 ID 查阅已有的讨论和工单。</p><p>如果只知道要求已发出，可以说「两位成员都已加入。我已向协作 Bot 发出评审要求，还没收到确认。」如果连发送结果也不清楚，就说「暂时无法确认是否发出」。协作 Bot 针对这次要求的确认或实质答复可以证明它已收到。其他成员是否接手，还要看各自的回应。</p>
@@ -235,7 +238,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <table aria-labelledby="title-handoff" class="cols-3"><thead><tr><th scope="col">功能</th><th scope="col">新的 Code Agent 插件</th><th scope="col">现有 DSH Bot Rooms 插件</th></tr></thead><tbody>
 <tr><th scope="row">按需发起</th><td data-label="新的 Code Agent 插件">理解用户主动提出的房间请求，沿用本次会话的目标与限制。提供如何查阅、如何向协作 Bot 提问的指引。</td><td data-label="现有 DSH Bot Rooms 插件">保留从 DSH 开始、邀请 Code Agent 加入房间的原有用法。普通房间、已有 Bot 和 CLI 可以独立使用。</td></tr>
 <tr><th scope="row">房间定位</th><td data-label="新的 Code Agent 插件">发现候选房间，结合创建来源和用户授权选择。按用户指定的 ID 查阅一个或多个房间。</td><td data-label="现有 DSH Bot Rooms 插件">让用户能获取房间 ID，向 Code Agent 提供房间、成员、历史消息和现有任务进展。查询不依赖协作 Bot。</td></tr>
-<tr><th scope="row">选人</th><td data-label="新的 Code Agent 插件">从已有 Bot 中按点名或任务需要选择，说明谁已在场、还想邀请谁及理由。</td><td data-label="现有 DSH Bot Rooms 插件">提供名称与角色、能力描述、工作目录、工具及权限、在线状态和底层模型。能区分未知信息与已知限制。</td></tr>
+<tr><th scope="row">选人</th><td data-label="新的 Code Agent 插件">从已有 Bot 中按点名或任务需要选择，说明谁已在场、还想邀请谁及理由。</td><td data-label="现有 DSH Bot Rooms 插件">提供可查的成员配置、对外通信标识和近期活动，说明哪些角色、工具权限和模型信息尚未核实。</td></tr>
 <tr><th scope="row">房间准备</th><td data-label="新的 Code Agent 插件">根据方案新建或选用房间，邀请已有成员，取得实际的房间 ID 和加入情况。</td><td data-label="现有 DSH Bot Rooms 插件">沿用普通房间的成员、目录和管理规则。允许从 Code Agent 补邀协作 Bot，也允许用户在 DSH 先行邀请。</td></tr>
 <tr><th scope="row">身份与对话</th><td data-label="新的 Code Agent 插件">Code Agent 以独立发起人身份交代目标、提供摘要或自己的会话 ID。继续提问和调整方向时也只找协作 Bot。</td><td data-label="现有 DSH Bot Rooms 插件">区分外部发起人与用户本人，不能借用用户身份代发外部要求。协作 Bot 自行选择关注的消息、联系的成员和组织交流的方式。</td></tr>
 <tr><th scope="row">异步与多房间</th><td data-label="新的 Code Agent 插件">由主会话或子 Agent 跟进各房进度、答复问题，按用户授权确认哪些摘要可发到哪个房间。</td><td data-label="现有 DSH Bot Rooms 插件">协作 Bot 可异步发送进展和汇总，也可向对应发起方提问等答。双方往返默认不入房间历史，回传失败也不自动公开。</td></tr>
@@ -252,7 +255,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <tr><th scope="row">提问等答</th><td data-label="已确定的部分">仅暂停依赖答复的工作。外部等答与房间内的用户审批、提问卡分开处理。</td><td data-label="尚未约定的部分">子 Agent 转请主会话判断后，谁能直接回答原问题？等待期限怎样确定？取消或到期后如何告知双方，何时重新询问？答复到达后如何让协作 Bot 继续处理？</td></tr>
 <tr><th scope="row">自主复用与记录</th><td data-label="已确定的部分">当前会话自建房间才属于自主复用候选。明确查房和介入不受这条限制。</td><td data-label="尚未约定的部分">如何可靠判断「本会话创建过」？工作目录记录是否必要？暂不规定主子会话统一归属、跨会话继承或所有权转移。</td></tr>
 <tr><th scope="row">授权细节</th><td data-label="已确定的部分">用户主动发起，优先确认方案，已有授权按范围使用。</td><td data-label="尚未约定的部分">单次、任务级、会话级是否需要产品化？授权如何表达、撤销或失效？同一任务继续和新任务复用如何区分？</td></tr>
-<tr><th scope="row">成员资料与上下文</th><td data-label="已确定的部分">六类成员资料、必要摘要、反向追问、可选会话 ID。</td><td data-label="尚未约定的部分">哪些成员信息能够可靠提供？在线、忙闲、暂停和后端可用性如何区分？哪些环境允许根据会话 ID 查阅背景？</td></tr>
+<tr><th scope="row">成员资料与上下文</th><td data-label="已确定的部分">选人区分配置、近期活动和未知信息。可补充摘要、追问或提供会话 ID。</td><td data-label="尚未约定的部分">各宿主能核实哪些能力、实际模型和工作副本信息？哪些环境允许根据会话 ID 查阅背景？</td></tr>
 <tr><th scope="row">新旧插件如何对接</th><td data-label="已确定的部分">各自独立，兼容现有 DSH 房间，Code Agent 侧不需要 MCP。</td><td data-label="尚未约定的部分">独立插件的具体交付形式、外部发起人的身份表达和双向通信方式仍待设计。DSH 在哪里展示房间 ID、怎样邀请协作 Bot 也未限定。</td></tr></tbody></table></section>
 </article>
 <footer><span>DSH Bot Rooms　/　设计 017</span><a href="#overview">返回顶部 ↑</a></footer>
