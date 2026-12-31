@@ -234,12 +234,14 @@ describe('host/cli routes', () => {
       const desc = defaultTools.find((t) => t.name === toolName)?.description ?? ''
       assert.ok(desc.includes('Omit itemId'), `default ${toolName} description should mention Omit itemId`)
     }
+    assert.ok((defaultTools.find((t) => t.name === 'room_item_add')?.description ?? '').includes('Do not call this for an @-mentioned task'))
 
     const manualTools = await listTools(false)
     for (const toolName of ['room_item_update', 'room_item_ask']) {
       const desc = manualTools.find((t) => t.name === toolName)?.description ?? ''
       assert.equal(desc.includes('Omit itemId'), false, `itemsAutoCreate=false ${toolName} description should omit Omit itemId`)
     }
+    assert.equal((manualTools.find((t) => t.name === 'room_item_add')?.description ?? '').includes('Do not call this for an @-mentioned task'), false)
   })
 })
 
@@ -335,6 +337,38 @@ describe('host/cli dispatcher over the composition root', () => {
     const made = await dispatch('item-add', { botId: bot.id, roomId: room.id, title: 'mine' }, boundRoom) as { readonly id: string }
     assert.equal(app.facade.items.get(made.id)?.roomId, room.id, 'the bound room, not the decoy')
     await assert.rejects(dispatch('item-add', { botId: bot.id, roomId: decoy.id, title: 'x' }, boundRoom), (error: unknown) => error instanceof BotRoomsError && error.code === 'NotMember')
+  })
+
+  it('item-add during an @-assigned turn reuses the bound open auto-created item on matching title and creates a new item for a distinct sub-task', async () => {
+    const h2 = await createAppHarness()
+    try {
+      const app = h2.app()
+      const dispatch = createCliDispatcher({ app })
+      const bot = await app.facade.bots.create({ name: 'Ada' })
+      const room = await app.facade.rooms.create({ name: 'dedup-room', memberIds: [bot.id], replyMode: 'mentions' })
+      let release: (() => void) | undefined
+      h2.backend.script = () => new Promise<string>((resolve) => { release = () => resolve('done') })
+      const posted = await app.facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Ada 给 DSH 安装 DSH-Grind 插件', commandId: commandId() })
+      await waitFor(() => h2.backend.deliveries.length, (n) => n === 1, 'turn delivered')
+      const auto = app.facade.items.list(room.id)[0]!
+      assert.equal(auto.sourcePostId, posted.post.id)
+
+      const reused = await dispatch('item-add', { botId: bot.id, roomId: room.id, title: '给 DSH 安装 DSH-Grind 插件', description: 'cli detail' }, { botId: bot.id, roomId: room.id, dispatchId: undefined }) as { readonly id: string; readonly title: string; readonly description: string | null }
+      assert.equal(reused.id, auto.id)
+      assert.equal(reused.title, '给 DSH 安装 DSH-Grind 插件')
+      assert.equal(reused.description, 'cli detail')
+      assert.equal(app.facade.items.list(room.id).length, 1, 'reused #1 instead of creating #2')
+      assert.equal(app.facade.items.get(auto.id)?.sourcePostId, posted.post.id)
+
+      const subtask = await dispatch('item-add', { botId: bot.id, roomId: room.id, title: '独立子任务' }, { botId: bot.id, roomId: room.id, dispatchId: undefined }) as { readonly id: string }
+      assert.notEqual(subtask.id, auto.id)
+      assert.equal(app.facade.items.list(room.id).length, 2)
+      assert.equal(app.facade.items.get(subtask.id)?.sourcePostId, undefined)
+      release?.()
+      await waitFor(() => app.facade.turns.list(room.id)[0]?.state, (s) => s === 'done', 'turn done')
+    } finally {
+      await h2.cleanup()
+    }
   })
 
   it('item-ask opens a question card; handoff-reply for an unknown mail fails with a Facade error', async () => {

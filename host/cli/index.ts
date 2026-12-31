@@ -23,7 +23,7 @@ import type { Room } from '../../shared/domain/types.ts'
 import type { RoomsFacade } from '../facade.ts'
 import type { BotRoomsApp } from '../app/index.ts'
 import { WorktreeFailed } from '../ports.ts'
-import { bindingOf } from '../items/binding.ts'
+import { adoptBoundItemOnAdd, bindingOf } from '../items/binding.ts'
 import { itemToDto } from '../api/dto.ts'
 import { readBody, type ApiRequest, type ApiResponse } from '../api/routes.ts'
 import { resolveDshHome, type Env } from '../storage/dsh-home.ts'
@@ -238,10 +238,15 @@ export function createCliDispatcher(deps: CliDispatcherDeps): CliDispatcher {
         const botId = asBot(request.botId)
         const room = requestedRoom(request.roomId)
         if (!room.memberIds.includes(botId)) throw new BotRoomsError('NotMember', room.id)
-        const item = await facade.items.create({
+        const actor = { kind: 'bot' as const, botId }
+        const reused = await adoptBoundItemOnAdd(facade, {
+          botId, roomId: room.id, turnOpId: identity?.turnOpId,
+          title: request.title, description: request.description, actor,
+        }, deps.log)
+        const item = reused ?? await facade.items.create({
           roomId: room.id, ownerBotId: botId, title: request.title,
           ...(request.description === undefined ? {} : { description: request.description }),
-          actor: { kind: 'bot', botId },
+          actor,
         })
         const record = app.items.recordOf(item.id)
         return record === undefined ? { itemId: item.id, status: item.status } : itemToDto(record)

@@ -1181,3 +1181,43 @@ git diff --check
   - 实点通过：Antigravity 默认命令 `agy` 与 `--dangerously-skip-permissions` 拒收 toast、`@Ada @Bob` 自动建两单与「工单 ×2」/ 组头折叠展开 / 直接回复自动 `done` / 来源 `#1` 跳转高亮、交接芯片「交接 → Bob」、点击「取消」后 toast + 行变暗 + `fake-agy` 新增投递为 **0**（验证 AM-15 ④ 不误唤醒）、CLI `item-add` 实时 SSE 推送手建单（不成组、无取消按钮）、清空历史保留工单与来源跳转自动展开。
 - 桌面端同步 Web 真机验收（2026-12-30，重启后的真实 DeepSeek Harness + **ego lite**，0 报错，临时房测完已删除）：
   - 插件设置页显示「机器人房间任务总结」与 2 个组件（`dsh-bot-rooms`、`dsh-bot-rooms/auxiliary-slot`）均为「运行中」；真实辅助模型将双 `@` 拆为「写一句关于春天的七言诗」（`大肥鱼` `dsh-agent`）与「写一句关于秋天的七言诗」（`反重力` `antigravity`，且经 MCP 省略 `itemId` 主动调用 `room_item_update` 结单）；真实交接芯片「交接 → 反重力」、人工取消后全部事件 `mail: null`（无误唤醒）、CLI 手建单 SSE 实时同步、清空历史与「来自 `#1`」自动展开全部通过。
+- 防 `@` 交办回合重复建单（AM-16，2026-12-30）：
+  - 针对真实房间中 Bot 在 `@` 交办回合里又调用 `bot-rooms_item_add` 产生同名 `#2` 的问题，补齐四套后端提示/工具描述（`itemRule.ts`、`cli-prompt.ts`、`codex/tools.ts`、`cli/mcp.ts`、`tools/botTools.ts`，尊重 `itemsAutoCreate` 开关）与宿主侧 `adoptBoundItemOnAdd` 规范化标题去重（`host/items/binding.ts`，接入 `botTools.ts` 与 `cli/index.ts`）。
+  - 回归测试：`tests/tools/bot-tools.test.ts`、`tests/tools/integration.test.ts`、`tests/cli-acp/cli-routes.test.ts`、`tests/backends/codex.test.ts`、`tests/backends/cli-prompt.test.ts`。
+  - 自动化验证：`pnpm typecheck` 0 错误、`pnpm build` 通过、`git diff --check` 无异常、16 目录非真实全量 **1206 / 1206 通过**（148 套件，0 失败，0 跳过，约 30.0 秒）。
+  - 桌面端同步 Web 真机实测（2026-12-30，重启后的真实 DeepSeek Harness `http://127.0.0.1:51617` + **ego lite**，临时房 `AM16防重测试` 测完已删，用户原有房间无变动）：
+    - 用例 1（第一层提示词/工具描述）：发送 `@大肥鱼 给 DSH 安装 DSH-Grind 插件的三个主要步骤是什么？不需要实际执行，简短列出即可`，辅助模型总结 `#1`「列出给 DSH 安装 DSH-Grind 插件的三个主要步骤」并自动结单，**全程仅 1 张工单，无重复 `#2`**；
+    - 用例 2（第二层宿主 `adoptBoundItemOnAdd` 去重）：在 `@大肥鱼` 回合处于 `delivered` 状态时向 `POST /dsh-bot-rooms/cli/item-add` 传同名标题（去掉 `@大肥鱼 `）+ `description: "dedup-check-live"`，返回既有自动单 `item_cacff6dfcba3`（`#5`）并合并更新标题与描述、保留 `sourcePostId`（无重单）；传独立子任务标题「独立子任务：核对依赖版本」正常新建 `#6`（`item_79633bb86c50`，无 `sourcePostId`）。
+- 多 Bot 多轮交接同源协作单与长链绑定（AM-17，方案 2，2026-12-30）：
+  - `shared/domain/itemBinding.ts` 放宽 `BINDING_DEPTH_MAX` 至 `LIMITS.handoffDepthHardMax`（64）并纳入 `handoff_failed` 回溯；`host/facade.ts` / `host/items/create.ts` 支持可选 `titleSource`；`host/items/binding.ts` + `host/items/placeholder.ts` + `host/rooms/index.ts` + `host/app/index.ts` 实现交接前幂等创建同源协作单（归属同一 `sourcePostId` 分组、剥离前置 `@` 继承初始任务标题、`titleSource: 'model'`、`mail: false`）及 `handoff` 回合的 `syncTurn`（直接回复自动 `done`、拒收自动 `canceled`、并发活跃回合不抢先关单）与启动恢复。
+  - 回归测试：`tests/domain/item-binding.test.ts`（64 跳绑定 / 65 跳 `depth` / 自定义 `maxDepth` / `handoff_failed`）、`tests/handoff/handoff.test.ts`（同源协作单创建与直接答复 `done`、5 回合 4 跳 `Alice → Bob → Carol → Bob → Alice` 幂等与深度 > 3 绑定、拒收转 `canceled`、`handoff_failed` 回执绑定、`all` 模式非 `@` 帖不自动建单）。
+  - 自动化验证：`pnpm typecheck` 0 错误、`pnpm build`（`lib/rollback.js`、`lib/client.js`、`lib/index.js`）通过、`git diff --check` 无异常、所有修改文件 `<= 500` 行，16 目录非真实全量 **1209 / 1209 通过**（148 套件，0 失败，0 跳过，约 29.9 秒）。
+  - 桌面端同步 Web 真机实测（2026-12-30，重启后的真实 DeepSeek Harness `http://127.0.0.1:55054` + **ego lite**，临时房 `AM17方案2测试` 测完已删，用户原有房间无变动）：
+    - 用例 1（单向交接 `大肥鱼 → 反重力`）：首帖仅 `@大肥鱼`（不含 `@反重力`），交接后自动为 `反重力` 创建同源协作单 `#2`（`item_ceff85531ae4`，同 `sourcePostId`，`titleSource: 'model'`，前置 `@大肥鱼 ` 已剥离），`反重力` 直接作诗答复后 `#2` 自动结单为 `done`（`#1` 带 `交接 → 反重力`），右栏合并展示在「来自 `#1` · 2 个 bot」，无重单；
+    - 用例 2（往返交接 `大肥鱼 → 反重力 → 大肥鱼`，3 回合 2 跳）：首帖仅 `@大肥鱼`，`反重力` 经 MCP 省略 `itemId` 主动维护自己的 `#4`（`waiting`）并回传 `@大肥鱼`，宿主在 `#4` 记下 `交接 → 大肥鱼` 且幂等复用 `#3`（全程仅 2 张单 `#3`、`#4`，右栏合并在「来自 `#5` · 2 个 bot」）。
+- 交接状态闭环、总结同步与右栏递进树 / 精准跳转（AM-18，2026-12-30）：
+  - 宿主：`host/items/closure.ts`（最大不动点图收敛 `cascadeHandoffDoneIds`、非拒收待执行回合校验 `hasPendingTurnsInSource`、出边交接校验）+ `host/items/placeholder.ts` / `index.ts` / `rooms/index.ts` / `app/index.ts` 实现全场景交接闭环（单向、多跳/互交接环、扇出全完成、往返 `waiting` 协作单、`handoff_result`/`handoff_failed` 接管、协作者显式 `item_done` 触发及重启恢复）和 `applySummary` 同步刷新协作单标题。
+  - 客户端：`client/tabs/itemGroups.ts` + `ItemsTab.tsx` + `styles.css` + `locale.ts` 实现右栏递进层级树（`buildGroupTree`、`↳` + `由 X 交接`、同标题紧凑展示）、组头摘要标题 + 进度徽标、成员行「回复 `#seq`」直达回复帖、可点击 `交接 → Bot`（同步闪亮同组目标单并跳转消息流）与 `派工` 芯片跳转。
+  - 回归测试：`tests/handoff/handoff.test.ts`、`tests/client-infra/item-groups.test.ts`、`tests/client-infra/items-tab-source.test.ts`。
+  - 自动化验证：`pnpm typecheck` 0 错误、`pnpm build`（`lib/rollback.js`、`lib/client.js`、`lib/index.js`）通过、`git diff --check` 无异常、所有修改文件 `<= 500` 行，16 目录非真实全量 **1212 / 1212 通过**（148 套件，0 失败，0 跳过，约 29.8 秒）。
+  - 桌面端同步 Web 真机实测（2026-12-30，重启后的真实 DeepSeek Harness `http://127.0.0.1:55993` + **ego lite**，临时房 `AM18闭环与UI测试` 测完已删，用户原有房间无变动）：
+    - 右栏递进树 UI、组头摘要标题 + 进度徽标、辅助模型总结同步协作单标题、无横向溢出（`scrollWidth 299 === clientWidth 299`）、点击 `交接 → 反重力` 芯片与 `回复 #seq` 精准跳转消息流并同步高亮目标帖与目标单（`.br-flash`）、用例 2 往返交接（`大肥鱼 → 反重力 → 大肥鱼`）双单 `#3`/`#4` 自动闭环为 `done` 全部通过；
+    - 实测捕获并修复两处真实边界：① 协作者（`反重力`）在自己回合进行中经 MCP 主动调 `room_item_update(to="done")` 后，回合结束进 `syncTurn` 时因该单已 `done` 未再次触发 `reconcileHandoffClosure` → 修复 `syncTurn` 在 `state === 'done' && !declined && table.get(item.id)?.status === 'done'` 时仍触发级联闭环；② 截图核验发现级联闭环事件若携带上游 Bot 的 `turnOpId`，`resolveItemJump` 会命中上游回复帖 → 修复 `resolveItemJump` 严格过滤 `p.author.botId === item.ownerId`。两项均补回归测试并通过全量 **1212 / 1212** + 重新构建。
+    - 补丁后桌面端真机复测（`http://127.0.0.1:60662`，临时房 `AM18补丁复测` 测完已删，原有房间无变动）：单向交接（`#1`、`#2`）与往返交接（`#3`、`#4`）**4/4 全部自动闭环为 `done`**，两组头均显示绿色 `已完成`、开放工单徽标归零（`null`），4 张单的回复跳转（`#3 → 回复 #10`、`#4 → 回复 #8`、`#1 → 回复 #2`、`#2 → 回复 #4`）`authorMatchesOwner` 全部为 `true`，截图目视排版清爽无溢出。
+- Antigravity 冷启动/执行器容错三层加固与「先 `item_done` 再 `@` 交接」传递闭环（AM-19，2026-12-30）：
+  - 变更范围：`host/backends/antigravity/args.ts`（198 行）、`client.ts`（407 行）、`index.ts`（465 行）、`host/items/binding.ts`（125 行）、`placeholder.ts`（369 行）、`closure.ts`（128 行）；回归测试补入 `tests/backends/antigravity.test.ts`、`tests/items/placeholder.test.ts`、`tests/handoff/handoff.test.ts`。
+  - 自动化验证：`pnpm typecheck` 0 错误、`pnpm build`（`lib/rollback.js`、`lib/client.js`、`lib/index.js`）通过、`git diff --check` 无异常、所有修改文件 `<= 500` 行，全量非真实测试 **1217 / 1217 通过**（148 套件，含 `tests/domain/receipt-paths.test.ts`，0 失败，0 跳过，约 30.2 秒）。
+  - 真实 `agy acp`（v1.6.5）端到端验证：
+    1. `tests/real/antigravity.test.ts`：**1 / 1 通过**（47.3 秒）——人设注入、HTTP MCP `room_memory_write`、续接 `session/resume`、`room_ask_user` 提问卡回环、跨进程 `session/fork`；
+    2. 真实 `agy acp` 故障注入实测（`--cloud_code_endpoint http://127.0.0.1:1`，独立临时目录）：**通过**（20.2 秒）——握手期 `modelsUnavailableIn` 精确拦截无模型响应、自动重试 3 次（2 条 `antigravity.openRetry` 日志）、全量吊销 3 个 MCP 令牌、0 次落库坏会话、0 次下发 `session/prompt`；经 `createApp` 房间仅发系统失败提示（零假回复），工单保持 `waiting` 而非 `done`；
+    3. 真实 `agy acp` 多跳交接与连续续接实测（`PeerA → Real Agy [item_done + @PeerB] → PeerB` + 2 轮连续 `session/resume`）：**通过**（50.7 秒）——`Agy` 交接链路与同源协作单完整写入、3 张单全部闭环为 `done`、连续续接均正常完结且零 `failed to construct executor` 泄漏。
+  - 一次性隔离真实 DSH 0.4.0-rc.2 + **ego-browser** 端到端实测（2026-12-30，`DSH_HOME=/tmp/dsh-am19-live`，`dsh-better-sidebar@0.37.0` + 本仓库 `link:`，独立临时空间「AM19隔离验证」，未碰用户桌面端 DSH 与 `~/.dsh`，测完已停服并删除临时目录）：
+    - 启动日志 `bot-rooms.plugin.loaded → effect.storage {ok:true} → routes.registered {codex:true, cliAcp:true, claudeStreamJson:true}` 零报错；真实成员 `反重力`（`agy` 1.6.5）、`ccb`（`ccb-dev`）、`断网反重力`（`agy --cloud_code_endpoint http://127.0.0.1:1`）；
+    - 场景 1（真实冷启动故障注入 `@断网反重力`）：宿主日志记录 2 次 `antigravity.openRetry`（共 3 次尝试）后以 `BackendOpenError` 结算 `turn.failed`，房间仅出系统失败提示、**0 条假 Bot 回复**，工单 `#1` 保持 `waiting`（不误关 `done`）；
+    - 场景 2（真实单源交接 `@反重力` 回合中途 `room_item_update(to="done")` 再 `@ccb`）：`#4`（`反重力`）标 `done` 后依然记下 `交接 → ccb` 并自动生成同源协作子单 `#5`（`↳ 由 反重力 交接`），`ccb` 回复后 `#4`/`#5` 全部 `done`；
+    - 场景 3（真实 3 回合往返 `ccb → 反重力 (session/resume) → ccb`）：`#6`（`ccb`）与 `#7`（`↳ 由 ccb 交接`）双单自动闭环 `done`，全程 `anyExecutorLeak: false`；
+    - UI 与跳转核验：右栏无横向溢出（`scrollWidth 299 === clientWidth 299`），开放工单徽标仅计数 `#1`（`1`），`交接 →` 芯片点击同步闪亮目标单（`.br-item.br-flash`），6 个「回复 `#seq`」按钮（`#6→#21`、`#7→#19`、`#4→#13`、`#5→#15`、`#2→#6`、`#3→#11`）`authorMatchesOwner` **6 / 6 全部为 `true`**，截图目视排版清晰无溢出。
+  - 重启后真实桌面端 DSH 复测（2026-12-30，`http://127.0.0.1:55654` + **ego-browser**「DSH 网页端」，临时房 `AM19桌面端复测` 测完已删，用户原有 4 个房间完整保留）：
+    - 3 成员 4 回合接力（`大肥鱼 → 反重力 [中途 room_item_update(to="done") 后 @ccb] → ccb → 大肥鱼`）：辅助模型总结「发起三步接力并汇总结果收尾」同步生效，`反重力` 中途标 `done` 后仍完整记下 `交接 → ccb` 并生成深度 2 的 `↳ #3 ccb`（`由 反重力 交接`），右栏三级递进树清晰无溢出（`scrollWidth 299 === clientWidth 299`），`#1`/`#2`/`#3` **3/3 自动闭环为 `done`**；
+    - 续聊复测（`@反重力` `session/resume`）：直接回复 `OK_RESUMED_55654`，`#4` 自动闭环为 `done`，全程零 `failed to construct executor` / `MODEL_PLACEHOLDER` 泄漏；
+    - 交互核验：4 个「回复 `#seq`」按钮（`#4→#10`、`#1→#2`、`#2→#4`、`#3→#6`）`authorMatchesOwner` **4 / 4 全部为 `true`**，`交接 →` 芯片点击同步闪亮目标单与目标帖，截图目视排版正常。

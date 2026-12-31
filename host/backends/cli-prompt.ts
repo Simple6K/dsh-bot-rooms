@@ -8,10 +8,13 @@ import { TASK_ITEMS_RULE_CLI } from './itemRule.ts'
 
 export function cliSection(botId: string, cliPath: string, autoCreate = true): string {
   const itemArg = autoCreate ? '[--item-id <itemId>]' : '--item-id <itemId>'
+  const itemAddNote = autoCreate
+    ? 'only for self-initiated work or a separate sub-task — do not duplicate the item already opened for an @-mentioned turn; planned; the answer carries its id'
+    : 'a tracked unit of work the human can follow; planned; the answer carries its id'
   return [
     '## bot-rooms CLI (local; already authenticated through the environment — never print the token)',
     `- Remember something: node "${cliPath}" memory-write --bot-id ${botId} --text "<note>"`,
-    `- Create a work item you own (a tracked unit of work the human can follow; planned; the answer carries its id): node "${cliPath}" item-add --bot-id ${botId} --room-id <the room's name as written in your turn, or its id> --title "<short title>" [--description "<what it is about>"]`,
+    `- Create a work item you own (${itemAddNote}): node "${cliPath}" item-add --bot-id ${botId} --room-id <the room's name as written in your turn, or its id> --title "<short title>" [--description "<what it is about>"]`,
     `- Update a work item: node "${cliPath}" item-update --bot-id ${botId} ${itemArg} [--to <status>] [--note "<text>"] [--comment "<text>"]`,
     `- Ask the human about an item: node "${cliPath}" item-ask --bot-id ${botId} ${itemArg} --questions '<json array of {prompt, options}>'`,
     ...(autoCreate ? [`- ${TASK_ITEMS_RULE_CLI}`] : []),

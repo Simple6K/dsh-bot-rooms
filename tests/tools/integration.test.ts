@@ -62,6 +62,35 @@ describe('tools over the real app', () => {
     }
   })
 
+  it('calling item_add with the same normalized title as the @-assigned auto-item reuses #1 instead of creating #2', async () => {
+    const h = await createAppHarness()
+    try {
+      const { facade, bots, room, scopes } = await roomWith(h, ['Alice'])
+      const alice = bots[0]!
+      let returnedId = ''
+      h.backend.script = async (botId) => {
+        const scope = scopes.get(botId)!
+        const added = valueOf(await invoke<{ item_id: string; title: string }>(scope.definitions, TOOL_NAMES.itemAdd, { title: '给 DSH 安装 DSH-Grind 插件', description: 'install plugin' }))
+        returnedId = added.item_id
+        valueOf(await invoke(scope.definitions, TOOL_NAMES.itemSet, { item_id: added.item_id, status: 'working' }))
+        valueOf(await invoke(scope.definitions, TOOL_NAMES.itemDone, { item_id: added.item_id, note: 'installed' }))
+        return 'installed'
+      }
+      const posted = await facade.rooms.post({ roomId: room.id, authorId: 'human', text: '@Alice 给 DSH 安装 DSH-Grind 插件', commandId: commandId() })
+      await waitFor(() => facade.turns.list(room.id), (turns) => turns.length === 1 && turns[0]!.state === 'done', 'turn done')
+      const all = facade.items.list(room.id)
+      assert.equal(all.length, 1, 'no duplicate #2 item created')
+      assert.equal(all[0]!.id, returnedId)
+      assert.equal(all[0]!.ownerId, alice.id)
+      assert.equal(all[0]!.sourcePostId, posted.post.id)
+      assert.equal(all[0]!.title, '给 DSH 安装 DSH-Grind 插件')
+      assert.equal(all[0]!.status, 'done')
+      assert.equal(facade.items.detail(all[0]!.id)?.description, 'install plugin')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   it('the hand-off target answers through the tool: the body names the tool and the mail id, the decline flows back', async () => {
     const h = await createAppHarness()
     try {

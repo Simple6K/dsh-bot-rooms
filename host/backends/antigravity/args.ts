@@ -11,6 +11,7 @@ import type { AgentPermissionMode } from '../../../shared/domain/types.ts'
 import { ANTIGRAVITY_REFUSED_FLAGS } from '../../../shared/protocol/enums.ts'
 import { MCP_BOT_SERVER_NAME, MCP_WORKER_SERVER_NAME } from '../../cli/mcp.ts'
 import { TASK_ITEMS_RULE_MCP } from '../itemRule.ts'
+import { isRecord } from '../process.ts'
 
 export interface PathEnv {
   readonly PATH?: string | undefined
@@ -168,4 +169,30 @@ export function systemPromptAppendOf(parts: {
     sections.push(`## Persistent memory (MEMORY.md — update only through room_memory_write)\n${parts.memory.trim()}`)
   }
   return sections.join('\n\n---\n\n')
+}
+
+/**
+ * True when an `agy acp` session response indicates the embedded server failed to load its model catalog during boot
+ * (e.g. transient `loadCodeAssist: EOF`): explicit empty `models.availableModels`, or `configOptions` present without
+ * `models` and without any `model` option. Minimal fake ACP servers omitting both fields remain compatible (`false`).
+ */
+export function modelsUnavailableIn(sessionRes: unknown): boolean {
+  if (!isRecord(sessionRes)) return false
+  if (isRecord(sessionRes.models)) {
+    return Array.isArray(sessionRes.models.availableModels) && sessionRes.models.availableModels.length === 0
+  }
+  if (Array.isArray(sessionRes.configOptions)) {
+    return !sessionRes.configOptions.some((entry) => isRecord(entry) && (entry.category === 'model' || entry.id === 'model'))
+  }
+  return false
+}
+
+/**
+ * Detects `agy acp` executor-construction failures emitted as a single-line warning `agent_message_chunk` followed by
+ * `stopReason: 'end_turn'` (e.g. `⚠ failed to construct executor: unknown model key ...` / `plan model not specified`).
+ */
+export function executorFailureOf(text: string): string | undefined {
+  const trimmed = text.trim()
+  const match = /^⚠\s*failed to construct executor:\s*(.+)$/u.exec(trimmed)
+  return match ? `Antigravity ${trimmed}` : undefined
 }

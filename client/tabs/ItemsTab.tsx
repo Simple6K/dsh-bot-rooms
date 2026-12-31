@@ -1,10 +1,13 @@
-/** Design 016 D12. This overview can only cancel open automatic items. Everything else stays read-only. */
-import { useMemo, useState, type ReactNode } from 'react'
-import { cancelActionOf, groupItemsBySource, type ItemGroup } from './itemGroups.ts'
+/** Design 017 D12 & AM-18. Overview shows source groups as hand-off trees with stream jumps; only open automatic items can cancel. */
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  buildGroupTree, cancelActionOf, groupItemsBySource, groupSummaryOf, resolveDispatchJump, resolveHandoffJump, resolveItemJump,
+  type ItemGroup, type ItemTreeNode,
+} from './itemGroups.ts'
 import { runCommand } from '../panel/CreateForms.tsx'
 import type { Context } from '@deepseek-ai/cordis'
 import { ITEM_OPEN_STATUSES } from '../../shared/protocol/enums.ts'
-import type { ItemLinkDto, ItemDto, QuestionCardDto } from '../../shared/protocol/dto.ts'
+import type { ItemLinkDto, ItemDto, PostDto, QuestionCardDto } from '../../shared/protocol/dto.ts'
 import type { BotRoomsLocaleKey, BotRoomsTranslate } from '../locale.ts'
 import { useClientState, useClientStore } from '../store/react.tsx'
 import { NO_ITEMS, NO_POSTS } from '../store/state.ts'
@@ -31,6 +34,14 @@ export function linkLabel(link: ItemLinkDto, t: BotRoomsTranslate, nameOf: (id: 
     case 'handoff': return `${t('items.link.handoff')} → ${nameOf(link.toBotId)}`
     case 'file': return `${t('items.link.file')} ${link.ref}`
   }
+}
+
+function flashItemCard(itemId: string): void {
+  const el = document.querySelector<HTMLElement>(`[data-bot-rooms-item="${itemId}"]`)
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  el.classList.add('br-flash')
+  setTimeout(() => { el.classList.remove('br-flash') }, 1200)
 }
 
 export function ItemsTab(props: { readonly ctx: Context; readonly t: BotRoomsTranslate }): ReactNode {
@@ -64,7 +75,7 @@ export function ItemsTab(props: { readonly ctx: Context; readonly t: BotRoomsTra
             {roomItems.length === 0 ? <p className="br-empty">{props.t('shell.noItems')}</p> : (
               <ul className="br-items">
                 {groups.map(group => (
-                  <Group key={group.sourcePostId ?? group.items[0]!.id} group={group} t={props.t} nameOf={nameOf} onAnswer={answerInStream} />
+                  <Group key={group.sourcePostId ?? group.items[0]!.id} group={group} posts={posts} t={props.t} nameOf={nameOf} onAnswer={answerInStream} />
                 ))}
               </ul>
             )}
@@ -77,6 +88,7 @@ export function ItemsTab(props: { readonly ctx: Context; readonly t: BotRoomsTra
 
 interface RowActions {
   readonly t: BotRoomsTranslate
+  readonly posts: readonly PostDto[]
   readonly onAnswer: (postId: string) => void
   readonly nameOf: (botId: string) => string
 }
@@ -84,19 +96,33 @@ interface RowActions {
 function Group({ group, ...actions }: RowActions & { group: ItemGroup }): ReactNode {
   const [collapsed, setCollapsed] = useState(false)
   const { sourcePostId, seq, items } = group
-  const rows = items.map(item => <ItemRow key={item.id} item={item} seq={seq} {...actions} />)
+  const tree = useMemo(() => buildGroupTree(items), [items])
+  const siblingByOwner = useMemo(() => new Map(items.map(i => [i.ownerId, i.id])), [items])
+  const rows = tree.map(node => (
+    <ItemRow key={node.item.id} node={node} seq={seq} grouped={sourcePostId !== undefined} siblingByOwner={siblingByOwner} {...actions} />
+  ))
   if (sourcePostId === undefined) return rows
   const { t } = actions
+  const summary = groupSummaryOf(group)
+  const progressText = summary.allClosed && summary.done > 0
+    ? t('items.groupDone')
+    : t('items.groupProgress', { done: summary.done, total: summary.total })
   return (
     <li className="br-item-group" data-bot-rooms-item-source={sourcePostId}>
       <div className="br-item-group__head">
         <button type="button" className="br-link" aria-expanded={!collapsed} aria-label={t(collapsed ? 'items.expand' : 'items.collapse')}
           onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'}</button>
-        <button type="button" className="br-link br-item-group__count" onClick={() => actions.onAnswer(sourcePostId)}>
+        <button type="button" className="br-link br-item-group__count" data-bot-rooms-item-source={sourcePostId} onClick={() => actions.onAnswer(sourcePostId)}>
           {seq === undefined ? t('items.fromPostUnloaded') : t('items.fromPostGroup', { n: seq, count: items.length })}
         </button>
+        <span className={`br-badge br-item-group__progress ${summary.allClosed && summary.done > 0 ? 'br-badge--done' : ''}`}>
+          {progressText}
+        </span>
       </div>
-      {!collapsed && <ul className="br-items">{rows}</ul>}
+      {summary.title ? (
+        <div className="br-item-group__title" title={summary.title}>{summary.title}</div>
+      ) : null}
+      {!collapsed && <ul className="br-items br-items--tree">{rows}</ul>}
     </li>
   )
 }
@@ -119,36 +145,109 @@ function Cancel({ item, t }: { item: ItemDto; t: BotRoomsTranslate }): ReactNode
   )
 }
 
-function ItemRow(props: RowActions & { item: ItemDto; seq: number | undefined }): ReactNode {
-  const { item, seq } = props
-  const source = item.sourcePostId
-  // Whether the ask was answered lives on the question card in the stream, not on the item; the card is the truth.
-  const posts = useClientState((state) => state.posts.get(item.roomId) ?? NO_POSTS)
+function LinkChip(props: {
+  readonly link: ItemLinkDto
+  readonly posts: readonly PostDto[]
+  readonly t: BotRoomsTranslate
+  readonly nameOf: (id: string) => string
+  readonly siblingByOwner: ReadonlyMap<string, string>
+  readonly onAnswer: (postId: string) => void
+}): ReactNode {
+  const { link, posts, t, nameOf, siblingByOwner, onAnswer } = props
+  const label = linkLabel(link, t, nameOf)
+  if (link.type === 'handoff') {
+    const jump = resolveHandoffJump(link, posts)
+    const siblingItemId = siblingByOwner.get(link.toBotId)
+    const title = t('items.jumpHandoff', { name: nameOf(link.toBotId) })
+    if (jump || siblingItemId) {
+      return (
+        <button
+          type="button"
+          className="br-lk br-lk--handoff br-lk--clickable"
+          data-bot-rooms-link-jump={jump?.postId ?? siblingItemId}
+          title={title}
+          onClick={() => {
+            if (siblingItemId) flashItemCard(siblingItemId)
+            if (jump) onAnswer(jump.postId)
+          }}
+        >
+          {label}
+        </button>
+      )
+    }
+    return <span className="br-lk br-lk--handoff" title={title}>{label}</span>
+  }
+  if (link.type === 'dispatch') {
+    const jump = resolveDispatchJump(link.ref, posts)
+    if (jump) {
+      return (
+        <button
+          type="button"
+          className="br-lk br-lk--dispatch br-lk--clickable"
+          data-bot-rooms-link-jump={jump.postId}
+          title={t('items.jumpDispatch')}
+          onClick={() => onAnswer(jump.postId)}
+        >
+          {label}
+        </button>
+      )
+    }
+  }
+  return <span className={`br-lk br-lk--${link.type}`} title={link.ref}>{label}</span>
+}
+
+function ItemRow(props: RowActions & {
+  readonly node: ItemTreeNode
+  readonly seq: number | undefined
+  readonly grouped: boolean
+  readonly siblingByOwner: ReadonlyMap<string, string>
+}): ReactNode {
+  const { node, seq, grouped, siblingByOwner, posts, t, nameOf, onAnswer } = props
+  const { item, depth, fromBotId, sameTitleAsParent } = node
   const questionPost = item.questionPostId === undefined ? undefined : posts.find((post) => post.id === item.questionPostId)
   const card: QuestionCardDto | undefined = questionPost?.card?.type === 'question' ? questionPost.card : undefined
+  const jump = resolveItemJump(item, posts)
+  const compactChild = depth > 0 && sameTitleAsParent
+  const style = depth > 0 ? ({ '--br-depth': String(Math.min(depth, 3)) } as CSSProperties) : undefined
   return (
-    <li className="br-item" data-bot-rooms-item={item.id} data-bot-rooms-item-status={item.status}>
+    <li
+      className={depth > 0 ? 'br-item br-item--nested' : 'br-item'}
+      style={style}
+      data-bot-rooms-item={item.id}
+      data-bot-rooms-item-status={item.status}
+      data-bot-rooms-item-depth={depth}
+    >
       <div className="br-item__line">
+        {depth > 0 ? <span className="br-item__branch" aria-hidden="true">↳</span> : null}
         <span className="br-item__num">#{String(item.number)}</span>
-        <span className="br-item__title">{item.title}</span>
-        <span className={`br-badge br-badge--${item.status}`}>{props.t(STATUS_LABEL[item.status])}</span>
+        <span className="br-item__title" title={compactChild ? item.ownerName : item.title}>
+          {compactChild ? item.ownerName : item.title}
+        </span>
+        <span className={`br-badge br-badge--${item.status}`}>{t(STATUS_LABEL[item.status])}</span>
       </div>
       <div className="br-item__meta">
-        <span className="br-dim">{item.ownerName}</span>
-        {source !== undefined && (
-          <button type="button" className="br-link" data-bot-rooms-item-source={source} onClick={() => props.onAnswer(source)}>
-            {seq === undefined ? props.t('items.fromPostUnloaded') : props.t('items.fromPost', { n: seq })}
+        {!compactChild ? <span className="br-dim">{item.ownerName}</span> : null}
+        {fromBotId !== undefined ? (
+          <span className="br-dim br-item__from">{t('items.handedFrom', { name: nameOf(fromBotId) })}</span>
+        ) : null}
+        {jump !== undefined && (jump.kind === 'reply' || !grouped) ? (
+          <button type="button" className="br-link" data-bot-rooms-item-jump={jump.postId} onClick={() => onAnswer(jump.postId)}>
+            {jump.kind === 'reply' && jump.seq !== undefined
+              ? t('items.viewReply', { n: jump.seq })
+              : (seq === undefined ? t('items.fromPostUnloaded') : t('items.fromPost', { n: seq }))}
           </button>
-        )}
-        {item.doneMeans === null ? null : <span className="br-dim">{props.t('items.doneMeans', { text: item.doneMeans })}</span>}
+        ) : null}
+        {item.doneMeans === null ? null : <span className="br-dim">{t('items.doneMeans', { text: item.doneMeans })}</span>}
       </div>
       {item.links.length > 0 ? (
         <div className="br-item__links">
-          {item.links.map((link, at) => <span key={`${link.type}-${String(at)}`} className={`br-lk br-lk--${link.type}`} title={link.ref}>{linkLabel(link, props.t, props.nameOf)}</span>)}
+          {item.links.map((link, at) => (
+            <LinkChip key={`${link.type}-${String(at)}`} link={link} posts={posts} t={t} nameOf={nameOf} siblingByOwner={siblingByOwner} onAnswer={onAnswer} />
+          ))}
         </div>
       ) : null}
-      <AskLine item={item} card={card} t={props.t} onAnswer={props.onAnswer} />
-      <Cancel key={item.status} item={item} t={props.t} />
+      <AskLine item={item} card={card} t={t} onAnswer={onAnswer} />
+      <Cancel key={item.status} item={item} t={t} />
     </li>
   )
 }

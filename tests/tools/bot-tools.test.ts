@@ -230,8 +230,70 @@ describe('bot tools · item_* (I6 / I7)', () => {
     const r = rig()
     assert.match(failureText(await r.call(TOOL('item_add'), { title: 'x'.repeat(LIMITS.itemTitleMax + 1) })), /title must be at most 200/u)
     assert.equal(r.callsTo('items', 'create').length, 0)
-    const refused = rig((call) => call.module === 'items' ? Promise.reject(new BotRoomsError('RoomNotFound', 'room-1')) : base(call))
+    const refused = rig((call) => call.module === 'items' && call.method === 'create' ? Promise.reject(new BotRoomsError('RoomNotFound', 'room-1')) : base(call))
     assert.match(failureText(await refused.call(TOOL('item_add'), { title: 't' })), /room does not exist/u)
+  })
+
+  it('item_add reuses the bound open auto-created item when the normalized title matches and still creates a new item for distinct sub-tasks', async () => {
+    const placeholder: BotItem = { ...item, id: 'item-1', title: '@Ada 给 DSH 安装 DSH-Grind 插件', sourcePostId: 'p1', status: 'working' }
+    const withAuto = (existing: BotItem): Script => (call) => {
+      switch (`${call.module}.${call.method}`) {
+        case 'bots.get': return { id: BOT, name: 'Ada' }
+        case 'items.list': return [existing]
+        case 'items.get': return call.args[0] === existing.id ? existing : undefined
+        case 'items.edit': {
+          const patch = call.args[1] as { title?: string }
+          return Promise.resolve({ ...existing, ...(patch.title === undefined ? {} : { title: patch.title }), version: existing.version + 1 })
+        }
+        default: return base(call)
+      }
+    }
+    // Matching the @Bot placeholder strips the mention, updates title/description via edit, and never calls create.
+    const r1 = rig(withAuto(placeholder))
+    const out1 = await r1.call<{ item_id: string; title: string; version: number }>(TOOL('item_add'), { title: '给 DSH 安装 DSH-Grind 插件', description: 'detail' })
+    assert.equal(out1.ok, true)
+    if (out1.ok) assert.deepEqual({ item_id: out1.value.item_id, title: out1.value.title, version: out1.value.version }, { item_id: 'item-1', title: '给 DSH 安装 DSH-Grind 插件', version: 2 })
+    assert.equal(r1.callsTo('items', 'create').length, 0)
+    assert.deepEqual(r1.callsTo('items', 'edit')[0]?.args, ['item-1', { title: '给 DSH 安装 DSH-Grind 插件', description: 'detail' }, { kind: 'bot', botId: BOT }])
+    assert.ok(r1.logs.includes('item.addDeduped'))
+
+    // Matching the already-summarized title with no extra fields reuses without calling edit or create.
+    const summarized: BotItem = { ...placeholder, title: '给 DSH 安装 DSH-Grind 插件' }
+    const r2 = rig(withAuto(summarized))
+    const out2 = await r2.call<{ item_id: string }>(TOOL('item_add'), { title: '  给 DSH 安装 DSH-Grind 插件  ' })
+    assert.equal(out2.ok, true)
+    if (out2.ok) assert.equal(out2.value.item_id, 'item-1')
+    assert.equal(r2.callsTo('items', 'create').length, 0)
+    assert.equal(r2.callsTo('items', 'edit').length, 0)
+    assert.ok(r2.logs.includes('item.addDeduped'))
+
+    // Extra internal whitespace / casing difference still reuses #1 instead of creating #2.
+    const r2b = rig(withAuto(summarized))
+    assert.equal((await r2b.call(TOOL('item_add'), { title: '给 dsh  安装 dsh-grind 插件' })).ok, true)
+    assert.equal(r2b.callsTo('items', 'create').length, 0)
+
+    // Distinct sub-task title still creates a separate item.
+    const r3 = rig(withAuto(summarized))
+    assert.equal((await r3.call(TOOL('item_add'), { title: '另一个独立子任务' })).ok, true)
+    assert.equal(r3.callsTo('items', 'create').length, 1)
+    assert.equal(r3.logs.includes('item.addDeduped'), false)
+
+    // Closed auto-created item is not reused.
+    const r4 = rig(withAuto({ ...summarized, status: 'done' }))
+    assert.equal((await r4.call(TOOL('item_add'), { title: '给 DSH 安装 DSH-Grind 插件' })).ok, true)
+    assert.equal(r4.callsTo('items', 'create').length, 1)
+  })
+
+  it('item_add description warns against duplicating @-mentioned tasks when autoCreate is enabled and keeps the manual description when disabled', () => {
+    const autoDef = rig().definitions.get(TOOL('item_add'))!
+    assert.match(autoDef.description, /Do NOT call this for a task the human @-mentioned you about/u)
+    const fake = createFakeFacade(base)
+    const manualFacade = { ...fake.facade, items: new Proxy(fake.facade.items, { get: (target, prop, recv) => prop === 'autoCreate' ? false : Reflect.get(target, prop, recv) }) }
+    const scope = captureScope()
+    createToolRegistrar({ facade: manualFacade, log: () => undefined, now: () => 1_000 }).register(scope.scope, BOT, { sessionId: 'sess-m', workerDispatchId: undefined })
+    const manualDef = scope.definitions.get(TOOL('item_add'))!
+    assert.doesNotMatch(manualDef.description, /Do NOT call this for a task the human @-mentioned you about/u)
+    assert.match(manualDef.description, /Use it for anything the human should be able to follow/u)
   })
 
   it('item_set edits fields, changes status, or both in that order; a bot actor is always the bound bot', async () => {

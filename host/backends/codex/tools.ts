@@ -34,9 +34,13 @@ function specs(tools: Partial<Record<CliVerb, string>>, worker: boolean) {
 }
 
 const manual = specs(botTools, false)
+const noDupAdd = ' Do not call this for an @-mentioned task: the system already opened an item for this turn.'
 const omit = ' Omit itemId inside a turn the human @-ed you about: the system tracks that item.'
 const members = specs({
-  ...botTools, 'item-update': botTools['item-update'] + omit, 'item-ask': botTools['item-ask'] + omit,
+  ...botTools,
+  'item-add': botTools['item-add'] + noDupAdd,
+  'item-update': botTools['item-update'] + omit,
+  'item-ask': botTools['item-ask'] + omit,
 }, false)
 const workers = specs(workerTools, true)
 

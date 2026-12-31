@@ -13,7 +13,7 @@ import { createApproval, type ApprovalModule } from '../approval/index.ts'
 import type { PromptRequestInfo } from '../backends/claude-stream-json/index.ts'
 import { createBots } from '../bots/index.ts'
 import { createDispatch, type DispatchModule } from '../dispatch/index.ts'
-import { createHandoff, type HandoffModule } from '../handoff/index.ts'
+import { createHandoff, resultMailId, type HandoffModule } from '../handoff/index.ts'
 import { bindingOf } from '../items/binding.ts'
 import { createItems, type ItemsModule } from '../items/index.ts'
 import { createPosts } from '../posts/index.ts'
@@ -275,6 +275,9 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
     openWorkOf: (itemId) => dispatchRef?.openWorkOf(itemId) ?? { workers: [] },
     hasDispatches: (itemId) => storage.dispatches.list().some((d) => d.itemId === itemId) || (dispatchRef?.openWorkOf(itemId).workers.length ?? 0) > 0,
     turnOf: (id) => turns.get(id),
+    mailOf: (mailId) => handoffRef?.infoOf(mailId),
+    isHandoffDeclined: (mailId) => handoffRef?.infoOf(resultMailId(mailId)) !== undefined,
+    turnsOfRoom: (roomId) => turns.list(roomId),
     enqueueSystem,
     now,
     sleep: options.sleep,
@@ -286,7 +289,9 @@ export function createApp(storage: Storage, backends: BackendRegistry, options: 
   const unsubscribeProgress = turns.subscribe((id, state) => {
     if (!items.autoCreate || state === 'reserved' || state === 'done') return
     const turn = turns.get(id)
-    if (turn?.trigger.kind === 'post') void items.syncTurn(turn)
+    if (turn && (turn.trigger.kind === 'post' || turn.trigger.kind === 'handoff' || turn.trigger.kind === 'handoff_result' || turn.trigger.kind === 'handoff_failed')) {
+      void items.syncTurn(turn)
+    }
   })
 
   const approval = createApproval({ storage, enqueueSystem, retry })

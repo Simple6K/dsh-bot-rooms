@@ -80,8 +80,13 @@ test('host-only handoff link is unmailed, idempotent, and protects an open item 
   assert.equal(items.events(id)[1]?.mail, null)
   assert.equal(await items.reclaim(id), false)
   await items.transition(id, 'done', actor)
-  await items.link(id, { ...link, ref: 'm2' }, actor)
-  assert.deepEqual(items.get(id)?.links, [link])
+  const m2 = { ...link, ref: 'm2' } as const
+  await items.link(id, m2, actor)
+  assert.deepEqual(items.get(id)?.links, [link, m2], 'done item still records outgoing handoff link (Scenario 2)')
+  const { id: canceledId } = await create('p-canceled')
+  await items.transition(canceledId, 'canceled', actor)
+  await items.link(canceledId, { ...link, ref: 'm3' }, actor)
+  assert.deepEqual(items.get(canceledId)?.links, [], 'canceled item skips handoff link')
 })
 
 test('retryable failure on reclaim update does not block concurrent bot edit during backoff', async t => {

@@ -27,7 +27,7 @@ export function itemCreator(deps: ItemsDeps, kick: () => void): ItemsFacade['cre
     const id = newId('item')
     const at = now()
     const record: ItemRecord = {
-      id, number, titleSource: 'first-line', roomId: input.roomId, ownerId: input.ownerBotId, ownerName: owner.name, title: input.title.trim(),
+      id, number, titleSource: input.titleSource ?? 'first-line', roomId: input.roomId, ownerId: input.ownerBotId, ownerName: owner.name, title: input.title.trim(),
       ...(input.sourcePostId === undefined ? {} : { sourcePostId: input.sourcePostId }),
       description: input.description ?? null, doneMeans: input.doneMeans ?? null, status: 'planned', links: [],
       version: 1, lastEventId: '', events: [], createdAt: at, updatedAt: at,

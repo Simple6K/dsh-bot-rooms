@@ -31,6 +31,9 @@ export interface ItemsDeps {
   readonly openWorkOf: (itemId: string) => OpenWork
   readonly hasDispatches?: ((itemId: string) => boolean) | undefined
   readonly turnOf?: ((operationId: string) => Turn | undefined) | undefined
+  readonly mailOf?: ((mailId: string) => { readonly srcTurnOpId: string } | undefined) | undefined
+  readonly isHandoffDeclined?: ((mailId: string) => boolean) | undefined
+  readonly turnsOfRoom?: ((roomId: string) => readonly Turn[]) | undefined
   readonly enqueueSystem: (roomId: string, cmd: RoomCommand) => Promise<unknown>
   readonly now?: (() => number) | undefined
   readonly sleep?: Sleeper | undefined
@@ -261,6 +264,7 @@ export function createItems(deps: ItemsDeps): ItemsModule {
           .catch((error: unknown) => { console.error(`bot-rooms.items: expiring question card failed: ${String(error)}`) })
       }
       if (mail !== null) module.kick()
+      if (to === 'done' && updated.sourcePostId !== undefined) await placeholders.reconcileHandoffClosure(updated.roomId, updated.sourcePostId)
       return toItem(updated)
     },
 

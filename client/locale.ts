@@ -48,7 +48,8 @@ export type BotRoomsLocaleKey =
   | `agent.${AgentKind}`
   | 'editor.memory' | 'editor.memoryHint' | 'editor.replaceMemory' | 'editor.skillImport' | 'editor.skillName' | 'editor.importSkill' | 'editor.openHint'
   | 'items.fromPost' | 'items.fromPostGroup' | 'items.fromPostUnloaded' | 'items.cancel' | 'items.cancelNote'
-  | 'items.expand' | 'items.collapse' | 'toast.itemCanceled' | 'stream.workItems' | 'stream.workItemsNote'
+  | 'items.expand' | 'items.collapse' | 'items.handedFrom' | 'items.viewReply' | 'items.jumpHandoff' | 'items.jumpDispatch' | 'items.groupProgress' | 'items.groupDone'
+  | 'toast.itemCanceled' | 'stream.workItems' | 'stream.workItemsNote'
   | 'items.overviewHint' | 'items.doneMeans' | 'items.answerInStream' | 'items.answered' | 'items.postNotLoaded'
   | 'items.status.planned' | 'items.status.working' | 'items.status.waiting' | 'items.status.needs_you' | 'items.status.done' | 'items.status.canceled'
   | 'items.link.dispatch' | 'items.link.pr' | 'items.link.url' | 'items.link.file' | 'items.link.handoff'
@@ -314,12 +315,18 @@ export const DICTIONARY = {
     'editor.skillName': '技能名',
     'editor.importSkill': '导入技能',
     'editor.openHint': '点击编辑 Bot',
-    'items.overviewHint': '点来源查看交办帖。自动创建的开放工单可以取消。',
+    'items.overviewHint': '点来源、回复或交接芯片定位消息。自动创建的开放工单可以取消。',
     'items.fromPost': '来自 #{n}',
     'items.fromPostGroup': '来自 #{n} · {count} 个 bot',
     'items.fromPostUnloaded': '来自更早的帖子',
     'items.expand': '展开工单',
     'items.collapse': '折叠工单',
+    'items.handedFrom': '由 {name} 交接',
+    'items.viewReply': '回复 #{n}',
+    'items.jumpHandoff': '跳转到 {name} 的相关消息',
+    'items.jumpDispatch': '跳转到派工进度卡',
+    'items.groupProgress': '{done}/{total}',
+    'items.groupDone': '已完成',
     'items.cancel': '取消',
     'items.cancelNote': '取消这张自动创建的工单。还有 worker 在运行时无法取消。',
     'toast.itemCanceled': '已取消工单',
@@ -626,12 +633,18 @@ export const DICTIONARY = {
     'editor.skillName': 'Skill name',
     'editor.importSkill': 'Import skill',
     'editor.openHint': 'Click to edit the bot',
-    'items.overviewHint': 'Select a source to see the request. You can cancel open items created automatically.',
+    'items.overviewHint': 'Select a source, reply, or hand-off chip to jump to its message. You can cancel open automatic items.',
     'items.fromPost': 'From #{n}',
     'items.fromPostGroup': 'From #{n} · Bots ×{count}',
     'items.fromPostUnloaded': 'From an earlier post',
     'items.expand': 'Expand work items',
     'items.collapse': 'Collapse work items',
+    'items.handedFrom': 'from {name}',
+    'items.viewReply': 'Reply #{n}',
+    'items.jumpHandoff': "Jump to {name}'s message",
+    'items.jumpDispatch': 'Jump to worker card',
+    'items.groupProgress': '{done}/{total}',
+    'items.groupDone': 'Done',
     'items.cancel': 'Cancel',
     'items.cancelNote': 'Cancel this automatic item. A running worker prevents cancellation.',
     'toast.itemCanceled': 'Work item canceled',

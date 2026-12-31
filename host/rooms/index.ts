@@ -10,11 +10,11 @@ import { LIMITS } from '../../shared/protocol/limits.ts'
 import type { ReplyMode } from '../../shared/protocol/enums.ts'
 import { MemberPermissionSchema } from '../../shared/protocol/permission.ts'
 import type { RoomCommand } from '../../shared/protocol/commands.ts'
-import { askText, audience, cutTailAtCodeUnits, isOwnMessage, isQuotable, isQuotableNotice, operationIdFor, receiptDetailOf, receiptOutcomeOf, replyRefOf, turnEndNoticeOf, workerReceiptPost, type MemberInfo, type Post, type Receipt, type ReceiptEnd, type ReceiptOutcome, type ReplyRef, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
+import { askText, audience, boundItemOf, cutTailAtCodeUnits, isOwnMessage, isQuotable, isQuotableNotice, operationIdFor, receiptDetailOf, receiptOutcomeOf, replyRefOf, turnEndNoticeOf, workerReceiptPost, type MemberInfo, type Post, type Receipt, type ReceiptEnd, type ReceiptOutcome, type ReplyRef, type Room, type SystemNotice, type Turn, type TurnTrigger } from '../../shared/domain/index.ts'
 import type { BotsFacade, HandoffFacade, HandoffPlan, PostResult, RoomSummary, RoomsFacade, TurnsFacade } from '../facade.ts'
 import { approvalCard, type ApprovalModule } from '../approval/index.ts'
 import type { DispatchModule } from '../dispatch/index.ts'
-import { linkHandoffs } from '../items/binding.ts'
+import { bindingReadsOf, linkHandoffs } from '../items/binding.ts'
 import { answerNote, type ItemsModule } from '../items/index.ts'
 import { resultMailId, type HandoffModule, type MailFacts } from '../handoff/index.ts'
 import type { PostsFacade } from '../facade.ts'
@@ -26,7 +26,7 @@ import type { TurnsModule } from '../turns/index.ts'
 export interface RoomServices {
   readonly turns: TurnsFacade & Pick<TurnsModule, 'snapshotOf' | 'resolveQuestion' | 'cancelRoom' | 'purgeOrphans' | 'forgetRoom' | 'forgetSession' | 'retryRefused'>
   readonly handoff: Pick<HandoffFacade, 'factsOf' | 'plan' | 'commit'> & Pick<HandoffModule, 'purgeOrphans' | 'infoOf'>
-  readonly items: Pick<ItemsModule, 'list' | 'link' | 'autoCreate' | 'syncTurn' | 'itemIdOfEvent' | 'placeholdersFor' | 'reclaimPlaceholders' | 'summarize' | 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo' | 'purgeOrphans'>
+  readonly items: Pick<ItemsModule, 'get' | 'list' | 'link' | 'autoCreate' | 'syncTurn' | 'reconcileHandoffClosure' | 'itemIdOfEvent' | 'placeholdersFor' | 'ensureHandoffItem' | 'reclaimPlaceholders' | 'summarize' | 'owe' | 'recordOf' | 'questionsOf' | 'answer' | 'append' | 'wakeInfo' | 'purgeOrphans'>
   readonly approval: ApprovalModule
   /** `handoff-result`: the target bot of a peer mail. */
   readonly mailTarget: (mailId: string) => string | undefined
@@ -550,6 +550,10 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
       } catch (error) {
         console.error(`bot-rooms.rooms: handoff-eval after ${cmd.turnOpId} failed: ${String(error)}`)
       }
+      // `handoff_result` turns are born with `handoffEvaluated: true` (I5), so `handoffEval` returns early; sync progress directly.
+      if (turn.trigger.kind === 'handoff_result') {
+        await svc.items.syncTurn({ ...turn, state: 'done', handoffEvaluated: true }, reply)
+      }
       return
     }
     const reason = cmd.error ?? 'unknown failure'
@@ -654,7 +658,9 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     const plan = await svc.handoff.plan(reply, turn)
     if (plan.targets.length === 0) {
       await svc.handoff.commit(turnOpId, [])
-      if (turn.trigger.kind === 'post') await svc.items.syncTurn({ ...turn, handoffEvaluated: true }, reply)
+      if (turn.trigger.kind === 'post' || turn.trigger.kind === 'handoff' || turn.trigger.kind === 'handoff_failed') {
+        await svc.items.syncTurn({ ...turn, handoffEvaluated: true }, reply)
+      }
       return
     }
     try {
@@ -673,8 +679,8 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
     }
     // Mails first (commit), then delivery: the target's turn body reads the mail facts (4.1 step 4).
     await svc.handoff.commit(turnOpId, plan.targets.map((target) => target.botId))
-    // The mail is committed. Neither a binding read nor a link write may undo delivery (F5).
-    await linkHandoffs(svc, turn, plan.mails, log).catch(() => log('item.linkFailed', { turnOpId, error: 'binding' }))
+    // The mail is committed. Neither a binding read nor a link/collaborator-item write may undo delivery (F5).
+    await linkHandoffs({ ...svc, bots: deps.bots }, turn, plan.mails, log).catch(() => log('item.linkFailed', { turnOpId, error: 'binding' }))
     await pushReservedHandoffTargets(turn, plan, reply.id)
     const names = plan.targets.map((target) => deps.bots.get(target.botId)?.name ?? target.botId)
     // A hand-off to exactly one bot names its target's turn, so quoting 「已交接给 X」 reaches X (2026-12-18).
@@ -1021,14 +1027,30 @@ export function createRooms(deps: RoomsDeps): RoomsModule {
 
     async recoverItemProgress() {
       // Reconcile existing rows only. Never recreate a reclaimed item or infer success from turn.state alone.
-      const { items, turns } = services_()
+      const svc = services_()
+      const { items, turns } = svc
+      const reads = bindingReadsOf(svc)
+      const sources = new Map<string, { roomId: string; sourcePostId: string }>()
       for (const item of items.list()) {
         if (!item.sourcePostId || item.status === 'done' || item.status === 'canceled') continue
+        sources.set(`${item.roomId}:${item.sourcePostId}`, { roomId: item.roomId, sourcePostId: item.sourcePostId })
         const op = operationIdFor({ kind: 'post', postId: item.sourcePostId, roomId: item.roomId }, item.ownerId)
-        const turn = turns.get(op)
+        let turn = turns.get(op)
+        if (!turn) {
+          const candidates = turns.list(item.roomId).filter((t) => {
+            if (t.botId !== item.ownerId) return false
+            if (t.trigger.kind !== 'handoff' && t.trigger.kind !== 'handoff_result' && t.trigger.kind !== 'handoff_failed') return false
+            const match = boundItemOf(t, reads)
+            return match.kind === 'item' && match.itemId === item.id
+          })
+          turn = candidates.at(-1)
+        }
         if (!turn) continue
-        const replyId = replyOf.get(op)
+        const replyId = replyOf.get(turn.operationId)
         await items.syncTurn(turn, replyId ? deps.posts.get(replyId) : undefined)
+      }
+      for (const { roomId, sourcePostId } of sources.values()) {
+        await items.reconcileHandoffClosure(roomId, sourcePostId)
       }
     },
 

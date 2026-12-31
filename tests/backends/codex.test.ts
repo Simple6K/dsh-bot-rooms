@@ -189,6 +189,8 @@ test('Codex routes approvals and choice cards, blocks secret questions and keeps
     assert.doesNotMatch(roomTools({ ...ctx, itemsAutoCreate: false }).specs.find(s => s.name === name)!.description, /Omit itemId/u)
     assert.ok(!tool.inputSchema.required?.includes('itemId'))
   }
+  assert.match(member.specs.find(s => s.name === 'room_item_add')!.description, /Do not call this for an @-mentioned task/u)
+  assert.doesNotMatch(roomTools({ ...ctx, itemsAutoCreate: false }).specs.find(s => s.name === 'room_item_add')!.description, /Do not call this for an @-mentioned task/u)
   const worker = roomTools({ ...ctx, dispatchId: 'd' })
   const params = { itemId: 'i', questions: [{ id: 'q', question: 'Color?', options: [{ label: 'red' }] }] }
   assert.deepEqual(await member.request('item/tool/requestUserInput', params, 'op'), { answers: { q: { answers: ['red'] } } })

@@ -4,7 +4,9 @@
 
 ### 实现校正
 
-- 2026-12-29 用户反馈直接交付后工单还停在待开始。D9 和 N6 按 DECISIONS AL-14 修订，已有自动单启动时按回合、答复和交接结果校正。
+- 2026-12-29 用户反馈直接交付后工单还停在待开始。D9 和 N6 按 DECISIONS AM-14 修订，已有自动单启动时按回合、答复和交接结果校正。
+- 2026-12-30 按用户确认（DECISIONS AM-17，方案 2）修订多 Bot 多轮交接绑定：将 `BINDING_DEPTH_MAX` 放宽至 `LIMITS.handoffDepthHardMax`（64），纳入 `handoff_failed` 回溯；当持有开放自动单的 Bot 交接给其他成员时，在交接投递前为目标成员按 `(roomId, sourcePostId, ownerBotId)` 幂等创建同源协作单（继承去前置 `@` 的初始任务标题，`titleSource: 'model'`，`mail: false`），并纳入 `syncTurn`（直接回复自动 `done`、拒收交接自动 `canceled`、并发同单活跃回合不互相抢关）与启动恢复。非 `@` 自发帖仍保持 D11 不自动建单。
+- 2026-12-30 落地 DECISIONS AM-18：补齐交接后状态闭环（`host/items/closure.ts` + `reconcileHandoffClosure`，覆盖单向委托、扇出全完成、多跳级联、往返闭环、`handoff_result`/`handoff_failed` 接管及协作者显式 `item_done`），首帖辅助总结同步刷新快速交接协作单标题；右栏升级为基于 `made.actor` 的递进层级树 + 组头摘要进度 + 成员回复 / 交接芯片 / 派工芯片精准跳转。
 
 - F18 在恢复中立即结束 delivered 回合。因此在 `turns.recover()` 之前取启动快照，在 `dispatch.recover()` 之后补单。未持久化 addressed，整帖无单时用当前名称核对 @，引用按当前回复模式核对，受众只来自启动快照。期间改名或切换模式可能影响判断。
 - 辅助任务还注册了独立的 Loader 设置行。模型流必须明确结束于 stop，回收会额外检查提问、准备中的派工和活动 worker。单张工单写失败不影响其它成员。

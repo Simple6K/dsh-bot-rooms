@@ -107,10 +107,12 @@ const ASK_USER_TOOL_SCHEMA = {
   },
 } as const
 
+const NO_DUP_ADD_HINT = ' Do not call this for an @-mentioned task: the system already opened an item for this turn.'
 const OMIT_ITEM_ID_HINT = ' Omit itemId inside a turn the human @-ed you about: the system tracks that item.'
 const BOT_TOOLS_MANUAL = buildSpecs(BOT_TOOL_DESCRIPTIONS, ['botId', 'roomId'])
 const BOT_TOOLS_AUTO = buildSpecs({
   ...BOT_TOOL_DESCRIPTIONS,
+  'item-add': `${BOT_TOOL_DESCRIPTIONS['item-add']}${NO_DUP_ADD_HINT}`,
   'item-update': `${BOT_TOOL_DESCRIPTIONS['item-update']}${OMIT_ITEM_ID_HINT}`,
   'item-ask': `${BOT_TOOL_DESCRIPTIONS['item-ask']}${OMIT_ITEM_ID_HINT}`,
 }, ['botId', 'roomId'])

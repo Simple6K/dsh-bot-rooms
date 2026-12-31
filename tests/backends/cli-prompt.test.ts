@@ -3,7 +3,7 @@
  * the caller is allowed is named with its identity bound, so the prompt and the script stay one contract. Design 010 added
  * `dispatch-follow-up` to the bot section (after `dispatch`) and `prev-round` to the worker section.
  */
-import { TASK_ITEMS_RULE_CLI } from '../../host/backends/itemRule.ts'
+import { TASK_ITEMS_RULE, TASK_ITEMS_RULE_CLI, TASK_ITEMS_RULE_MCP } from '../../host/backends/itemRule.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { cliSection, workerCliSection } from '../../host/backends/cli-prompt.ts'
@@ -15,6 +15,11 @@ describe('backends/cli-prompt (one contract for cli-acp and claude-stream-json, 
     const section = cliSection('bot-1', CLI)
     const disabled = cliSection('bot-1', CLI, false)
     assert.ok(!disabled.includes(TASK_ITEMS_RULE_CLI))
+    assert.ok(section.includes('do not duplicate the item already opened for an @-mentioned turn'))
+    assert.ok(!disabled.includes('do not duplicate the item already opened for an @-mentioned turn'))
+    assert.match(TASK_ITEMS_RULE, /不要再调用 item_add 重复建单/u)
+    assert.match(TASK_ITEMS_RULE_CLI, /do not call item-add to create a duplicate/u)
+    assert.match(TASK_ITEMS_RULE_MCP, /do not call room_item_add to create a duplicate/u)
     assert.ok(disabled.includes('item-update --bot-id bot-1 --item-id <itemId>'))
     for (const verb of ['item-update', 'item-ask']) assert.ok(section.includes(verb + ' --bot-id bot-1 [--item-id <itemId>]'))
     assert.ok(section.indexOf('item-ask --bot-id') < section.indexOf(TASK_ITEMS_RULE_CLI))

@@ -15,14 +15,14 @@ import type { EffectivePermission } from '../../shared/domain/permissions.ts'
 import type { Bot } from '../../shared/domain/types.ts'
 import { CLI_TOKEN_HEADER } from '../../shared/protocol/cli.ts'
 import { createAntigravityBackend, type AntigravityBackendOptions } from '../../host/backends/antigravity/index.ts'
-import { allowRuleMatches, buildAntigravityArgv, resolveAntigravityCommand, systemPromptAppendOf } from '../../host/backends/antigravity/args.ts'
+import { allowRuleMatches, buildAntigravityArgv, executorFailureOf, modelsUnavailableIn, resolveAntigravityCommand, systemPromptAppendOf } from '../../host/backends/antigravity/args.ts'
 import { TASK_ITEMS_RULE_MCP } from '../../host/backends/itemRule.ts'
 import type { SubprocessSpecLike } from '../../host/backends/process.ts'
 import { agentRecordOf } from '../../host/bots/index.ts'
 import { createCliIdentityRegistry, type CliDispatcher, type CliRequest } from '../../host/cli/index.ts'
 import { createMcpRouteHandler, MCP_BOT_SERVER_NAME, MCP_WORKER_SERVER_NAME } from '../../host/cli/mcp.ts'
 import type { ApiResponse } from '../../host/api/routes.ts'
-import { BackendOpenError, type ApprovalRequest, type BackendSink, type TurnActivityEvent } from '../../host/ports.ts'
+import { BackendOpenError, TurnCancelled, TurnFailed, type ApprovalRequest, type BackendSink, type TurnActivityEvent } from '../../host/ports.ts'
 
 const baseBot: Bot = {
   id: 'bot_agy',
@@ -560,4 +560,195 @@ test('session/load returning {} without sessionId preserves knownId with resumed
   const promptCall = workerFx.rpcCalls.find((c) => c.method === 'session/prompt')!
   assert.equal(promptCall.params.sessionId, 'known-worker-id')
   assert.equal((promptCall.params.prompt as Array<{ text: string }>)[0]?.text, 'resume task')
+})
+
+test('modelsUnavailableIn and executorFailureOf classify real agy acp failure shapes without false positives', () => {
+  assert.equal(modelsUnavailableIn({
+    sessionId: 's1',
+    models: { availableModels: [{ modelId: 'gemini-4-neon-high', name: 'Gemini Neon (High)' }] },
+    configOptions: [{ id: 'model', category: 'model' }, { id: 'mode', category: 'mode' }],
+  }), false)
+  assert.equal(modelsUnavailableIn({
+    sessionId: 's1',
+    modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+    configOptions: [{ id: 'mode', category: 'mode' }],
+  }), true, 'configOptions without model and without models object signals cold-boot loadCodeAssist failure')
+  assert.equal(modelsUnavailableIn({ sessionId: 's1', models: { availableModels: [] } }), true)
+  assert.equal(modelsUnavailableIn({ sessionId: 's1', modes: { currentModeId: 'default' } }), false, 'minimal fake server stays compatible')
+
+  assert.match(
+    executorFailureOf('\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n') ?? '',
+    /MODEL_PLACEHOLDER_M532/,
+  )
+  assert.match(
+    executorFailureOf('\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n') ?? '',
+    /plan model not specified/,
+  )
+  assert.equal(
+    executorFailureOf('Explanation:\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532'),
+    undefined,
+    'multi-line prose mentioning the error is not misclassified',
+  )
+})
+
+test('cold-boot missing models retries handshake before prompt, and persistent failure rejects with retryable BackendOpenError', async (t) => {
+  const sink: BackendSink = { onStatus() {}, async onProgress() {}, async onApproval() { return 'rejected' } }
+  const recoverFx = makeFixture(t, { limits: { openRetryDelaysMs: [0, 0] } }, (method, _params, h) => {
+    if (method === 'initialize') {
+      h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } })
+    } else if (method === 'session/new') {
+      if (h.n < 3) {
+        h.respond({ sessionId: `broken-${String(h.n)}`, modes: { availableModes: [{ id: 'default' }] }, configOptions: [{ id: 'mode', category: 'mode' }] })
+      } else {
+        h.respond({
+          sessionId: 'healthy-3',
+          models: { availableModels: [{ modelId: 'gemini-4-neon-high' }] },
+          configOptions: [{ id: 'model', category: 'model' }, { id: 'mode', category: 'mode' }],
+        })
+      }
+    } else if (method === 'session/prompt') {
+      h.notify('session/update', { sessionId: 'healthy-3', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok-after-retry' } } })
+      h.respond({ stopReason: 'end_turn' })
+    } else if (method === 'session/close') {
+      h.respond({})
+    }
+  })
+  const s1 = await recoverFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  const out = await s1.deliver(turnInput, AbortSignal.timeout(5_000))
+  assert.equal(out.text, 'ok-after-retry')
+  assert.equal(recoverFx.specs.length, 3)
+  assert.equal(recoverFx.rpcCalls.filter((c) => c.method === 'session/prompt').length, 1, 'broken processes never receive session/prompt')
+  assert.deepEqual(recoverFx.sessions, ['healthy-3'], 'broken session ids are never persisted')
+  assert.equal(recoverFx.revoked.length, 3, 'every attempt revokes its MCP token')
+  assert.equal(recoverFx.logs.filter((l) => l.event === 'antigravity.openRetry').length, 2)
+
+  const failFx = makeFixture(t, { limits: { openRetryDelaysMs: [0, 0] } }, (method, _params, h) => {
+    if (method === 'initialize') h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } })
+    else if (method === 'session/new') h.respond({ sessionId: `broken-${String(h.n)}`, configOptions: [{ id: 'mode', category: 'mode' }] })
+    else if (method === 'session/close') h.respond({})
+  })
+  const s2 = await failFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  await assert.rejects(s2.deliver(turnInput, AbortSignal.timeout(5_000)), (err: unknown) => {
+    assert.ok(err instanceof BackendOpenError)
+    assert.equal(err.retryable, true)
+    assert.match(err.message, /available models/i)
+    return true
+  })
+  assert.equal(failFx.specs.length, 3)
+  assert.equal(failFx.rpcCalls.some((c) => c.method === 'session/prompt'), false)
+  assert.deepEqual(failFx.sessions, [])
+})
+
+test('fake end_turn executor failure retries fresh/resumed sessions and rejects with TurnFailed when persistent', async (t) => {
+  const sink: BackendSink = { onStatus() {}, async onProgress() {}, async onApproval() { return 'rejected' } }
+
+  // Fresh session: attempt 1 emits executor warning -> resets line.id and uses session/new on attempt 2.
+  const freshFx = makeFixture(t, { limits: { openRetryDelaysMs: [0, 0] } }, (method, _params, h) => {
+    if (method === 'initialize') h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } })
+    else if (method === 'session/new') h.respond({ sessionId: `fresh-${String(h.n)}` })
+    else if (method === 'session/close') h.respond({})
+    else if (method === 'session/prompt') {
+      const text = h.n === 1 ? '\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n' : 'clean-fresh-reply'
+      h.notify('session/update', { sessionId: `fresh-${String(h.n)}`, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
+      h.respond({ stopReason: 'end_turn' })
+    }
+  })
+  const freshSession = await freshFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  const freshOut = await freshSession.deliver(turnInput, AbortSignal.timeout(5_000))
+  assert.equal(freshOut.text, 'clean-fresh-reply')
+  assert.equal(freshFx.rpcCalls.filter((c) => c.method === 'session/new').length, 2, 'fresh retry calls session/new instead of resuming empty trajectory')
+  assert.equal(freshFx.logs.filter((l) => l.event === 'antigravity.executorRetry').length, 1)
+
+  // Resumed session: preserves knownSession on retry; persistent failure rejects with TurnFailed (never leaks warning).
+  const resumeFx = makeFixture(t, { knownSession: () => 'existing-sess', limits: { openRetryDelaysMs: [0, 0] } }, (method, params, h) => {
+    if (method === 'initialize') h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } })
+    else if (method === 'session/resume') h.respond({ sessionId: String(params.sessionId) })
+    else if (method === 'session/close') h.respond({})
+    else if (method === 'session/prompt') {
+      const text = h.n === 1 ? '\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n' : 'resumed-ok'
+      h.notify('session/update', { sessionId: 'existing-sess', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
+      h.respond({ stopReason: 'end_turn' })
+    }
+  })
+  const resumeSession = await resumeFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  assert.equal((await resumeSession.deliver(turnInput, AbortSignal.timeout(5_000))).text, 'resumed-ok')
+  assert.equal(resumeFx.rpcCalls.filter((c) => c.method === 'session/resume' && c.params.sessionId === 'existing-sess').length, 2)
+
+  const persistentFx = makeFixture(t, { knownSession: () => 'existing-sess', limits: { openRetryDelaysMs: [0, 0] } }, (method, params, h) => {
+    if (method === 'initialize') h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } })
+    else if (method === 'session/resume') h.respond({ sessionId: String(params.sessionId) })
+    else if (method === 'session/close') h.respond({})
+    else if (method === 'session/prompt') {
+      h.notify('session/update', { sessionId: 'existing-sess', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n' } } })
+      h.respond({ stopReason: 'end_turn' })
+    }
+  })
+  const persistSession = await persistentFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  await assert.rejects(persistSession.deliver(turnInput, AbortSignal.timeout(5_000)), (err: unknown) => {
+    assert.ok(err instanceof TurnFailed)
+    assert.match(err.reason, /MODEL_PLACEHOLDER_M532/)
+    return true
+  })
+  assert.equal(persistentFx.specs.length, 3)
+})
+
+test('fork and worker retry missing-models/executor failures cleanly, and cancel wakes backoff immediately', async (t) => {
+  const sink: BackendSink = { onStatus() {}, async onProgress() {}, async onApproval() { return 'rejected' } }
+
+  // Fork: attempt 1 open misses models, attempt 2 open succeeds then prompt emits executor warning, attempt 3 forks original trunk id and succeeds.
+  const forkFx = makeFixture(t, { knownSession: () => 'trunk-1', limits: { openRetryDelaysMs: [0, 0] } }, (method, params, h) => {
+    if (method === 'initialize') h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { fork: {}, close: {} } } })
+    else if (method === 'session/fork') {
+      if (h.n === 1) h.respond({ sessionId: 'fork-bad-1', configOptions: [{ id: 'mode', category: 'mode' }] })
+      else h.respond({ sessionId: `fork-${String(h.n)}-of-${String(params.sessionId)}`, models: { availableModels: [{ modelId: 'm1' }] } })
+    } else if (method === 'session/close') {
+      h.respond({})
+    } else if (method === 'session/prompt') {
+      const text = h.n === 2 ? '\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n' : 'fork-ok'
+      h.notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
+      h.respond({ stopReason: 'end_turn' })
+    }
+  })
+  const forkSession = await forkFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1', fork: { turnOpId: 'turn:fork:r' } }, sink)
+  const forkOut = await forkSession.deliver({ ...turnInput, operationId: 'turn:fork:r' }, AbortSignal.timeout(5_000))
+  assert.equal(forkOut.text, 'fork-ok')
+  const forkCalls = forkFx.rpcCalls.filter((c) => c.method === 'session/fork')
+  assert.deepEqual(forkCalls.map((c) => c.params.sessionId), ['trunk-1', 'trunk-1', 'trunk-1'], 'fork retries always target original trunk session')
+
+  // Worker: persistent executor failure reports status 'error' instead of 'idle'.
+  const workerStatuses: Array<{ kind: string; reason?: string }> = []
+  const wFx = makeFixture(t, { limits: { openRetryDelaysMs: [0, 0] } }, (method, _params, h) => {
+    if (method === 'initialize') h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } })
+    else if (method === 'session/new') h.respond({ sessionId: `w-${String(h.n)}` })
+    else if (method === 'session/close') h.respond({})
+    else if (method === 'session/prompt') {
+      h.notify('session/update', { sessionId: `w-${String(h.n)}`, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ failed to construct executor: plan model not specified\n' } } })
+      h.respond({ stopReason: 'end_turn' })
+    }
+  })
+  const worker = await wFx.backend.openWorker({ bot: baseBot, cwd: '/work' }, {
+    worktreePath: '/work/wt',
+    dispatchId: 'disp_exec_fail',
+    roomId: 'r1',
+    task: 'work',
+    sink: { onStatus(st) { workerStatuses.push(st) }, async onProgress() {}, async onApproval() { return 'rejected' } },
+  })
+  await worker.ended
+  assert.equal(wFx.specs.length, 3)
+  assert.equal(workerStatuses.length, 1)
+  assert.equal(workerStatuses[0]?.kind, 'error')
+  assert.match(workerStatuses[0]?.reason ?? '', /failed to construct executor/)
+
+  // Cancel during retry backoff exits promptly with TurnCancelled instead of waiting 5s.
+  const cancelFx = makeFixture(t, { limits: { openRetryDelaysMs: [5_000] } }, (method, _params, h) => {
+    if (method === 'initialize') h.respond({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } })
+    else if (method === 'session/new') h.respond({ sessionId: 'broken-cancel', configOptions: [{ id: 'mode', category: 'mode' }] })
+    else if (method === 'session/close') h.respond({})
+  })
+  const cSession = await cancelFx.backend.open({ bot: baseBot, cwd: '/work', roomId: 'r1' }, sink)
+  const ac = new AbortController()
+  const started = Date.now()
+  setTimeout(() => { ac.abort('cancelled by user') }, 30)
+  await assert.rejects(cSession.deliver(turnInput, ac.signal), (err: unknown) => err instanceof TurnCancelled)
+  assert.ok(Date.now() - started < 1_000, 'backoff woke immediately on abort')
 })

@@ -1,6 +1,7 @@
+import { LIMITS } from '../protocol/limits.ts'
 import type { BotItem, Turn } from './types.ts'
 
-export const BINDING_DEPTH_MAX = 3
+export const BINDING_DEPTH_MAX = LIMITS.handoffDepthHardMax
 type Source = Pick<Turn, 'operationId' | 'botId' | 'roomId' | 'trigger'>
 export interface BindingReads {
   itemsOfRoom(roomId: string): readonly Pick<BotItem, 'id' | 'ownerId' | 'sourcePostId'>[]
@@ -18,7 +19,7 @@ function unique(ids: Iterable<string>, empty: Missing): ItemBinding {
 }
 
 /** Follow the source, keeping the initial bot and room even when the mail changed owners. */
-export function boundItemOf(turn: Source, reads: BindingReads, depth = 0): ItemBinding {
+export function boundItemOf(turn: Source, reads: BindingReads, depth = 0, maxDepth: number = BINDING_DEPTH_MAX): ItemBinding {
   const visited = new Set<string>()
   const missing = { kind: 'none', reason: 'no-source' } as const
   let current: Source | undefined = turn
@@ -28,8 +29,9 @@ export function boundItemOf(turn: Source, reads: BindingReads, depth = 0): ItemB
     const trigger: Turn['trigger'] = current.trigger
     switch (trigger.kind) {
       case 'handoff':
-      case 'handoff_result': {
-        if (depth++ >= BINDING_DEPTH_MAX) return { kind: 'none', reason: 'depth' }
+      case 'handoff_result':
+      case 'handoff_failed': {
+        if (depth++ >= maxDepth) return { kind: 'none', reason: 'depth' }
         const mail = reads.mailOf(trigger.mailId)
         if (!mail) return missing
         current = reads.turnOf(mail.srcTurnOpId)

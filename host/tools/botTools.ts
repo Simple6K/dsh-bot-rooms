@@ -5,7 +5,7 @@
  * model-readable `ToolFailure` (errors.ts). A room is resolved from the bot's delivered turn, so a
  * tool call inside a turn lands in the room that woke the bot.
  */
-import { bindingOf } from '../items/binding.ts'
+import { adoptBoundItemOnAdd, bindingOf } from '../items/binding.ts'
 import { ITEM_STATUSES } from '../../shared/protocol/enums.ts'
 import { BotRoomsError } from '../../shared/protocol/errors.ts'
 import { LIMITS } from '../../shared/protocol/limits.ts'
@@ -237,7 +237,9 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
 
     defineTool({
       name: TOOL_NAMES.itemAdd,
-      description: 'Create a work item you own in a room: a tracked unit of work with a status, links and a question card. Use it for anything the human should be able to follow.',
+      description: facade.items.autoCreate === false
+        ? 'Create a work item you own in a room: a tracked unit of work with a status, links and a question card. Use it for anything the human should be able to follow.'
+        : 'Create a work item you own in a room only for self-initiated work or a distinct sub-task. Do NOT call this for a task the human @-mentioned you about—the system already opened a work item for this turn; update it directly with item_set / item_ask / item_done without item_id.',
       parameters: {
         title: req(str(`Short title, 1..${String(LIMITS.itemTitleMax)} characters.`)),
         description: str(`What the item is about, ≤ ${String(LIMITS.itemDescriptionMax)} characters.`),
@@ -248,10 +250,15 @@ export function createBotTools(ctx: BotToolContext): ToolDefinition[] {
       environment: 'independent',
       execute: (args, exec) => run(exec.signal, async () => {
         const roomId = resolveRoom(ctx, args.room_id)
+        const title = text(args.title, 'title', LIMITS.itemTitleMax)
+        const description = optionalText(args.description, 'description', LIMITS.itemDescriptionMax)
+        const doneMeans = optionalText(args.done_means, 'done_means', TOOL_LIMITS.doneMeansMax)
+        const reused = await adoptBoundItemOnAdd(facade, { botId: ctx.botId, roomId, turnOpId: ctx.turnOpIdOf?.(), title, description, doneMeans, actor: bot }, ctx.log)
+        if (reused !== undefined) return itemSummaryOf(reused)
         const item = await facade.items.create({
-          roomId, ownerBotId: ctx.botId, title: text(args.title, 'title', LIMITS.itemTitleMax),
-          ...(args.description === undefined ? {} : { description: optionalText(args.description, 'description', LIMITS.itemDescriptionMax) }),
-          ...(args.done_means === undefined ? {} : { doneMeans: optionalText(args.done_means, 'done_means', TOOL_LIMITS.doneMeansMax) }),
+          roomId, ownerBotId: ctx.botId, title,
+          ...(description === undefined ? {} : { description }),
+          ...(doneMeans === undefined ? {} : { doneMeans }),
           actor: bot,
         })
         ctx.log('item.add', { botId: ctx.botId, itemId: item.id })

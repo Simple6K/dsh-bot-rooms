@@ -9,6 +9,7 @@ test('items tab only offers cancellation and reuses the clear-aware stream jump'
   assert.equal((actions.match(/type: 'item.transition'/gu) ?? []).length, 1)
   assert.doesNotMatch(tab + actions, /item\.create|force:/u)
   for (const part of ["case 'handoff'", 'cancelActionOf(item)', 'data-bot-rooms-item-source', 'data-bot-rooms-item-cancel',
+    'buildGroupTree', 'data-bot-rooms-item-depth', 'data-bot-rooms-item-jump', 'data-bot-rooms-link-jump',
     'expandClearPost', 'scrollToPost', 'items.postNotLoaded', 'useMemo(() => groupItemsBySource(roomItems, posts), [roomItems, posts])']) {
     assert.ok(tab.includes(part), part)
   }

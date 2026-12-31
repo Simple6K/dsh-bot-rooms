@@ -17,7 +17,7 @@ import {
 import { causeOf, type EnvSource, type Log, type SpawnIdentity, type SpawnLike } from '../process.ts'
 import { sessionKey } from '../session-key.ts'
 import { buildAntigravityArgv, systemPromptAppendOf, type PathEnv } from './args.ts'
-import { createAntigravityClient, type AntigravityClientLimits } from './client.ts'
+import { ANTIGRAVITY_CLIENT_LIMITS, createAntigravityClient, ExecutorInitError, type AntigravityClientLimits } from './client.ts'
 
 export interface AntigravityBackendOptions {
   readonly itemsAutoCreate?: boolean | undefined
@@ -55,11 +55,13 @@ interface Line {
   cwd: string | undefined
   sink: BackendSink
   id: string | undefined
+  readonly forkParentId: string | undefined
   /** True once this trunk has a completed turn (or a persisted `knownSession`), so a fork has real context to inherit. */
   completed: boolean
   client: Client | undefined
   turnOpId: string | undefined
   turnSignal: AbortSignal | undefined
+  wakeBackoff: (() => void) | undefined
   busy: boolean
   cancelled: string | undefined
   disposed: boolean
@@ -68,6 +70,7 @@ interface Line {
 
 export function createAntigravityBackend(options: AntigravityBackendOptions): AntigravityBackend {
   const log = options.log ?? (() => undefined)
+  const openRetryDelaysMs = options.limits?.openRetryDelaysMs ?? ANTIGRAVITY_CLIENT_LIMITS.openRetryDelaysMs
   const trunks = new Map<string, Line>()
   const live = new Set<Line>()
   const activeQuestions = new Map<string, Line>()
@@ -94,11 +97,46 @@ export function createAntigravityBackend(options: AntigravityBackendOptions): An
     if (line.disposed) return
     line.disposed = true
     line.cancelled ??= 'session closed'
+    line.wakeBackoff?.()
     live.delete(line)
     const key = sessionKey(line.bot.id, line.roomId)
     if (!line.fork && !line.worker && trunks.get(key) === line) trunks.delete(key)
     await line.client?.close()
     line.client = undefined
+  }
+
+  function waitBackoff(ms: number, line: Line, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0 || signal?.aborted || line.cancelled !== undefined || line.disposed || disposed) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', done)
+        if (line.wakeBackoff === done) line.wakeBackoff = undefined
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      timer.unref?.()
+      line.wakeBackoff = done
+      signal?.addEventListener('abort', done, { once: true })
+    })
+  }
+
+  async function connectWithRetry(line: Line, signal?: AbortSignal): Promise<{ readonly sessionId: string; readonly resumed: boolean }> {
+    for (let attempt = 0; ; attempt += 1) {
+      check(line)
+      try {
+        return await connect(line)
+      } catch (error) {
+        await line.client?.close().catch(() => undefined)
+        line.client = undefined
+        const canRetry = error instanceof BackendOpenError && error.retryable
+          && attempt < openRetryDelaysMs.length && line.cancelled === undefined && !line.disposed && !disposed && !signal?.aborted
+        if (!canRetry) throw error
+        log('antigravity.openRetry', { botId: line.bot.id, roomId: line.roomId, attempt: attempt + 1, reason: error.message })
+        await waitBackoff(openRetryDelaysMs[attempt]!, line, signal)
+        check(line)
+      }
+    }
   }
 
   async function connect(line: Line): Promise<{ readonly sessionId: string; readonly resumed: boolean }> {
@@ -208,10 +246,12 @@ export function createAntigravityBackend(options: AntigravityBackendOptions): An
       cwd: input.cwd,
       sink,
       id: knownId,
+      forkParentId: input.fork ? knownId : undefined,
       completed: knownId !== undefined,
       client: undefined,
       turnOpId: input.fork?.turnOpId,
       turnSignal: undefined,
+      wakeBackoff: undefined,
       busy: false,
       cancelled: undefined,
       disposed: false,
@@ -228,10 +268,28 @@ export function createAntigravityBackend(options: AntigravityBackendOptions): An
           const qKey = questionKeyOf(line.bot.id, line.roomId, line.fork?.turnOpId)
           activeQuestions.set(qKey, line)
           try {
-            check(line)
-            if (!line.client) await connect(line)
-            check(line)
-            const text = await line.client!.run(turn.body, turn.operationId, signal)
+            const hadCompleted = line.completed
+            let text = ''
+            for (let attempt = 0; ; attempt += 1) {
+              check(line)
+              if (!line.client) await connectWithRetry(line, signal)
+              check(line)
+              try {
+                text = await line.client!.run(turn.body, turn.operationId, signal)
+                break
+              } catch (error) {
+                const canRetry = error instanceof ExecutorInitError
+                  && attempt < openRetryDelaysMs.length && line.cancelled === undefined && !line.disposed && !disposed && !signal.aborted
+                if (!canRetry) throw error
+                await line.client?.close().catch(() => undefined)
+                line.client = undefined
+                if (line.fork) line.id = line.forkParentId
+                else if (!hadCompleted) line.id = undefined
+                log('antigravity.executorRetry', { botId: line.bot.id, roomId: line.roomId, attempt: attempt + 1, reason: error.reason })
+                await waitBackoff(openRetryDelaysMs[attempt]!, line, signal)
+                check(line)
+              }
+            }
             check(line)
             line.completed = true
             if (outputs.size >= LIMITS.globalPendingTurnsMax) outputs.delete(outputs.keys().next().value as string)
@@ -249,6 +307,7 @@ export function createAntigravityBackend(options: AntigravityBackendOptions): An
         },
         async cancel(cause) {
           line.cancelled = cause
+          line.wakeBackoff?.()
           line.client?.cancel(cause)
           if (line.fork || line.worker) await retire(line)
           else {
@@ -309,7 +368,7 @@ export function createAntigravityBackend(options: AntigravityBackendOptions): An
       const line = createLine(input, sink, knownId)
       if (input.fork) {
         try {
-          await connect(line)
+          await connectWithRetry(line)
         } catch (error) {
           await retire(line)
           throw error
@@ -333,17 +392,38 @@ export function createAntigravityBackend(options: AntigravityBackendOptions): An
       const line = createLine(input, worker.sink, worker.resumeSessionId, worker)
       let opened: { readonly sessionId: string; readonly resumed: boolean }
       try {
-        opened = await connect(line)
+        opened = await connectWithRetry(line)
       } catch (error) {
         await retire(line)
         throw error
       }
-      const taskText = !opened.resumed && worker.resumeSessionId !== undefined ? (worker.freshBrief ?? worker.task) : worker.task
+      const taskTextFor = (resumed: boolean): string =>
+        !resumed && worker.resumeSessionId !== undefined ? (worker.freshBrief ?? worker.task) : worker.task
       const controller = new AbortController()
       const workerRunMaxMs = options.workerRunMaxMs ?? LIMITS.workerRunMaxMs
       const timer = setTimeout(() => { controller.abort(new TurnFailed(`worker run exceeded ${String(workerRunMaxMs)} ms`)) }, workerRunMaxMs)
       timer.unref?.()
-      const ended = line.client!.run(taskText, '', controller.signal)
+      const runWorker = async (): Promise<void> => {
+        let currentOpened = opened
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            await line.client!.run(taskTextFor(currentOpened.resumed), '', controller.signal)
+            return
+          } catch (error) {
+            const canRetry = error instanceof ExecutorInitError
+              && attempt < openRetryDelaysMs.length && line.cancelled === undefined && !line.disposed && !disposed && !controller.signal.aborted
+            if (!canRetry) throw error
+            await line.client?.close().catch(() => undefined)
+            line.client = undefined
+            line.id = worker.resumeSessionId
+            log('antigravity.executorRetry', { botId: line.bot.id, dispatchId: worker.dispatchId, attempt: attempt + 1, reason: error.reason })
+            await waitBackoff(openRetryDelaysMs[attempt]!, line, controller.signal)
+            check(line)
+            currentOpened = await connectWithRetry(line, controller.signal)
+          }
+        }
+      }
+      const ended = runWorker()
         .then(
           () => { if (!line.disposed && !controller.signal.aborted) worker.sink.onStatus({ kind: 'idle' }) },
           (error: unknown) => {

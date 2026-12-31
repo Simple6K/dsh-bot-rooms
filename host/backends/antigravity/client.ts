@@ -19,9 +19,12 @@ import {
 import { ConnectionClosed, JsonRpcConnection, JsonRpcError } from '../cli-acp/jsonrpc.ts'
 import { causeOf, isRecord, redactor, stripInvisible, tapStderr, type Log, type SubprocessHandleLike, type SubprocessOutcomeLike } from '../process.ts'
 import { toolDetailOf } from '../tool-detail.ts'
-import { acpModeForPermission, allowRuleMatches } from './args.ts'
+import { acpModeForPermission, allowRuleMatches, executorFailureOf, modelsUnavailableIn } from './args.ts'
 
 const AUTH_REQUIRED_CODE = -32000
+
+/** Executor failed to construct before any LLM/tool work ran; safe for the backend to respawn and retry. */
+export class ExecutorInitError extends TurnFailed {}
 
 export interface AntigravityClientLimits {
   readonly handshakeTimeoutMs: number
@@ -30,6 +33,7 @@ export interface AntigravityClientLimits {
   readonly terminateGraceMs: number
   readonly closeSessionTimeoutMs: number
   readonly stderrTailMaxChars: number
+  readonly openRetryDelaysMs: readonly number[]
 }
 
 export const ANTIGRAVITY_CLIENT_LIMITS: AntigravityClientLimits = {
@@ -39,6 +43,7 @@ export const ANTIGRAVITY_CLIENT_LIMITS: AntigravityClientLimits = {
   terminateGraceMs: 2_000,
   closeSessionTimeoutMs: 2_000,
   stderrTailMaxChars: 4_096,
+  openRetryDelaysMs: [1_000, 2_000],
 }
 
 export interface AntigravityClientOptions {
@@ -94,6 +99,7 @@ export function createAntigravityClient(child: SubprocessHandleLike, options: An
   let closeCapable = false
   let turnOpId = ''
   let output = ''
+  let hadTurnWork = false
   let inflight: AbortController | undefined
   let promptSettled: Promise<void> | undefined
   let closing: Promise<void> | undefined
@@ -120,6 +126,10 @@ export function createAntigravityClient(child: SubprocessHandleLike, options: An
       const update = params.update
       if (!isWorker) {
         for (const event of activityEventsOf(update, redact)) reportActivity(event)
+      }
+      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update'
+        || update.sessionUpdate === 'agent_thought_chunk' || update.sessionUpdate === 'plan') {
+        hadTurnWork = true
       }
       if (update.sessionUpdate === 'agent_message_chunk') {
         output += contentText(update.content)
@@ -283,6 +293,9 @@ export function createAntigravityClient(child: SubprocessHandleLike, options: An
         const returnedId = isRecord(sessionRes) && typeof sessionRes.sessionId === 'string' ? sessionRes.sessionId : ''
         const id = returnedId.length > 0 ? returnedId : (resumed && knownId !== undefined ? knownId : '')
         if (id.length === 0) throw new BackendOpenError('protocol', false, 'Antigravity ACP server returned no sessionId')
+        if (modelsUnavailableIn(sessionRes)) {
+          throw new BackendOpenError('protocol', true, 'Antigravity ACP server did not load available models (transient upstream/proxy failure)')
+        }
         sessionId = id
         const desiredMode = options.permission?.kind === 'settings' ? acpModeForPermission(options.permission.mode) : undefined
         if (desiredMode !== undefined) {
@@ -308,6 +321,7 @@ export function createAntigravityClient(child: SubprocessHandleLike, options: An
       if (closing !== undefined || conn.isClosed) throw new TurnFailed('the Antigravity ACP process is closed')
       turnOpId = opId
       output = ''
+      hadTurnWork = false
       const controller = new AbortController()
       inflight = controller
       const settled = Promise.withResolvers<void>()
@@ -338,6 +352,10 @@ export function createAntigravityClient(child: SubprocessHandleLike, options: An
         if (stopReason === 'cancelled') throw new TurnCancelled('cancelled by the agent')
         if (stopReason !== 'end_turn') {
           throw new TurnFailed(`Antigravity ACP stopped with '${stopReason}'${output.length > 0 ? ` (partial reply: ${output.slice(0, 200)})` : ''}`)
+        }
+        const execFailure = executorFailureOf(output)
+        if (execFailure !== undefined) {
+          throw hadTurnWork ? new TurnFailed(execFailure) : new ExecutorInitError(execFailure)
         }
         if (!isWorker && output.trim().length === 0) throw new TurnFailed('Antigravity finished its turn without a text reply')
         return output

@@ -11,7 +11,7 @@ import type { TurnActivityDto } from '../shared/protocol/dto.ts'
 import type { ProgressStep } from './ports.ts'
 import type { TurnLine } from './turns/lines.ts'
 import type {
-  AgentPermissionSettings, AgentRef, Bot, BotItem, Card, Dispatch, FollowUpOpened, ItemActor, ItemEvent, ItemLink, ItemQuestion, MemberPermission, Post, PreviousRound, Room, Turn, TurnState, TurnTrigger,
+  AgentPermissionSettings, AgentRef, Bot, BotItem, Card, Dispatch, FollowUpOpened, ItemActor, ItemEvent, ItemLink, ItemQuestion, ItemTitleSource, MemberPermission, Post, PreviousRound, Room, Turn, TurnState, TurnTrigger,
   WorkerDoneInput,
 } from '../shared/domain/types.ts'
 import type { FollowUpMode } from '../shared/domain/dispatch-lineage.ts'
@@ -345,6 +345,7 @@ export interface ItemsFacade {
     readonly roomId: string
     readonly ownerBotId: string
     readonly sourcePostId?: string | undefined
+    readonly titleSource?: ItemTitleSource | undefined
     readonly mail?: boolean | undefined
     readonly title: string
     readonly description?: string | undefined
