@@ -91,7 +91,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <main>
 <article>
 <section id="overview" aria-labelledby="title-overview">
-<div class="meta"><span>设计 017</span><b>功能说明</b><time datetime="2026-12-30">2026-12-30</time></div>
+<div class="meta"><span>设计 017</span><b>功能说明</b><time datetime="2026-12-31">2026-12-31</time></div>
 <h1 id="title-overview">Code Agent 房间协作</h1>
 <p class="lead">用户在当前 Code Agent 会话里说「请去房间协作」或输入 <code>$rooms</code>。Code Agent 先选房或建房、邀请已有成员，再把目标交给房间内的协作 Bot。协作 Bot 组织讨论，随时向发起方提问、反馈进度，最后汇总房间意见。是否达到用户的目标，由 Code Agent 判断。</p>
 <figure aria-label="双向交流路径。Code Agent 只和 DSH 房间中的协作 Bot 交流，由协作 Bot 组织房间成员。">
@@ -149,8 +149,9 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <tr><th scope="row">底层模型</th><td data-label="选人时解决的问题">是否希望获得不同模型的判断？</td><td data-label="使用示例或限制">可以按模型组合做交叉评审。不能仅凭成员名字判断底层模型。</td></tr></tbody></table>
 <p><strong>邀请的限制</strong>　用户可以点名已有 Bot，或让 Code Agent 选择。协作期间禁止创建新 Bot，包括能力不足时临时创建、任务结束后再释放。独立的 Bot 管理功能列为可选，不能用它绕过这条限制。</p><p><strong>选人与分工。</strong> 先看原房间里已有谁，再判断还缺什么角色。已在房间中的人可以直接参与。点名某位成员表达的是希望谁参与，Code Agent 仍通过协作 Bot 转达任务和追问。成员在房间里怎样分工，由协作 Bot 根据目标组织。</p><p><strong>资料不全或没有合适人选。</strong> 未知的模型、工具权限或在线状态应如实说明。可以向用户介绍其他已有成员，或说明保持原人选会影响什么。用户已指定人选时，不擅自换人。完整 Skills 清单、负载排名和历史表现评分均不在已确认的六类资料内。</p></section>
 <section id="access" aria-labelledby="title-access"><h2 id="title-access"><a href="#access"><span>05</span> 房间准备与接入</a></h2>
-<h3 id="access-1"><a href="#access-1">新建或复用房间的顺序</a></h3><ol><li><strong>理解目标。</strong> Code Agent 从本次请求提取要做什么、希望跟进到哪一步、是否指定成员或房间，以及有哪些限制。</li><li><strong>发现房间与成员。</strong> 查看房间的 ID、名称、已有成员、相关讨论和任务进展。结合上下文了解用途，从已有 Bot 中选择合适成员。</li><li><strong>拟定方案。</strong> 决定房间数量、选房理由、需要邀请的人和各房间的目标。优先在当前会话中确认授权，按用户的修正调整方案。</li><li><strong>完成准备。</strong> Code Agent 创建或选定房间，得到可供后续定位的房间 ID，安排成员加入。已有成员可以沿用。确保目标房间中有可对话的协作 Bot。</li><li><strong>开始协作。</strong> 房间与成员准备好后，Code Agent 将任务和必要背景交给协作 Bot。接下来房间内的具体交流由协作 Bot 组织。</li><li><strong>按要求跟进。</strong> 只交办时可返回房间 ID 并结束。需要协调时继续双向问答。需要自主推进时，Code Agent 可以组织多房间工作、评估反馈并调整下一步。</li></ol>
-<p>建房时可以一并指定成员，也可以建好房间再邀请。即使协作 Bot 早已在房间里，它也在本次准备完成并收到要求后才开始组织这次工作。</p><p>准备进度与交办进度需要分开表达。比如新房已建好，但一位指定成员没有加入，Code Agent 可以给出房间 ID，说明谁已经在场、谁还未加入、任务是否已经转达。若用户要求只用原成员，房间又缺少协作 Bot，仍可直接看记录。参与交流需要用户允许补邀，或由用户先在 DSH 邀请。</p><p>协作 Bot 暂时无法响应时，Code Agent 依旧可以查阅房间已有的信息。若无法确认任务是否收到，可以先查看消息历史，或等协作 Bot 可用后询问它。缺少回信不代表交办失败，也不意味着可以绕过房间直接找普通 Bot。</p>
+<h3 id="access-1"><a href="#access-1">新建或复用房间的顺序</a></h3><ol><li><strong>理解目标。</strong> Code Agent 从本次请求提取要做什么、希望跟进到哪一步、是否指定成员或房间，以及有哪些限制。</li><li><strong>发现房间与成员。</strong> 查看房间的 ID、名称、已有成员、相关讨论和任务进展。结合上下文了解用途，从已有 Bot 中选择合适成员。</li><li><strong>拟定方案。</strong> 决定房间数量、选房理由、需要邀请的人和各房间的目标。优先在当前会话中确认授权，按用户的修正调整方案。</li><li><strong>完成准备。</strong> Code Agent 创建或选定房间，得到可供后续定位的房间 ID，安排成员加入。已有成员可以沿用。确保目标房间中有可对话的协作 Bot。</li><li><strong>开始协作。</strong> 房间与成员准备好后，Code Agent 将任务和必要背景交给协作 Bot。接下来房间内的具体交流由协作 Bot 组织。</li><li><strong>按要求跟进。</strong> 只交办时，说明要求是否已发出、对方是否确认收到，再返回房间 ID。需要协调时继续双向问答。需要自主推进时，Code Agent 可以组织多房间工作、评估反馈并调整下一步。</li></ol>
+<p>建房时可以一并指定成员，也可以建好房间再邀请。即使协作 Bot 早已在房间里，它也在本次准备完成并收到要求后才开始组织这次工作。</p><p>建好房间就可以告诉用户房间 ID。若指定成员还没加入，说明谁已在场、还缺谁，以及是否已发出要求。若用户要求只用原成员，房间又缺少协作 Bot，仍可直接看记录。参与交流需要用户允许补邀，或由用户先在 DSH 邀请。</p><p>如果只知道要求已发出，可以说「两位成员都已加入。我已向协作 Bot 发出评审要求，还没收到确认。」如果连发送结果也不清楚，就说「暂时无法确认是否发出」。协作 Bot 针对这次要求的确认或实质答复可以证明它已收到。其他成员是否接手，还要看各自的回应。</p>
+<p>原帖或工单本身不足以证明收件。例如用户在 DSH 发帖后，如果系统提示「未唤醒任何成员」，即使原帖还在，也应向用户说明这次没有唤醒成员。没有回信时，可以查阅已有记录，或等协作 Bot 恢复后向它核实。不要因缺少回信就重复交办或直接找普通成员。</p>
 <h3 id="access-2"><a href="#access-2">在普通房间查阅或参与</a></h3><table aria-labelledby="title-access" class="cols-3"><thead><tr><th scope="col">场景</th><th scope="col">接入过程</th><th scope="col">结果</th></tr></thead><tbody>
 <tr><th scope="row">从 Code Agent 补邀</th><td data-label="接入过程">用户指定 <span class="room-id">R-1024</span> 参与讨论。房间里只有普通成员。Code Agent 在授权范围内把协作 Bot 邀请进来，再向它说明目标。</td><td data-label="结果">沿用原房间及已有讨论，不需要用户另建房间、复制历史或直接联系普通成员。</td></tr>
 <tr><th scope="row">从 DSH 预先邀请</th><td data-label="接入过程">用户在原有 DSH 房间中主动邀请协作 Bot。此时外部 Code Agent 可以尚未运行。用户稍后在任意会话中明确指定该房间。</td><td data-label="结果">预先邀请不会自动唤醒外部会话。Code Agent 接入后可向协作 Bot 了解上下文或说明新要求。</td></tr>
@@ -186,7 +187,12 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <h3 id="async-3"><a href="#async-3">回传、结束与后续查阅</a></h3><ul><li><strong>正在协作。</strong> 进度是双向的。Code Agent 可以主动问，协作 Bot 也能够主动发回问题、进展与汇总。主会话忙于其他工作时，可以由子 Agent 继续负责。</li><li><strong>自然结束。</strong> 交办完成、协作完成或发起会话关闭时，会话侧可以自然停止。子 Agent 不必常驻。结束本次跟进不意味着删除、清空、归档房间或改变既有工单状态。</li><li><strong>回传失败。</strong> 连接中断、主会话关闭或子 Agent 退出后，消息可能无法送达。无需消息必达、无限重试、强制唤醒、后台自动重连或自动接管。房间中的既有工作按原有机制运行，不保证所有工作都能脱离发起方继续完成。</li><li><strong>断线后继续。</strong> 原会话或任何新会话都能通过房间 ID 查看已有信息，按需调用协作 Bot 了解背景，明确要求时继续交流。无需原会话存活、会话所有权转移或新增接管授权。查过的房间仍沿用<a href="#rooms">第 3 节</a>的自主复用规则。</li></ul></section>
 <section id="review" aria-labelledby="title-review"><h2 id="title-review"><a href="#review"><span>08</span> 结果汇总与最终判断</a></h2>
 <h3 id="review-1"><a href="#review-1">协作 Bot 把讨论带回会话</a></h3><p>协作 Bot 负责把房间里分散的意见汇成对当前问题的回答。汇总可以包括已形成的共识、仍有分歧的地方、各方依据以及需要发起方补充的信息。具体说到什么程度取决于这次交流。单条成员回复、某张工单完成或暂时无人继续发言，都只能说明房间的一部分进展。</p>
-<h3 id="review-2"><a href="#review-2">Code Agent 对照用户的原始目标判断</a></h3><ul><li>用户只要求交办时，Code Agent 说明交给了哪个房间、邀请了谁、任务是否已转达，给出房间 ID 就可以结束。</li><li>用户希望得到评审意见时，Code Agent 整理协作 Bot 的汇总，把关键分歧和依据带回当前会话。需要用户拍板的地方可以继续询问。</li><li>用户授权自主推进时，Code Agent 可以比较不同房间的结论，决定采纳、追问、调整方向或结束。两组结论冲突时，可以先问清各自的前提，再判断是否需要补充工作。</li></ul>
+<h3 id="review-items"><a href="#review-items">怎样读房间里的工单进度</a></h3>
+<p>DSH 默认开启自动成单。用户发帖时，如果用 @ 点名成员，或通过引用指定了回复对象，房间会尝试为这些未暂停的成员各建一张工单。同一帖多次点名同一成员只算一次。仅因房间默认回复模式参与的成员不会因此建单。关闭自动成单或建单失败时，成员仍可能收到任务并回复。</p>
+<p>Code Agent 从外部向协作 Bot 甲说「请乙评审」，这句话本身不会触发上述自动成单，也不会直接唤醒乙。甲如何联系乙、乙是否接手，要根据房间里实际发生的交接和回复来说明。</p>
+<p>再看用户在 DSH 直接点名甲的情况。甲可以先把自己的工单标为完成，再在同一回合把复现工作交接给乙。在自动成单开启、甲的回合关联着未取消的自动工单时，房间会尝试在同一来源帖下为乙复用或新建协作单。即使乙的单没有建成，交接也可能成功。</p>
+<p>如果甲的工单显示完成，乙还在等用户提供订单号，可以汇报「甲的工单显示完成，乙还在等订单号，复现结果待确认」。如果发起方尚未收到汇总，就说明「暂未收到汇总」，不推断协作 Bot 是否已经发出。即使整组工单都已完成，也要对照用户的原始目标判断结果。</p>
+<h3 id="review-2"><a href="#review-2">Code Agent 对照用户的原始目标判断</a></h3><ul><li>用户只要求交办时，Code Agent 给出房间 ID、实际加入的成员和目前能确认的交办进度。无需等到评审结束。</li><li>用户希望得到评审意见时，Code Agent 整理协作 Bot 的汇总，把关键分歧和依据带回当前会话。需要用户拍板的地方可以继续询问。</li><li>用户授权自主推进时，Code Agent 可以比较不同房间的结论，决定采纳、追问、调整方向或结束。两组结论冲突时，可以先问清各自的前提，再判断是否需要补充工作。</li></ul>
 <p><strong>任务是否达成，最终由 Code Agent 判断。</strong> 插件只提供操作和交流方法。任务需要交付什么、怎样才算完成，取决于用户当次要求。房间无需预设交付格式、评审轮次、返工流程或额外的完成状态。</p><p>DSH 继续使用原来的消息、历史和任务机制。协作结束后无需新建成果库、决策档案或专用归档操作。换会话后可以利用仍然存在的房间信息和协作 Bot 的解释了解经过，已经不可用的内容可能无法还原。</p></section>
 <section id="examples" aria-labelledby="title-examples"><h2 id="title-examples"><a href="#examples"><span>09</span> 协作对话示例</a></h2>
 <p>以下对话说明用户怎样表达意图，以及两个插件如何配合。前三段彼此独立，第四段延续第三段，第五段从 DSH 开始。用户可以用自己的话提出要求，插件无需提供固定表单或回复模板。</p>
@@ -209,7 +215,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <tr><th scope="row">房间定位</th><td data-label="新的 Code Agent 插件">发现候选房间，结合创建来源和用户授权选择。按用户指定的 ID 查阅一个或多个房间。</td><td data-label="现有 DSH Bot Rooms 插件">让用户能获取房间 ID，向 Code Agent 提供房间、成员、历史消息和现有任务进展。查询不依赖协作 Bot。</td></tr>
 <tr><th scope="row">选人</th><td data-label="新的 Code Agent 插件">从已有 Bot 中按点名或任务需要选择，说明谁已在场、还想邀请谁及理由。</td><td data-label="现有 DSH Bot Rooms 插件">提供名称与角色、能力描述、工作目录、工具及权限、在线状态和底层模型。能区分未知信息与已知限制。</td></tr>
 <tr><th scope="row">房间准备</th><td data-label="新的 Code Agent 插件">根据方案新建或选用房间，邀请已有成员，取得实际的房间 ID 和加入情况。</td><td data-label="现有 DSH Bot Rooms 插件">沿用普通房间的成员、目录和管理规则。允许从 Code Agent 补邀协作 Bot，也允许用户在 DSH 先行邀请。</td></tr>
-<tr><th scope="row">身份与对话</th><td data-label="新的 Code Agent 插件">Code Agent 以独立发起人身份交代目标、提供摘要或自己的会话 ID。继续提问和调整方向时也只找协作 Bot。</td><td data-label="现有 DSH Bot Rooms 插件">区分外部发起人与用户本人。协作 Bot 自行选择关注的消息、联系的成员和组织交流的方式。</td></tr>
+<tr><th scope="row">身份与对话</th><td data-label="新的 Code Agent 插件">Code Agent 以独立发起人身份交代目标、提供摘要或自己的会话 ID。继续提问和调整方向时也只找协作 Bot。</td><td data-label="现有 DSH Bot Rooms 插件">区分外部发起人与用户本人，不能借用用户身份代发外部要求。协作 Bot 自行选择关注的消息、联系的成员和组织交流的方式。</td></tr>
 <tr><th scope="row">异步与多房间</th><td data-label="新的 Code Agent 插件">由主会话或子 Agent 跟进每间房的进度，答复问题，按需要转达跨房间的信息。</td><td data-label="现有 DSH Bot Rooms 插件">协作 Bot 可以主动向对应发起方发回进展、问题和汇总。不同协作分别反馈，允许回传失败。</td></tr>
 <tr><th scope="row">中断后继续</th><td data-label="新的 Code Agent 插件">新旧会话按 ID 直接读取已有信息，按需向协作 Bot 追问上下文或继续工作。</td><td data-label="现有 DSH Bot Rooms 插件">保留原房间的正常使用方式。无需原会话在线、办理接管或为新会话重建房间。</td></tr>
 <tr><th scope="row">结果汇总</th><td data-label="新的 Code Agent 插件">由 Code Agent 比较各房间反馈，结合原始目标决定是否继续，并向用户说明。</td><td data-label="现有 DSH Bot Rooms 插件">协作 Bot 汇总房间意见。房间内的工单进度和外部任务的最终判断各自保留。</td></tr></tbody></table></section>
@@ -218,6 +224,7 @@ blockquote{padding:5px 10px}#examples blockquote p+p{padding-top:4px;margin-top:
 <h3 id="open-2"><a href="#open-2">可选能力</a></h3><ul><li><strong>工作目录中的插件记录。</strong> 需要时可在工作目录里记录创建过和使用过的房间，帮助理解「继续上次的评审」「看看之前那几个房间」。比如「<span class="room-id">R-1012</span>，支付评审，本会话创建」和「<span class="room-id">R-1031</span>，订单号规则，曾经使用」都能用于查找，只有前者说明创建关系。多个会话共用目录时，不能仅凭目录一致认定创建者。记录的文件名、内容格式和继承规则尚未确定。即使完全没有这份记录，按 ID 查阅和明确介入仍然可用。</li><li><strong>独立的新建 Bot 功能。</strong> 将来可考虑让用户显式发起 Bot 管理操作。它不属于本轮核心交付。任何协作授权都不包含在协调任务时自行创建新 Bot 的能力。</li></ul>
 <h3 id="open-3"><a href="#open-3">尚未确定的细节</a></h3><table aria-labelledby="title-open" class="cols-3"><thead><tr><th scope="col">议题</th><th scope="col">已确定的部分</th><th scope="col">尚未约定的部分</th></tr></thead><tbody>
 <tr><th scope="row">协作 Bot 的模板与实例</th><td data-label="已确定的部分">可以共用基础模板。不同任务可能需要不同的协作 Bot。</td><td data-label="尚未约定的部分">是按任务、房间、会话分配，还是在条件满足时复用？同房多个协作如何区分，何时退出，如何获取历史上下文？不预设全局单例或每会话一个。</td></tr>
+<tr><th scope="row">外部交办与工单</th><td data-label="已确定的部分">现有自动成单规则不会仅因外部会话发来要求就为成员建单。</td><td data-label="尚未约定的部分">是否要让用户在 DSH 追踪这类交办？若需要，如何标明外部来源、对应的协作 Bot 和收件情况？是否留下来源帖、如何关联工单？</td></tr>
 <tr><th scope="row">回传对象</th><td data-label="已确定的部分">能向本次发起方反向发送进度、问题和汇总。允许失败。</td><td data-label="尚未约定的部分">宿主怎样定位正在运行的主会话或子 Agent？两次任务并行时怎样确保不串消息？哪些宿主支持这条路径？</td></tr>
 <tr><th scope="row">自主复用与记录</th><td data-label="已确定的部分">当前会话自建房间才属于自主复用候选。明确查房和介入不受这条限制。</td><td data-label="尚未约定的部分">如何可靠判断「本会话创建过」？工作目录记录是否必要？暂不规定主子会话统一归属、跨会话继承或所有权转移。</td></tr>
 <tr><th scope="row">授权细节</th><td data-label="已确定的部分">用户主动发起，优先确认方案，已有授权按范围使用。</td><td data-label="尚未约定的部分">单次、任务级、会话级是否需要产品化？授权如何表达、撤销或失效？同一任务继续和新任务复用如何区分？</td></tr>
